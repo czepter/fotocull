@@ -1,0 +1,171 @@
+"""Kommandozeile. Jede Stufe einzeln aufrufbar (Design, Abschnitt 4)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from . import backends, cluster, config, db, export, index, score, select, server, technical
+
+
+def _progress(done: int, total: int, current: str) -> None:
+    print(f"\r{done}/{total} {current[:40]:40s}", end="", file=sys.stderr, flush=True)
+    if done == total:
+        print(file=sys.stderr)
+
+
+def cmd_scan(args) -> int:
+    shoot = args.shoot
+    cfg = config.load(shoot)
+    con = db.connect(shoot)
+    total, notes = index.run(shoot, con, cfg, _progress)
+    print(f"Index: {total} neu")
+    measured, tnotes = technical.run(shoot, con, cfg, _progress)
+    print(f"Technik: {measured} gemessen")
+    images, groups = cluster.run(con, cfg)
+    print(f"Serien: {images} Bilder in {groups} Clustern")
+    for note in [*[f"{n.rel_path}: {n.reason}" for n in notes], *tnotes]:
+        print(f"  Anmerkung: {note}", file=sys.stderr)
+    con.close()
+    return 0
+
+
+def cmd_score(args) -> int:
+    cfg = config.load(args.shoot)
+    if args.offline:
+        cfg["offline"] = True
+    con = db.connect(args.shoot, create=False)
+    result = score.run(args.shoot, con, cfg, args.backend, _progress)
+    con.close()
+    print(json.dumps(result, ensure_ascii=False, indent=1))
+    return 0
+
+
+def cmd_collect(args) -> int:
+    cfg = config.load(args.shoot)
+    con = db.connect(args.shoot, create=False)
+    print(json.dumps(score.collect_batch(args.shoot, con, cfg, args.run_id),
+                     ensure_ascii=False, indent=1))
+    con.close()
+    return 0
+
+
+def cmd_select(args) -> int:
+    cfg = config.load(args.shoot)
+    if args.offline:
+        cfg["offline"] = True
+    con = db.connect(args.shoot, create=False)
+    result = select.run(args.shoot, con, cfg, args.highlights, args.full, args.backend)
+    con.close()
+    print(json.dumps(result, ensure_ascii=False, indent=1))
+    return 0
+
+
+def cmd_ui(args) -> int:
+    cfg = config.load(args.shoot)
+    if args.desktop:
+        from . import app
+        app.run(args.shoot, args.port or cfg["ui"]["port"])
+        return 0
+    port = args.port or cfg["ui"]["port"]
+    print(f"http://127.0.0.1:{port}/")
+    server.serve(args.shoot, port)
+    return 0
+
+
+def cmd_export(args) -> int:
+    con = db.connect(args.shoot, create=False)
+    if args.xmp or not args.list:
+        result = export.run(args.shoot, con, dry_run=args.dry_run)
+        print(json.dumps(result.as_dict(), ensure_ascii=False, indent=1))
+        if args.dry_run:
+            print("Probelauf - es wurde nichts geschrieben.", file=sys.stderr)
+    if args.list:
+        print(export.name_list(con))
+        print("In Lightroom: Text -> Dateiname -> \"Enthaelt eines\"", file=sys.stderr)
+    con.close()
+    return 0
+
+
+def cmd_status(args) -> int:
+    con = db.connect(args.shoot, create=False)
+    counts = {
+        "Bilder": con.execute("SELECT COUNT(*) FROM image").fetchone()[0],
+        "gemessen": con.execute("SELECT COUNT(*) FROM technical").fetchone()[0],
+        "Repraesentanten": con.execute("SELECT COUNT(*) FROM cluster").fetchone()[0],
+        "bewertet": con.execute("SELECT COUNT(*) FROM score").fetchone()[0],
+        "Highlights": con.execute("SELECT COUNT(*) FROM decision WHERE tier='highlight'").fetchone()[0],
+        "Vollauswahl": con.execute("SELECT COUNT(*) FROM decision WHERE tier='full'").fetchone()[0],
+        "von Hand": con.execute("SELECT COUNT(*) FROM decision WHERE source='human'").fetchone()[0],
+    }
+    for key, value in counts.items():
+        print(f"{key:18s} {value}")
+    print("\nLaeufe:")
+    for row in con.execute("SELECT * FROM run ORDER BY id"):
+        billed = "ueber Abo, keine Rechnung" if row["backend"] == "claude-cli" \
+            else f"{row['cost_usd']:.3f} $"
+        print(f"  {row['id']:>3} {row['stage']:7s} {row['backend'] or '-':10s} {row['state']:12s} "
+              f"{row['done']}/{row['items']:<5} {row['input_tokens']}+{row['output_tokens']} Token  {billed}")
+    print("\nBackends auf diesem Rechner:")
+    found = backends.available()
+    for name, note in found.items() or {}:
+        print(f"  {name:12s} {note}")
+    if not found:
+        print("  keins - weder ANTHROPIC_API_KEY gesetzt noch `claude` im PATH")
+    con.close()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="fotocull", description=__doc__)
+    parser.add_argument("--offline", action="store_true",
+                        help="jeden Netzaufruf fehlschlagen lassen, statt ihn still zu tun")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    def add(name, func, help_):
+        p = sub.add_parser(name, help=help_)
+        p.add_argument("shoot", type=lambda s: Path(s).expanduser())
+        p.set_defaults(func=func)
+        return p
+
+    add("scan", cmd_scan, "Stufe 0+1+2: Index, Technik, Serien")
+
+    p = add("score", cmd_score, "Stufe 3: Bewertung")
+    p.add_argument("--backend", choices=["api-batch", "api", "claude-cli"],
+                   help="claude-cli nutzt die installierte Claude-Anmeldung (Abo)")
+
+    p = add("collect", cmd_collect, "Ergebnisse eines eingereichten Batches einsammeln")
+    p.add_argument("run_id", type=int)
+
+    p = add("select", cmd_select, "Stufe 4: Auswahl")
+    p.add_argument("--highlights", type=int, default=30)
+    p.add_argument("--full", type=int, default=550)
+    p.add_argument("--backend", choices=["api", "claude-cli"])
+
+    p = sub.add_parser("ui", help="Stufe 5: Oberflaeche")
+    p.add_argument("shoot", nargs="?", type=lambda s: Path(s).expanduser())
+    p.add_argument("--port", type=int)
+    p.add_argument("--desktop", action="store_true", help="als Fenster statt im Browser")
+    p.set_defaults(func=cmd_ui)
+
+    p = add("export", cmd_export, "Stufe 6: XMP-Sidecars")
+    p.add_argument("--xmp", action="store_true")
+    p.add_argument("--list", action="store_true", help="Dateinamen fuer das Suchfeld in Lightroom")
+    p.add_argument("--dry-run", action="store_true", default=True)
+    p.add_argument("--write", dest="dry_run", action="store_false",
+                   help="tatsaechlich schreiben (sonst Probelauf)")
+
+    add("status", cmd_status, "Was ist gelaufen, was kostete es")
+
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except (FileNotFoundError, ValueError, backends.BackendError) as exc:
+        print(f"fotocull: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

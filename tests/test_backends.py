@@ -1,0 +1,122 @@
+"""Die Zuordnung von Antworten - der Fehler, der still falsch sein kann."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from pathlib import Path
+
+import pytest
+
+from fotocull import backends
+from fotocull.config import load
+
+
+def test_json_aus_geschwaetziger_antwort():
+    text = 'Gerne! Hier das Ergebnis:\n```json\n[{"file":"01.jpg","emotion":9}]\n```\nViel Erfolg.'
+    assert backends.extract_json(text) == [{"file": "01.jpg", "emotion": 9}]
+    assert backends.extract_json('{"picks": [{"id": "img-3"}]}')["picks"][0]["id"] == "img-3"
+    assert backends.extract_json("gar kein JSON") is None
+
+
+def test_schema_verstoss_wird_verworfen():
+    assert backends.normalise({"emotion": 9, "moment": 4, "composition": 7,
+                               "tags": ["ring", "erfunden"], "reason": " ok "}) == {
+        "emotion": 9, "moment": 4, "composition": 7, "tags": ["ring"], "reason": "ok"}
+    assert backends.normalise({"emotion": "viel"}) is None
+    assert backends.normalise(["kein Objekt"]) is None
+    assert backends.normalise({"emotion": 99, "moment": -3, "composition": 5})["emotion"] == 10
+
+
+def _fake_claude(tmp_path: Path, result: str) -> Path:
+    """Ein `claude`, das eine feste Antwort liefert - so laesst sich die
+    Zuordnung pruefen, ohne das Abo zu belasten."""
+    binary = tmp_path / "claude"
+    envelope = json.dumps({"is_error": False, "result": result,
+                           "total_cost_usd": 0.01,
+                           "usage": {"input_tokens": 10, "output_tokens": 20,
+                                     "cache_creation_input_tokens": 100}})
+    # Nur Shell-Builtins: der Test ersetzt PATH komplett, `cat` gibt es dann nicht.
+    binary.write_text("#!/bin/sh\nprintf '%s' '" + envelope.replace("'", "") + "'\n")
+    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+    return binary
+
+
+def _items(tmp_path: Path, n: int) -> list[backends.ScoreItem]:
+    out = []
+    for i in range(n):
+        p = tmp_path / f"src{i}.jpg"
+        from PIL import Image
+        Image.new("RGB", (40, 30), (90, 80, 70)).save(p, format="JPEG")
+        out.append(backends.ScoreItem(custom_id=f"img-{i+1}", image_path=p, filename=p.name))
+    return out
+
+
+def test_cli_ordnet_ueber_den_dateinamen_zu_nicht_ueber_die_position(tmp_path, monkeypatch):
+    """Antworten in umgekehrter Reihenfolge muessen korrekt landen."""
+    answer = json.dumps([
+        {"file": "03.jpg", "emotion": 3, "moment": 3, "composition": 3, "tags": [], "reason": "c"},
+        {"file": "01.jpg", "emotion": 1, "moment": 1, "composition": 1, "tags": [], "reason": "a"},
+        {"file": "02.jpg", "emotion": 2, "moment": 2, "composition": 2, "tags": [], "reason": "b"},
+    ])
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=False)
+    _fake_claude(tmp_path, answer)
+
+    cfg = load()
+    cfg["score"]["cli_batch"] = 3
+    cfg["score"]["cli_workers"] = 1
+    backend = backends.ClaudeCliBackend(cfg)
+
+    got: dict[str, dict] = {}
+    backend.score(_items(tmp_path, 3), lambda r: got.__setitem__(r.custom_id, r.data))
+    assert got["img-1"]["reason"] == "a"
+    assert got["img-2"]["reason"] == "b"
+    assert got["img-3"]["reason"] == "c"
+
+
+def test_cli_meldet_fehlende_antwort_statt_sie_zu_erfinden(tmp_path, monkeypatch):
+    answer = json.dumps([{"file": "01.jpg", "emotion": 1, "moment": 1,
+                          "composition": 1, "tags": [], "reason": "a"}])
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=False)
+    _fake_claude(tmp_path, answer)
+    cfg = load()
+    cfg["score"]["cli_batch"] = 2
+    cfg["score"]["cli_workers"] = 1
+
+    replies: list[backends.Reply] = []
+    backends.ClaudeCliBackend(cfg).score(_items(tmp_path, 2), replies.append)
+    fehler = [r for r in replies if r.error]
+    assert len(fehler) == 1 and fehler[0].custom_id == "img-2"
+
+
+def test_cli_zahlt_nicht_mit_dem_api_schluessel(tmp_path, monkeypatch):
+    """Wer das Abo waehlt, soll keine Rechnung bekommen: der Schluessel darf
+    nicht in die Umgebung des Unterprozesses."""
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-darf-nicht-durchkommen")
+    binary = tmp_path / "claude"
+    binary.write_text(
+        "#!/bin/sh\n"
+        "printf '{\"is_error\":false,\"result\":\"[]\",\"usage\":{},\"key\":\"%s\"}' \"$ANTHROPIC_API_KEY\"\n"
+    )
+    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+
+    cfg = load()
+    backend = backends.ClaudeCliBackend(cfg)
+    text, envelope = backend._call("egal", tmp_path, "system")
+    assert envelope["key"] == "", "ANTHROPIC_API_KEY darf im claude-cli-Backend nicht gesetzt sein"
+
+
+def test_offline_laesst_jeden_netzaufruf_fehlschlagen():
+    cfg = load()
+    cfg["offline"] = True
+    with pytest.raises(backends.BackendError):
+        backends.make(cfg, "score")
+
+
+def test_auto_nimmt_das_abo_wenn_kein_schluessel_da_ist(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=False)
+    _fake_claude(tmp_path, "[]")
+    assert backends.make(load(), "score").name == "claude-cli"

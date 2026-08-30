@@ -1,0 +1,452 @@
+"""Wer bewertet - und womit bezahlt wird.
+
+Drei Wege, dieselbe Schnittstelle:
+
+``api-batch``   Anthropic Message Batches. Halber Preis, Ergebnis innerhalb von
+                24 h (praktisch Minuten). Der Weg aus dem Design-Dokument.
+``api``         Dieselben Aufrufe einzeln und sofort, zum doppelten Preis.
+``claude-cli``  Die installierte Claude-Umgebung ueber ``claude -p``. Nutzt die
+                Anmeldung, die auf dem Rechner schon liegt - also das Abo statt
+                eines API-Schluessels. Kein Rechnungsposten, dafuer gegen die
+                Grenzen des Abos und deutlich langsamer.
+
+Gemessen am 2026-08-30 mit Claude Code 2.1.251, Modell haiku: ein Bild pro
+Aufruf 10,5 s, vier Bilder pro Aufruf 27 s (6,75 s je Bild). Der Aufruf traegt
+rund 23k Cache-Token Grundlast, unabhaengig von der Zahl der Bilder - deshalb
+bekommt ``claude-cli`` mehrere Bilder pro Aufruf.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Iterable, Sequence
+
+TAGS = [
+    "kiss", "tears", "laughter", "hug", "dance", "ring", "cake", "speech",
+    "group", "portrait", "couple", "detail", "venue", "guest", "child",
+    "candid", "posed",
+]
+
+SCORE_INSTRUCTIONS = """Du bist Bildredakteur fuer Hochzeitsfotografie und bewertest Rohmaterial fuer eine Vorauswahl.
+
+Bewerte jedes Bild in drei Achsen, jeweils 0 bis 10:
+- emotion: echtes Gefuehl im Bild. Lachen, Traenen, Zaertlichkeit. Ein neutrales Gesicht ist 2, kein Gesicht ist 0.
+- moment: passiert etwas Erzaehlbares? Ringtausch, Kuss, Anschnitt. Ein schoenes Portrait ohne Handlung ist 4, ein Detail ohne Menschen 2.
+- composition: Bildaufbau, Licht, Hintergrund, Ablenkungen.
+
+tags: nur aus dieser Liste, keine anderen: {tags}
+reason: genau ein Satz auf Deutsch. Er erscheint in der Oberflaeche und muss erklaeren, warum das Bild vorgeschlagen wird.
+
+Du entscheidest nicht ueber Aufnahme oder Ausschluss und bekommst keine technischen Messwerte. Bewerte nur, was du siehst.
+"""
+
+SELECT_INSTRUCTIONS = """Du stellst aus bewerteten Hochzeitsbildern die Highlight-Folge zusammen.
+
+Waehle genau {n} Bilder, die den Tag chronologisch erzaehlen. Bedingungen:
+- jede Phase kommt vor, gewichtet nach ihrer Bedeutung
+- keine Szene doppelt: derselbe Moment aus zwei Kameras oder zwei Minuten spaeter ist dieselbe Szene
+- die Reihenfolge ist Teil des Ergebnisses und folgt der Uhrzeit
+{fixed}
+Antworte NUR mit JSON: {{"picks": [{{"id": "<custom_id>", "reason": "ein Satz Deutsch"}}]}} in der gewaehlten Reihenfolge.
+"""
+
+
+@dataclass
+class ScoreItem:
+    custom_id: str
+    image_path: Path
+    phase: str | None = None
+    filename: str = ""
+
+
+@dataclass
+class Reply:
+    custom_id: str
+    data: dict | None = None
+    error: str | None = None
+
+
+@dataclass
+class RunStats:
+    backend: str = ""
+    model: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+    external_id: str | None = None
+    note: str = ""
+    # Bei claude-cli ist cost_usd der Listenpreis-Gegenwert, kein Rechnungsbetrag.
+    billed: bool = True
+
+
+class BackendError(RuntimeError):
+    pass
+
+
+def extract_json(text: str) -> object | None:
+    """Das erste vollstaendige JSON-Objekt oder -Array aus einer Antwort ziehen.
+
+    Die CLI liefert das Ergebnis oft in einem ```json-Block, manchmal mit einem
+    Satz davor. Ein Regex auf geschweifte Klammern reicht dafuer nicht, ein
+    Decoder ab der ersten Klammer schon.
+    """
+    if not text:
+        return None
+    fence = re.search(r"```(?:json)?\s*(.+?)```", text, re.S)
+    candidates = [fence.group(1)] if fence else []
+    candidates.append(text)
+    decoder = json.JSONDecoder()
+    for candidate in candidates:
+        for start in range(len(candidate)):
+            if candidate[start] in "{[":
+                try:
+                    value, _end = decoder.raw_decode(candidate[start:])
+                except ValueError:
+                    continue
+                return value
+    return None
+
+
+def normalise(raw: object, tags: Sequence[str] = TAGS) -> dict | None:
+    """Auf das Schema aus dem Design zurechtstutzen. Was nicht passt, fliegt raus."""
+    if not isinstance(raw, dict):
+        return None
+    out: dict = {}
+    for key in ("emotion", "moment", "composition"):
+        try:
+            out[key] = max(0, min(10, int(round(float(raw.get(key, 0))))))
+        except (TypeError, ValueError):
+            return None
+    given = raw.get("tags") or []
+    out["tags"] = [t for t in given if isinstance(t, str) and t in tags][:6]
+    reason = raw.get("reason")
+    out["reason"] = reason.strip() if isinstance(reason, str) else ""
+    return out
+
+
+# --------------------------------------------------------------------- CLI
+
+class ClaudeCliBackend:
+    """Nutzt die installierte Claude-Umgebung und damit deren Anmeldung.
+
+    Es wird bewusst kein ``--bare`` gesetzt: das erzwingt laut CLI-Hilfe einen
+    ANTHROPIC_API_KEY und liest die vorhandene Anmeldung nicht - genau das
+    Gegenteil dessen, wofuer dieses Backend da ist.
+    """
+
+    name = "claude-cli"
+
+    def __init__(self, cfg: dict, stage: str = "score") -> None:
+        self.cfg = cfg
+        self.binary = shutil.which("claude")
+        if not self.binary:
+            raise BackendError(
+                "`claude` ist nicht im PATH. Entweder Claude Code installieren "
+                "oder ANTHROPIC_API_KEY setzen und --backend api-batch benutzen."
+            )
+        section = cfg["score"] if stage == "score" else cfg["select"]
+        self.model = section.get("cli_model", "haiku")
+        self.timeout = cfg["score"].get("cli_timeout", 180)
+        self.workers = max(1, int(cfg["score"].get("cli_workers", 3)))
+        self.batch = max(1, int(cfg["score"].get("cli_batch", 6)))
+        self.max_px = int(cfg["score"].get("preview_px", 800))
+
+    # -- ein Aufruf ----------------------------------------------------
+    def _call(self, prompt: str, cwd: Path, system: str,
+              allowed: str = "Read") -> tuple[str, dict]:
+        cmd = [
+            self.binary, "-p", prompt,
+            "--output-format", "json",
+            "--model", self.model,
+            "--allowed-tools", allowed,
+            "--restricted",            # kein Bash, kein Code-Ausfuehren
+            "--strict-mcp-config",     # die MCP-Server des Nutzers bleiben aussen vor
+            "--system-prompt", system,
+        ]
+        env = dict(os.environ)
+        env.pop("ANTHROPIC_API_KEY", None)   # sonst zahlt der Schluessel statt des Abos
+        try:
+            proc = subprocess.run(
+                cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=self.timeout
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise BackendError(f"claude antwortete nicht in {self.timeout}s") from exc
+        if proc.returncode != 0:
+            raise BackendError(f"claude endete mit {proc.returncode}: {proc.stderr.strip()[:400]}")
+        try:
+            envelope = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            raise BackendError(f"claude lieferte kein JSON: {proc.stdout[:200]}") from exc
+        if envelope.get("is_error"):
+            raise BackendError(f"claude meldet Fehler: {str(envelope.get('result'))[:300]}")
+        return envelope.get("result", ""), envelope
+
+    def _usage(self, envelope: dict, stats: RunStats) -> None:
+        usage = envelope.get("usage") or {}
+        stats.input_tokens += int(usage.get("input_tokens", 0)) + int(
+            usage.get("cache_creation_input_tokens", 0)
+        )
+        stats.output_tokens += int(usage.get("output_tokens", 0))
+        stats.cost_usd += float(envelope.get("total_cost_usd") or 0.0)
+
+    # -- Stufe 3 -------------------------------------------------------
+    def score(self, items: Sequence[ScoreItem],
+              on_reply: Callable[[Reply], None],
+              on_progress: Callable[[int, int, str], None] | None = None) -> RunStats:
+        stats = RunStats(backend=self.name, model=self.model, billed=False,
+                         note="ueber die installierte Claude-Anmeldung (Abo)")
+        chunks = [list(items[i:i + self.batch]) for i in range(0, len(items), self.batch)]
+        done = 0
+
+        def work(chunk: list[ScoreItem]) -> tuple[list[Reply], dict]:
+            # Kurze, nummerierte Namen in einem eigenen Verzeichnis: das Modell
+            # muss keine 40 Hex-Zeichen fehlerfrei abschreiben, und `Read` bleibt
+            # ohne --add-dir innerhalb des Arbeitsverzeichnisses.
+            #
+            # Kopie, kein Symlink: `Read` verweigert einen Symlink, der aus dem
+            # Arbeitsverzeichnis herauszeigt (gemessen an Claude Code 2.1.251 -
+            # der Aufruf lief durch, meldete aber permission_denials und "Datei
+            # nicht gefunden"). Die Kopie wird gleich verkleinert, das spart
+            # Bild-Token und Zeit.
+            with tempfile.TemporaryDirectory(prefix="fotocull-") as tmp:
+                tmpdir = Path(tmp)
+                names: dict[str, ScoreItem] = {}
+                lines = []
+                for n, item in enumerate(chunk, start=1):
+                    local = f"{n:02d}.jpg"
+                    _copy_scaled(item.image_path, tmpdir / local, self.max_px)
+                    names[local] = item
+                    phase = f", Phase: {item.phase}" if item.phase else ", ohne Phase"
+                    lines.append(f"- {local}{phase}")
+                prompt = (
+                    "Lies diese Bilddateien und bewerte jede einzeln:\n"
+                    + "\n".join(lines)
+                    + '\n\nAntworte NUR mit einem JSON-Array, ein Objekt je Bild:\n'
+                      '[{"file": "01.jpg", "emotion": 0, "moment": 0, "composition": 0, '
+                      '"tags": [], "reason": ""}]'
+                )
+                text, envelope = self._call(
+                    prompt, tmpdir, SCORE_INSTRUCTIONS.format(tags=", ".join(TAGS))
+                )
+
+            replies: list[Reply] = []
+            parsed = extract_json(text)
+            rows = parsed if isinstance(parsed, list) else [parsed] if parsed else []
+            # Zuordnung ueber den Dateinamen, nie ueber die Position.
+            seen: set[str] = set()
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                key = str(row.get("file", "")).strip()
+                item = names.get(key)
+                if item is None or key in seen:
+                    continue
+                seen.add(key)
+                data = normalise(row)
+                replies.append(Reply(item.custom_id, data=data,
+                                     error=None if data else "Schema-Verstoss"))
+            for local, item in names.items():
+                if local not in seen:
+                    replies.append(Reply(item.custom_id, error="keine Antwort im Ergebnis"))
+            return replies, envelope
+
+        with ThreadPoolExecutor(max_workers=self.workers) as pool:
+            for replies, envelope in pool.map(work, chunks):
+                self._usage(envelope, stats)
+                for reply in replies:
+                    on_reply(reply)
+                    done += 1
+                    if on_progress:
+                        on_progress(done, len(items), reply.custom_id)
+        return stats
+
+    # -- Stufe 4 -------------------------------------------------------
+    def select(self, table: str, n: int, fixed: str, images: Sequence[ScoreItem]) -> tuple[list[dict], RunStats]:
+        """Ein Aufruf. Ohne Bilder: die Bewertung aus Stufe 3 liegt als Text vor,
+        und 150 Bilder in einer CLI-Sitzung zu lesen sprengt das Fenster."""
+        stats = RunStats(backend=self.name, model=self.model, billed=False,
+                         note="ueber die installierte Claude-Anmeldung (Abo), ohne Bilder")
+        prompt = SELECT_INSTRUCTIONS.format(n=n, fixed=fixed) + "\n\nKandidaten:\n" + table
+        with tempfile.TemporaryDirectory(prefix="fotocull-") as tmp:
+            text, envelope = self._call(prompt, Path(tmp), SCORE_INSTRUCTIONS.format(
+                tags=", ".join(TAGS)), allowed="")
+        self._usage(envelope, stats)
+        parsed = extract_json(text)
+        picks = parsed.get("picks") if isinstance(parsed, dict) else None
+        if not isinstance(picks, list):
+            raise BackendError("Auswahl kam nicht als {\"picks\": [...]} zurueck")
+        return [p for p in picks if isinstance(p, dict) and p.get("id")], stats
+
+
+# --------------------------------------------------------------------- API
+
+def _copy_scaled(src: Path, dst: Path, max_px: int) -> None:
+    """Verkleinerte Kopie fuer einen CLI-Aufruf. Der Preview liegt mit 1616 px
+    im Cache, das Modell braucht 800."""
+    from PIL import Image
+
+    with Image.open(src) as im:
+        im = im.convert("RGB")
+        im.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
+        im.save(dst, format="JPEG", quality=82)
+
+
+def _image_block(path: Path, max_px: int) -> dict:
+    from PIL import Image
+    import io
+
+    with Image.open(path) as im:
+        im = im.convert("RGB")
+        im.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=82)
+    return {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/jpeg",
+                   "data": base64.b64encode(buf.getvalue()).decode("ascii")},
+    }
+
+
+class AnthropicBackend:
+    """Der Weg aus dem Design-Dokument: Structured Outputs, Batch optional."""
+
+    def __init__(self, cfg: dict, stage: str = "score", batch: bool = True) -> None:
+        try:
+            import anthropic
+        except ImportError as exc:
+            raise BackendError("Paket `anthropic` fehlt - `pip install fotocull[api]`") from exc
+        if not os.environ.get("ANTHROPIC_API_KEY"):
+            raise BackendError(
+                "ANTHROPIC_API_KEY ist nicht gesetzt. Ohne Schluessel geht --backend claude-cli "
+                "ueber die installierte Claude-Anmeldung."
+            )
+        self.anthropic = anthropic
+        self.client = anthropic.Anthropic()
+        self.cfg = cfg
+        self.batch = batch
+        section = cfg["score"] if stage == "score" else cfg["select"]
+        self.model = section["model"]
+        self.max_px = cfg["score"]["preview_px"]
+        self.name = "api-batch" if batch else "api"
+
+    def _content(self, item: ScoreItem) -> list[dict]:
+        phase = f"Phase: {item.phase}" if item.phase else "ohne Phase"
+        return [
+            _image_block(item.image_path, self.max_px),
+            {"type": "text", "text": f"{phase}\nAntworte NUR mit dem JSON-Objekt."},
+        ]
+
+    def _params(self, item: ScoreItem) -> dict:
+        return {
+            "model": self.model,
+            "max_tokens": 400,
+            "system": SCORE_INSTRUCTIONS.format(tags=", ".join(TAGS)),
+            "messages": [{"role": "user", "content": self._content(item)}],
+        }
+
+    def _collect(self, text: str, custom_id: str) -> Reply:
+        data = normalise(extract_json(text))
+        return Reply(custom_id, data=data, error=None if data else "Schema-Verstoss")
+
+    def score(self, items: Sequence[ScoreItem],
+              on_reply: Callable[[Reply], None],
+              on_progress: Callable[[int, int, str], None] | None = None) -> RunStats:
+        stats = RunStats(backend=self.name, model=self.model)
+        if not self.batch:
+            for done, item in enumerate(items, start=1):
+                msg = self.client.messages.create(**self._params(item))
+                stats.input_tokens += msg.usage.input_tokens
+                stats.output_tokens += msg.usage.output_tokens
+                on_reply(self._collect(msg.content[0].text, item.custom_id))
+                if on_progress:
+                    on_progress(done, len(items), item.filename)
+            return stats
+
+        requests = [{"custom_id": i.custom_id, "params": self._params(i)} for i in items]
+        batch = self.client.messages.batches.create(requests=requests)
+        stats.external_id = batch.id
+        stats.note = "Batch eingereicht"
+        return stats
+
+    def poll(self, batch_id: str, on_reply: Callable[[Reply], None]) -> tuple[str, RunStats]:
+        """Ergebnisse kommen in beliebiger Reihenfolge und werden ueber custom_id
+        zugeordnet, nie ueber die Position."""
+        stats = RunStats(backend=self.name, model=self.model, external_id=batch_id)
+        batch = self.client.messages.batches.retrieve(batch_id)
+        if batch.processing_status != "ended":
+            return batch.processing_status, stats
+        for entry in self.client.messages.batches.results(batch_id):
+            if entry.result.type != "succeeded":
+                on_reply(Reply(entry.custom_id, error=str(entry.result.type)))
+                continue
+            msg = entry.result.message
+            stats.input_tokens += msg.usage.input_tokens
+            stats.output_tokens += msg.usage.output_tokens
+            on_reply(self._collect(msg.content[0].text, entry.custom_id))
+        return "ended", stats
+
+    def select(self, table: str, n: int, fixed: str,
+               images: Sequence[ScoreItem]) -> tuple[list[dict], RunStats]:
+        stats = RunStats(backend="api", model=self.model)
+        content: list[dict] = []
+        for item in images:
+            content.append({"type": "text", "text": f"custom_id: {item.custom_id}"})
+            content.append(_image_block(item.image_path, self.max_px))
+        content.append({"type": "text",
+                        "text": SELECT_INSTRUCTIONS.format(n=n, fixed=fixed)
+                        + "\n\nKandidaten:\n" + table})
+        msg = self.client.messages.create(
+            model=self.model, max_tokens=4000,
+            messages=[{"role": "user", "content": content}],
+        )
+        stats.input_tokens += msg.usage.input_tokens
+        stats.output_tokens += msg.usage.output_tokens
+        parsed = extract_json(msg.content[0].text)
+        picks = parsed.get("picks") if isinstance(parsed, dict) else None
+        if not isinstance(picks, list):
+            raise BackendError("Auswahl kam nicht als {\"picks\": [...]} zurueck")
+        return [p for p in picks if isinstance(p, dict) and p.get("id")], stats
+
+
+# --------------------------------------------------------------------- Wahl
+
+def available() -> dict[str, str]:
+    """Was auf diesem Rechner geht, in Klartext fuer die Oberflaeche."""
+    out = {}
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        out["api-batch"] = "API-Schluessel, halber Preis, Ergebnis in Minuten bis Stunden"
+        out["api"] = "API-Schluessel, sofort, doppelter Preis"
+    if shutil.which("claude"):
+        out["claude-cli"] = "installierte Claude-Anmeldung (Abo), keine Rechnung, langsamer"
+    return out
+
+
+def make(cfg: dict, stage: str = "score", override: str | None = None):
+    """``auto`` nimmt den API-Schluessel, wenn einer da ist, sonst die
+    installierte Claude-Umgebung."""
+    if cfg.get("offline"):
+        raise BackendError("--offline ist gesetzt: keine Netzaufrufe")
+    name = override or cfg[stage if stage in cfg else "score"].get("backend", "auto")
+    if name == "auto":
+        if os.environ.get("ANTHROPIC_API_KEY"):
+            name = "api-batch" if stage == "score" else "api"
+        elif shutil.which("claude"):
+            name = "claude-cli"
+        else:
+            raise BackendError(
+                "Kein Backend verfuegbar: weder ANTHROPIC_API_KEY gesetzt noch `claude` im PATH."
+            )
+    if name == "claude-cli":
+        return ClaudeCliBackend(cfg, stage)
+    if name in ("api", "api-batch"):
+        return AnthropicBackend(cfg, stage, batch=(name == "api-batch" and stage == "score"))
+    raise BackendError(f"Unbekanntes Backend: {name}")

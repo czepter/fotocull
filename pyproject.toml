@@ -1,0 +1,29 @@
+[project]
+name = "fotocull"
+version = "0.1.0"
+description = "Vorauswahl fuer Hochzeits-ARWs: Preview-Index, technische Messung, Bewertung, XMP-Export"
+requires-python = ">=3.11"
+dependencies = [
+    "pillow>=10",
+    "numpy>=1.26",
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+]
+
+[project.optional-dependencies]
+api = ["anthropic>=0.40"]
+faces = ["pyobjc-framework-Vision>=10"]
+desktop = ["pywebview>=5"]
+
+[project.scripts]
+fotocull = "fotocull.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["fotocull*"]
+
+[tool.setuptools.package-data]
+fotocull = ["static/*"]

@@ -285,6 +285,40 @@ Feste Tag-Liste, damit die UI danach filtern kann:
 `reason` ist kein Beiwerk. Wer 1000 Vorschläge durchgeht, muss sehen
 können, *warum* ein Bild vorgeschlagen wurde, sonst klickt er blind.
 
+**Wer bewertet, ist eine Wahl, keine Annahme.** Die Batch-API setzt einen
+API-Schlüssel voraus. Wer stattdessen ein Claude-Abo hat und Claude Code
+installiert, ruft dieselbe Bewertung über `--backend claude-cli` auf: fotocull
+startet `claude -p` im Nicht-interaktiven Modus und benutzt damit die Anmeldung,
+die auf dem Rechner schon liegt. Kein Rechnungsposten, dafür kein Batch.
+
+| Backend | Anmeldung | Kosten | Tempo |
+|---|---|---|---|
+| `api-batch` | `ANTHROPIC_API_KEY` | ~0,55 $ | Minuten bis Stunden |
+| `api` | `ANTHROPIC_API_KEY` | doppelt | sofort |
+| `claude-cli` | installierte Claude-Anmeldung | keine Rechnung | ~6,7 s pro Bild |
+
+Gemessen am 2026-08-30 mit Claude Code 2.1.251, Modell `haiku`: ein Bild pro
+Aufruf 10,5 s, vier Bilder pro Aufruf 27 s. Der Aufruf trägt rund 23k
+Cache-Token Grundlast, unabhängig von der Zahl der Bilder — die Grundlast ist
+der Systemprompt der CLI, nicht das Bild. Daraus folgt, dass mehrere Bilder pro
+Aufruf gehen: sechs, konfigurierbar. Für 1000 Repräsentanten bei drei
+gleichzeitigen Aufrufen rund 40 Minuten.
+
+Zwei Eigenheiten, die den Weg prägen:
+
+1. **Die Bilder werden in ein Arbeitsverzeichnis kopiert, nicht verlinkt.** Ein
+   Symlink, der aus dem Arbeitsverzeichnis herauszeigt, wird vom `Read`-Werkzeug
+   abgelehnt — der Aufruf läuft durch und meldet „Datei nicht gefunden", also
+   ein stiller Fehlschlag. Die Kopie wird gleich auf 800 px verkleinert.
+2. **`ANTHROPIC_API_KEY` wird aus der Umgebung des Unterprozesses entfernt.**
+   Sonst zahlt der Schlüssel, obwohl das Abo gewählt wurde. Umgekehrt ist
+   `--bare` unbrauchbar: es liest laut CLI-Hilfe OAuth und Keychain nie und
+   erzwingt genau den Schlüssel.
+
+Die Zuordnung läuft auch hier über einen Namen, nie über die Position: jedes
+Bild bekommt im Arbeitsverzeichnis einen kurzen Namen (`01.jpg`), und eine
+Antwort ohne passenden Namen wird vermerkt, nicht geraten.
+
 Der Prompt bekommt neben dem Bild die Phase (`01 Trauung`) mit — ein
 Detailfoto während der Trauung ist anders zu bewerten als dasselbe Foto
 beim Sektempfang.
@@ -320,6 +354,12 @@ als Bilder plus Phase, Uhrzeit und Bewertung, mit dem Auftrag, daraus eine
 Folge von N Bildern zu wählen, die den Tag chronologisch erzählt, jede
 Phase vertritt und keine Szene doppelt zeigt. Rückgabe ist eine geordnete
 Liste von `custom_id` plus je ein Satz Begründung.
+
+Über `claude-cli` läuft dieser Schritt **ohne Bilder**: 150 Bilder in einer
+CLI-Sitzung sprengen das Fenster. Das Modell bekommt stattdessen Punktzahl,
+Phase, Uhrzeit, Tags und die Begründung aus Stufe 3 als Text — es entscheidet
+also auf dem Urteil, das in Stufe 3 am Bild gefällt wurde. Schlechter als der
+Blick auf die Bilder, aber der einzige Weg, der in eine Sitzung passt.
 
 Die Ordnung ist Teil des Ergebnisses und landet in `decision.rank` — für
 einen Blogpost ist die Reihenfolge die halbe Arbeit.
@@ -420,6 +460,15 @@ Anfragen; die Liste ist der einzige Ort, an dem das verhindert werden kann.
 | `pyobjc-framework-Vision` | Gesichter, Qualität | Apple-Bordmittel, Neural Engine |
 | `anthropic` | Stufe 3+4 | offizielles SDK |
 | `fastapi`, `uvicorn` | Stufe 5 | — |
+| `pywebview` | Desktop-Fenster, nativer Ordnerdialog | ein Fenster mit WKWebView statt einer Node-Toolchain; siehe UI-Flow, Abschnitt 4 |
+
+`pyobjc-framework-Vision` und `pywebview` sind optional. Fehlt Vision, wird die
+Schärfe global statt auf den Gesichtern gemessen und `face_count` bleibt 0 —
+die Pipeline läuft weiter, statt auszufallen. Fehlt pywebview, bleibt
+`fotocull ui` im Browser.
+
+Die Bewertung über `--backend claude-cli` braucht kein Paket, sondern das
+installierte `claude` im PATH.
 
 **Kein OpenCV.** Ursprünglich vorgesehen, dann gestrichen: Vision.framework
 macht die Gesichtserkennung besser und ohne Modell-Download, und Laplacian
@@ -445,6 +494,10 @@ Wartezeit:
 | 3 | ~1000 | Claude Haiku 4.5, Batch | ~0,55 $ |
 | 4 | ~150 in einem Aufruf | Claude Opus 5, ohne Batch | ~0,30 $ |
 | **Summe** | | | **~0,85 $** |
+
+Über `--backend claude-cli` entfällt diese Rechnung vollständig; die Aufrufe
+zählen stattdessen gegen die Grenzen des Abos. `fotocull status` weist für
+diese Läufe „über Abo, keine Rechnung" aus und zeigt trotzdem die Token.
 
 Zum Vergleich: Imagen liegt bei etwa 0,05 $ pro Bild, für dieselbe Hochzeit
 also rund 150 $.
