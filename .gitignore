@@ -7,3 +7,5 @@ __pycache__/
 packaging/build/
 packaging/dist/
 packaging/fotocull.iconset/
+/build/
+/dist/

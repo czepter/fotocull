@@ -81,10 +81,10 @@ def cmd_export(args) -> int:
         result = export.run(args.shoot, con, dry_run=args.dry_run)
         print(json.dumps(result.as_dict(), ensure_ascii=False, indent=1))
         if args.dry_run:
-            print("Probelauf - es wurde nichts geschrieben.", file=sys.stderr)
+            print("Probelauf. Nichts geschrieben.", file=sys.stderr)
     if args.list:
         print(export.name_list(con))
-        print("In Lightroom: Text -> Dateiname -> \"Enthaelt eines\"", file=sys.stderr)
+        print('In Lightroom: Text -> Dateiname -> "Enthält eines"', file=sys.stderr)
     con.close()
     return 0
 
@@ -94,7 +94,7 @@ def cmd_status(args) -> int:
     counts = {
         "Bilder": con.execute("SELECT COUNT(*) FROM image").fetchone()[0],
         "gemessen": con.execute("SELECT COUNT(*) FROM technical").fetchone()[0],
-        "Repraesentanten": con.execute("SELECT COUNT(*) FROM cluster").fetchone()[0],
+        "Repräsentanten": con.execute("SELECT COUNT(*) FROM cluster").fetchone()[0],
         "bewertet": con.execute("SELECT COUNT(*) FROM score").fetchone()[0],
         "Highlights": con.execute("SELECT COUNT(*) FROM decision WHERE tier='highlight'").fetchone()[0],
         "Vollauswahl": con.execute("SELECT COUNT(*) FROM decision WHERE tier='full'").fetchone()[0],
@@ -102,9 +102,9 @@ def cmd_status(args) -> int:
     }
     for key, value in counts.items():
         print(f"{key:18s} {value}")
-    print("\nLaeufe:")
+    print("\nLäufe:")
     for row in con.execute("SELECT * FROM run ORDER BY id"):
-        billed = "ueber Abo, keine Rechnung" if row["backend"] == "claude-cli" \
+        billed = "über Abo, keine Rechnung" if row["backend"] == "claude-cli" \
             else f"{row['cost_usd']:.3f} $"
         print(f"  {row['id']:>3} {row['stage']:7s} {row['backend'] or '-':10s} {row['state']:12s} "
               f"{row['done']}/{row['items']:<5} {row['input_tokens']}+{row['output_tokens']} Token  {billed}")
@@ -113,7 +113,7 @@ def cmd_status(args) -> int:
     for name, note in found.items() or {}:
         print(f"  {name:12s} {note}")
     if not found:
-        print("  keins - weder ANTHROPIC_API_KEY gesetzt noch `claude` im PATH")
+        print("  keins. Weder ANTHROPIC_API_KEY gesetzt noch `claude` im PATH.")
     con.close()
     return 0
 
@@ -134,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = add("score", cmd_score, "Stufe 3: Bewertung")
     p.add_argument("--backend", choices=["api-batch", "api", "claude-cli"],
-                   help="claude-cli nutzt die installierte Claude-Anmeldung (Abo)")
+                   help="claude-cli nimmt die Anmeldung auf diesem Rechner")
 
     p = add("collect", cmd_collect, "Ergebnisse eines eingereichten Batches einsammeln")
     p.add_argument("run_id", type=int)
@@ -144,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--full", type=int, default=550)
     p.add_argument("--backend", choices=["api", "claude-cli"])
 
-    p = sub.add_parser("ui", help="Stufe 5: Oberflaeche")
+    p = sub.add_parser("ui", help="Stufe 5: Oberfläche")
     p.add_argument("shoot", nargs="?", type=lambda s: Path(s).expanduser())
     p.add_argument("--port", type=int)
     p.add_argument("--desktop", action="store_true", help="als Fenster statt im Browser")
@@ -152,10 +152,10 @@ def main(argv: list[str] | None = None) -> int:
 
     p = add("export", cmd_export, "Stufe 6: XMP-Sidecars")
     p.add_argument("--xmp", action="store_true")
-    p.add_argument("--list", action="store_true", help="Dateinamen fuer das Suchfeld in Lightroom")
+    p.add_argument("--list", action="store_true", help="Dateinamen für das Suchfeld in Lightroom")
     p.add_argument("--dry-run", action="store_true", default=True)
     p.add_argument("--write", dest="dry_run", action="store_false",
-                   help="tatsaechlich schreiben (sonst Probelauf)")
+                   help="wirklich schreiben, sonst Probelauf")
 
     add("status", cmd_status, "Was ist gelaufen, was kostete es")
 

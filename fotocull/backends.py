@@ -150,8 +150,8 @@ class ClaudeCliBackend:
         self.binary = shutil.which("claude")
         if not self.binary:
             raise BackendError(
-                "`claude` ist nicht im PATH. Entweder Claude Code installieren "
-                "oder ANTHROPIC_API_KEY setzen und --backend api-batch benutzen."
+                "`claude` ist nicht im PATH. Claude Code installieren, oder "
+                "ANTHROPIC_API_KEY setzen und --backend api-batch nehmen."
             )
         section = cfg["score"] if stage == "score" else cfg["select"]
         self.model = section.get("cli_model", "haiku")
@@ -203,7 +203,7 @@ class ClaudeCliBackend:
               on_reply: Callable[[Reply], None],
               on_progress: Callable[[int, int, str], None] | None = None) -> RunStats:
         stats = RunStats(backend=self.name, model=self.model, billed=False,
-                         note="ueber die installierte Claude-Anmeldung (Abo)")
+                         note="Anmeldung auf diesem Rechner")
         chunks = [list(items[i:i + self.batch]) for i in range(0, len(items), self.batch)]
         done = 0
 
@@ -274,7 +274,7 @@ class ClaudeCliBackend:
         """Ein Aufruf. Ohne Bilder: die Bewertung aus Stufe 3 liegt als Text vor,
         und 150 Bilder in einer CLI-Sitzung zu lesen sprengt das Fenster."""
         stats = RunStats(backend=self.name, model=self.model, billed=False,
-                         note="ueber die installierte Claude-Anmeldung (Abo), ohne Bilder")
+                         note="Anmeldung auf diesem Rechner, ohne Bilder")
         prompt = SELECT_INSTRUCTIONS.format(n=n, fixed=fixed) + "\n\nKandidaten:\n" + table
         with tempfile.TemporaryDirectory(prefix="fotocull-") as tmp:
             text, envelope = self._call(prompt, Path(tmp), SCORE_INSTRUCTIONS.format(
@@ -326,8 +326,8 @@ class AnthropicBackend:
             raise BackendError("Paket `anthropic` fehlt - `pip install fotocull[api]`") from exc
         if not os.environ.get("ANTHROPIC_API_KEY"):
             raise BackendError(
-                "ANTHROPIC_API_KEY ist nicht gesetzt. Ohne Schluessel geht --backend claude-cli "
-                "ueber die installierte Claude-Anmeldung."
+                "ANTHROPIC_API_KEY ist nicht gesetzt. --backend claude-cli nimmt "
+                "stattdessen die Anmeldung auf diesem Rechner."
             )
         self.anthropic = anthropic
         self.client = anthropic.Anthropic()
@@ -426,7 +426,7 @@ def available() -> dict[str, str]:
         out["api-batch"] = "API-Schluessel, halber Preis, Ergebnis in Minuten bis Stunden"
         out["api"] = "API-Schluessel, sofort, doppelter Preis"
     if shutil.which("claude"):
-        out["claude-cli"] = "installierte Claude-Anmeldung (Abo), keine Rechnung, langsamer"
+        out["claude-cli"] = "Anmeldung auf diesem Rechner. Keine Rechnung, rund 7 s pro Bild."
     return out
 
 
@@ -443,7 +443,7 @@ def make(cfg: dict, stage: str = "score", override: str | None = None):
             name = "claude-cli"
         else:
             raise BackendError(
-                "Kein Backend verfuegbar: weder ANTHROPIC_API_KEY gesetzt noch `claude` im PATH."
+                "Kein Backend da. Weder ANTHROPIC_API_KEY gesetzt noch `claude` im PATH."
             )
     if name == "claude-cli":
         return ClaudeCliBackend(cfg, stage)

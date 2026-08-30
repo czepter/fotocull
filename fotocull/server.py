@@ -108,7 +108,7 @@ def inspect(path: Path) -> dict:
     except PermissionError as exc:
         return {"ok": False, "reason": f"nicht lesbar: {exc}"}
     if not raws:
-        return {"ok": False, "reason": "Keine ARW in diesem Ordner oder darunter"}
+        return {"ok": False, "reason": "Keine ARW in diesem Ordner oder darunter."}
     phases = sorted({index.phase_of(p.relative_to(path), cfg) or "ohne Phase" for p in raws})
     return {
         "ok": True, "images": len(raws), "phases": phases,
@@ -293,7 +293,7 @@ def api_preview(image_id: int, w: int = Query(800)) -> Response:
         raise HTTPException(404, "Kein Preview")
     path = db.cache_dir(state.shoot) / f"{row['preview_sha1']}.jpg"
     if not path.exists():
-        raise HTTPException(404, "Preview nicht im Cache - `scan` holt ihn nach")
+        raise HTTPException(404, "Preview nicht im Cache. `scan` holt ihn nach.")
     if w >= 1600:
         return FileResponse(path, media_type="image/jpeg")
     from PIL import Image

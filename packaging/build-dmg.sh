@@ -14,7 +14,14 @@ DMG="$HERE/dist/fotocull-$VERSION.dmg"
 STAGE="$HERE/dist/dmg"
 
 echo "==> Bundle bauen"
-"$ROOT/.venv/bin/pyinstaller" --noconfirm --clean "$HERE/fotocull.spec"
+# dist vorher leeren: PyInstaller schreibt in ein bestehendes .app hinein und
+# laesst alte Dateien unter Contents/Resources stehen. Genau die werden dann
+# ausgeliefert, und das Bundle zeigt den Stand des vorletzten Baus.
+rm -rf "$HERE/dist" "$HERE/build"
+# dist und build ausdruecklich benennen: sonst legt PyInstaller sie relativ
+# zum Aufrufverzeichnis an, und das ist nicht immer dieses hier.
+"$ROOT/.venv/bin/pyinstaller" --noconfirm --clean \
+  --distpath "$HERE/dist" --workpath "$HERE/build" "$HERE/fotocull.spec"
 
 echo "==> DMG-Inhalt zusammenstellen"
 rm -rf "$STAGE" "$DMG"

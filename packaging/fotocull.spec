@@ -5,9 +5,16 @@ py2app waere der naheliegende Weg gewesen; PyInstaller bringt die Hooks fuer
 pyobjc, pywebview und uvicorn mit, und genau daran haengt dieses Bundle.
 """
 
+import os
+
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
-datas = [("../fotocull/static", "fotocull/static")]
+# SPECPATH statt relativer Pfade: sonst haengt der Bau davon ab, aus welchem
+# Verzeichnis pyinstaller gerufen wurde, und ".." zeigt einmal auf das Projekt
+# und einmal daneben.
+ROOT = os.path.dirname(SPECPATH)  # noqa: F821 - von PyInstaller gesetzt
+
+datas = [(os.path.join(ROOT, "fotocull", "static"), "fotocull/static")]
 binaries = []
 hiddenimports = [
     "fotocull", "fotocull.app", "fotocull.server",
@@ -25,8 +32,8 @@ for package in ("webview", "objc", "Foundation", "AppKit", "WebKit", "Quartz", "
         print(f"[spec] {package} nicht eingesammelt: {exc}")
 
 a = Analysis(
-    ["fotocull_app.py"],
-    pathex=[".."],
+    [os.path.join(SPECPATH, "fotocull_app.py")],  # noqa: F821
+    pathex=[ROOT],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
@@ -44,7 +51,7 @@ coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="fotocull"
 app = BUNDLE(
     coll,
     name="fotocull.app",
-    icon="fotocull.icns",
+    icon=os.path.join(SPECPATH, "fotocull.icns"),  # noqa: F821
     bundle_identifier="de.christianzepter.fotocull",
     version="0.1.0",
     info_plist={

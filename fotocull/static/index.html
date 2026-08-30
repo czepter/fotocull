@@ -177,15 +177,15 @@ async function renderOpen() {
     </div>
     <div class="row">
       <button class="primary" id="btnPick" style="height:44px">Ordner wählen…</button>
-      <span class="s" id="pickHint">oder Pfad eintippen</span>
+      <span class="s" id="pickHint"></span>
     </div>
     <div class="row">
       <input type="text" id="pathInput" style="flex-grow:1" placeholder="/Volumes/foto/2026/08 …">
       <button id="btnOpen">Öffnen</button>
     </div>
-    <div id="inspect" style="font-size:13px;color:var(--dim)"></div>
+    <div id="inspect" style="font-size:13px;color:var(--amber)"></div>
   </div>`;
-  $('#footer').innerHTML = '<div>In der Desktop-App wählt der native Ordnerdialog den Pfad.</div>';
+  $('#footer').innerHTML = '';
   $('#main').querySelectorAll('.recent[data-path]').forEach(el => {
     if (el.classList.contains('gone')) return;
     el.onclick = () => openShoot(el.dataset.path);
@@ -196,7 +196,7 @@ async function renderOpen() {
   $('#btnPick').onclick = async () => {
     const pick = window.pywebview?.api?.choose_folder;
     if (!pick) {
-      $('#pickHint').textContent = 'Im Browser gibt es keinen Ordnerdialog — Pfad eintippen.';
+      $('#pickHint').textContent = 'Pfad hier eintippen.';
       return $('#pathInput').focus();
     }
     const path = await pick();
@@ -224,7 +224,7 @@ async function renderOverview() {
   $('#main').innerHTML = `<div class="pad col" style="gap:14px">
     <div class="row" style="gap:18px">
       <div style="font-family:var(--mono);font-size:22px">${c.images}</div>
-      <div class="s">ARW · ${S.shoot.phases.length} Gruppen · ${c.clusters} Repräsentanten</div>
+      <div class="s">ARW · ${S.shoot.phases.length} Phasen · ${c.clusters} Repräsentanten</div>
     </div>
     ${stage('0–2 Index · Technik · Serien',
             c.images ? `${c.images} indiziert · ${c.technical} gemessen · ${c.clusters} Repräsentanten`
@@ -249,12 +249,12 @@ async function renderOverview() {
           <span style="font-family:var(--mono)">${k}</span>
           <span style="color:var(--dim)">${esc(v)}</span>${S.shoot.backend_choice==='auto' && i===0 ? '<span class="s">(automatisch)</span>' : ''}</label>`).join('')
         : '<div class="s">Kein Backend verfügbar: weder ANTHROPIC_API_KEY gesetzt noch <span style="font-family:var(--mono)">claude</span> im PATH.</div>'}
-      <div class="s" style="margin-top:8px">Bei <span style="font-family:var(--mono)">claude-cli</span> läuft die Bewertung über die installierte Claude-Anmeldung – kein Rechnungsposten, dafür gegen die Grenzen des Abos und langsamer.</div>
+
     </div>
     <div id="jobbox"></div>
     <div id="runs" class="s"></div>
   </div>`;
-  $('#footer').innerHTML = '<div>Stufen schreiben laufend in die Datenbank. Ein Abbruch verliert nichts.</div>';
+  $('#footer').innerHTML = '<div>Abbrechen verliert nichts.</div>';
 
   const runs = S.shoot.runs.map(r =>
     `${r.stage} · ${r.backend||'-'} · ${r.state} · ${r.done}/${r.items} · ` +
@@ -389,7 +389,7 @@ async function renderSingle() {
         <div class="kv">Gesichtsqualität <span>${full.face_quality ? full.face_quality.toFixed(2) : '–'}</span></div>
       </div>
       <div class="row" style="flex-wrap:wrap;gap:6px">${(full.tags||[]).map(t=>`<div class="chip">${esc(t)}</div>`).join('')}</div>
-      <div class="s">${full.siblings.length > 1 ? `${full.siblings.length-1} weitere aus dieser Serie – <kbd>v</kbd> vergleichen` : 'keine Serie'}</div>
+      <div class="s">${full.siblings.length > 1 ? `${full.siblings.length-1} weitere aus dieser Serie. <kbd>v</kbd> vergleicht.` : 'keine Serie'}</div>
     </div></div>`;
   keysFooter();
 }
@@ -424,7 +424,7 @@ async function renderCompare() {
 async function renderHighlights() {
   const items = (await api('/api/images?tier=highlight')).sort((a,b)=>(a.rank||99)-(b.rank||99));
   $('#main').innerHTML = `<div class="pad">
-    <div class="s" style="margin-bottom:12px">Reihenfolge ist der Erzählbogen — ziehen zum Umsortieren</div>
+    <div class="s" style="margin-bottom:12px">Ziehen sortiert um. Die Reihenfolge ist der Erzählbogen.</div>
     <div class="grid" id="hl">${items.map((it,i) => `
       <div class="tile highlight" draggable="true" data-id="${it.id}" data-i="${i}">
         <img src="/api/preview/${it.id}?w=320" alt="">
@@ -454,9 +454,9 @@ async function renderExport() {
     <div style="font-size:17px;font-weight:600">Schritt 1 — Vorschau</div>
     <div class="card">
       ${[[preview.written,'neue Sidecars','Rating und Label neben die ARW'],
-         [preview.merged,'bestehende ergänzt','nur Rating, Label und Stichwörter — alles andere bleibt'],
+         [preview.merged,'bestehende ergänzt','Rating, Label und Stichwörter kommen dazu. Alles andere bleibt.'],
          [preview.skipped.length,'übersprungen', preview.skipped.map(s=>s.file).join(', ') || 'keine'],
-         [preview.without_file,'ohne Datei','als Aus entschieden, es wird nichts geschrieben']]
+         [preview.without_file,'ohne Datei','Als Aus entschieden. Es wird nichts geschrieben.']]
         .map(([n,t,d]) => `<div class="recent" style="cursor:default">
             <div style="font-family:var(--mono);font-size:18px;width:64px;text-align:right">${n}</div>
             <div><div style="font-size:14px">${t}</div><div class="s">${esc(d)}</div></div></div>`).join('')}
@@ -467,7 +467,7 @@ async function renderExport() {
     <div class="card" style="padding:14px">
       <div class="path" style="max-height:120px;overflow:auto;line-height:1.6">${esc(preview.names||'')}</div>
       <div class="row" style="margin-top:10px"><button id="copyList">kopieren</button>
-        <span class="s">Text → Dateiname → <b>Enthält eines</b> — nicht „Enthält“, das verknüpft mit UND.</span></div>
+        <span class="s">Text → Dateiname → <b>Enthält eines</b>. Mit "Enthält" verknüpft Lightroom per UND und findet nichts.</span></div>
     </div></div>`;
   $('#footer').innerHTML = '<div>Der Probelauf schreibt nichts.</div>';
   $('#doExport').onclick = async () => {
