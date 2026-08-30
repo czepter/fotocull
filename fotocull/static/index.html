@@ -176,8 +176,12 @@ async function renderOpen() {
       </div>`).join('') : '<div class="recent" style="cursor:default;color:var(--faint)">noch nichts geöffnet</div>'}
     </div>
     <div class="row">
+      <button class="primary" id="btnPick" style="height:44px">Ordner wählen…</button>
+      <span class="s" id="pickHint">oder Pfad eintippen</span>
+    </div>
+    <div class="row">
       <input type="text" id="pathInput" style="flex-grow:1" placeholder="/Volumes/foto/2026/08 …">
-      <button class="primary" id="btnOpen">Öffnen</button>
+      <button id="btnOpen">Öffnen</button>
     </div>
     <div id="inspect" style="font-size:13px;color:var(--dim)"></div>
   </div>`;
@@ -187,6 +191,17 @@ async function renderOpen() {
     el.onclick = () => openShoot(el.dataset.path);
   });
   $('#btnOpen').onclick = () => openShoot($('#pathInput').value.trim());
+  // Im App-Fenster liefert der native Dialog einen echten absoluten Pfad.
+  // Im Browser gibt es den nicht - dort bleibt das Textfeld der Weg.
+  $('#btnPick').onclick = async () => {
+    const pick = window.pywebview?.api?.choose_folder;
+    if (!pick) {
+      $('#pickHint').textContent = 'Im Browser gibt es keinen Ordnerdialog — Pfad eintippen.';
+      return $('#pathInput').focus();
+    }
+    const path = await pick();
+    if (path) openShoot(path);
+  };
   $('#pathInput').onkeydown = e => { if (e.key === 'Enter') $('#btnOpen').click(); };
 }
 

@@ -87,6 +87,28 @@ Stufen 0–2 laufen ohnehin vollständig lokal und sind für sich brauchbar: wer
 `score` und `select` nicht aufruft, bekommt eine rein technische Vorauswahl
 ohne jede Datenübertragung.
 
+## Als App bauen
+
+```bash
+packaging/build-dmg.sh
+```
+
+Erzeugt `packaging/dist/fotocull.app` und daraus
+`packaging/dist/fotocull-0.1.0.dmg` (~33 MB). Die App bringt Python, Pillow,
+numpy, den Server und die Oberfläche mit; das installierte `claude` braucht sie
+weiterhin von außen, wenn über das Abo bewertet werden soll.
+
+Gebaut wird mit PyInstaller statt py2app, weil dessen Hooks für pyobjc,
+pywebview und uvicorn mitkommen — und genau daran hängt dieses Bundle.
+
+**Nicht signiert und nicht notarisiert.** Dafür braucht es ein
+Entwicklerzertifikat. Auf dem Rechner, der das DMG gebaut hat, startet die App
+ohne Umweg. Ein weitergegebenes oder heruntergeladenes DMG trägt das
+Quarantäne-Merkmal, dort greift Gatekeeper: einmalig Rechtsklick → *Öffnen*,
+oder `xattr -dr com.apple.quarantine /Applications/fotocull.app`. Solange die
+Signatur ad-hoc ist, fragt macOS den Zugriff auf Netzlaufwerke und externe
+Platten nach jedem Neubau erneut ab.
+
 ## Tastatur
 
 | Taste | Wirkung |

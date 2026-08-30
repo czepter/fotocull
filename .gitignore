@@ -4,3 +4,6 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .fotocull/
+packaging/build/
+packaging/dist/
+packaging/fotocull.iconset/
