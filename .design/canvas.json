@@ -1,0 +1,63 @@
+{
+  "artboards": [
+    {
+      "file": "Main.dc.html",
+      "title": "Übersicht",
+      "x": 0,
+      "y": 0,
+      "w": 1000,
+      "h": 1060
+    },
+    {
+      "file": "Shootings.dc.html",
+      "title": "Shootings öffnen",
+      "x": 1120,
+      "y": 0,
+      "w": 1040,
+      "h": 620
+    },
+    {
+      "file": "Export.dc.html",
+      "title": "Export",
+      "x": 1120,
+      "y": 740,
+      "w": 720,
+      "h": 860
+    },
+    {
+      "file": "Einzelbild.dc.html",
+      "title": "Einzelansicht, Filter, Tasten",
+      "x": 0,
+      "y": 1180,
+      "w": 700,
+      "h": 960
+    },
+    {
+      "file": "Wortliste.dc.html",
+      "title": "Vorher / Nachher",
+      "x": 2620,
+      "y": 0,
+      "w": 940,
+      "h": 2400
+    }
+  ],
+  "annotations": [
+    {
+      "id": "hinweis-stand",
+      "x": 0,
+      "y": -170,
+      "w": 560,
+      "text": "Alle Bildschirme zeigen die Vorschläge, nicht den Ist-Zustand.\nDie Wortliste rechts stellt jede Änderung dem heutigen Text gegenüber."
+    },
+    {
+      "id": "hinweis-rohwerte",
+      "x": 0,
+      "y": 2220,
+      "w": 560,
+      "text": "Schärfe, Belichtung und Gesichtsqualität stehen heute als nackte Zahlen da (1834 · 0.42 · 0.71).\nVorschlag: Klartext in der Spalte, die Rohzahl im Tooltip. Wer sie braucht, findet sie.\nJeder Wert muss sich mit seinem Label zu einem Satz fügen."
+    }
+  ],
+  "launch": {
+    "view": "canvas"
+  }
+}
