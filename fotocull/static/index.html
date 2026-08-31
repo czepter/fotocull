@@ -509,7 +509,9 @@ function fortschrittHtml() {
 
 async function renderGrid() {
   await loadImages();
-  if (!S.images.length) { keysFooter(); return leer('Noch keine Bilder. Erst einlesen.'); }
+  // Leer heisst nicht leer: meist filtert nur ein Chip alles weg. Die Ansicht
+  // muss stehen bleiben, sonst gibt es keinen Weg zurueck ausser neu laden.
+  const gefiltert = Object.values(S.filters).some(Boolean);
   const groups = {};
   S.images.forEach((img, i) => ((groups[img.phase || 'Hauptordner'] ||= []).push(i)));
   const filter = (f, v, label) =>
@@ -522,13 +524,15 @@ async function renderGrid() {
       ${filter('tier','out','aussortiert')}${filter('seen','false','noch nicht gesichtet')}
       ${['ok','soft','dark','eyes','noface'].map(v => filter('verdict', v, VERDIKT[v])).join('')}
     </div>
-    ${Object.entries(groups).map(([phase, idx]) => `
+    ${S.images.length ? Object.entries(groups).map(([phase, idx]) => `
       <div class="flex items-center gap-3 mt-4 mb-2.5">
         <div class="text-[13px] font-semibold">${esc(phase)}</div>
         <div class="path">${idx.length}</div>
         <div class="grow h-px bg-line"></div></div>
       <div class="grid gap-2.5" style="grid-template-columns:repeat(auto-fill,minmax(190px,1fr))">
-        ${idx.map(i => tileHtml(S.images[i], i)).join('')}</div>`).join('')}
+        ${idx.map(i => tileHtml(S.images[i], i)).join('')}</div>`).join('')
+      : `<div class="muted mt-4">${gefiltert ? 'Kein Bild passt zu diesem Filter.'
+                                             : 'Noch keine Bilder. Erst einlesen.'}</div>`}
   </div>`;
   keysFooter();
   paintJob();
