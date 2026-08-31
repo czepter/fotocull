@@ -21,6 +21,12 @@
   <div class="flex items-center gap-3 shrink-0">
     <span class="path whitespace-nowrap" id="counters"></span>
     <button class="btn hidden" id="btnOverview">Übersicht</button>
+    <button class="btn w-9 px-0 hidden" id="btnHome" title="Zur Shooting-Liste" aria-label="Shootings">
+      <svg viewBox="0 0 20 20" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.5"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 8.5 10 3l7 5.5V16a1 1 0 0 1-1 1h-3.5v-5h-5v5H4a1 1 0 0 1-1-1z"/>
+      </svg>
+    </button>
   </div>
 </header>
 
@@ -75,6 +81,7 @@ function renderChrome() {
   $('#shootName').textContent = s?.open ? s.name : 'fotocull';
   $('#shootPath').textContent = s?.open ? s.path : 'kein Shooting geöffnet';
   $('#btnOverview').classList.toggle('hidden', !s?.open);
+  $('#btnHome').classList.toggle('hidden', !s?.open);
 
   const views = [['grid','Raster','g'],['single','Einzel','e'],['compare','Vergleich','v'],
                  ['highlights','Highlights','H'],['export','Export','']];
@@ -776,6 +783,7 @@ document.addEventListener('keydown', async (e) => {
 });
 
 $('#btnOverview').onclick = () => setView('overview');
+$('#btnHome').onclick = () => setView('open');
 
 (async () => {
   S.shoot = await api('/api/shoot');
