@@ -19,6 +19,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import backends, cluster, config, db, export, index, score, select, technical
@@ -120,6 +121,7 @@ def inspect(path: Path) -> dict:
 # ------------------------------------------------------------------ App
 
 app = FastAPI(title="fotocull")
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
 class OpenBody(BaseModel):
@@ -209,6 +211,7 @@ def api_shoot() -> dict:
         "offline": state.cfg.get("offline", False),
         "backends": backends.available(),
         "backend_choice": state.cfg["score"]["backend"],
+        "cluster": state.cfg["cluster"],
         "job": {"id": running.id, "stage": running.stage} if running else None,
     }
 
@@ -360,6 +363,23 @@ def api_export(body: ExportBody) -> dict:
 
 # ------------------------------------------------------------------ Jobs
 
+# Zeitklammer und Hamming-Abstand kommen aus der UI. Grenzen, damit ein
+# vertippter Wert nicht das ganze Shooting in einen Cluster wirft.
+CLUSTER_LIMITS = {"max_seconds": (float, 0.0, 60.0), "max_hamming": (int, 1, 32)}
+
+
+def apply_cluster_params(params: dict) -> None:
+    """Gilt fuer diese Sitzung. Dauerhaft: <shoot>/fotocull.toml."""
+    for key, (cast, low, high) in CLUSTER_LIMITS.items():
+        if params.get(key) is None:
+            continue
+        try:
+            value = cast(params[key])
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"{key}: keine Zahl") from None
+        state.cfg["cluster"][key] = min(high, max(low, value))
+
+
 def _run_job(job: Job, params: dict) -> None:
     shoot = state.shoot
     cfg = state.cfg
@@ -373,6 +393,9 @@ def _run_job(job: Job, params: dict) -> None:
             images, groups = cluster.run(con, cfg)
             job.result = {"indexed": total, "measured": measured,
                           "images": images, "clusters": groups}
+        elif job.stage == "cluster":
+            images, groups = cluster.run(con, cfg)
+            job.result = {"images": images, "clusters": groups}
         elif job.stage == "score":
             job.result = score.run(shoot, con, cfg, params.get("backend"), job.progress)
         elif job.stage == "collect":
@@ -399,6 +422,8 @@ def _run_job(job: Job, params: dict) -> None:
 def api_job(body: JobBody) -> dict:
     if state.shoot is None:
         raise HTTPException(400, "Kein Shooting geoeffnet")
+    if body.stage in ("scan", "cluster"):
+        apply_cluster_params(body.params)
     with state.lock:
         job = Job(id=state.next_job, stage=body.stage)
         state.jobs[job.id] = job

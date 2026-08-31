@@ -13,6 +13,11 @@ VERSION="$("$PY" -c 'import sys; sys.path.insert(0,"'"$ROOT"'"); import fotocull
 DMG="$HERE/dist/fotocull-$VERSION.dmg"
 STAGE="$HERE/dist/dmg"
 
+if [ "$ROOT/fotocull/static/index.html" -nt "$ROOT/fotocull/static/app.css" ]; then
+  echo "!!  app.css ist aelter als index.html. Erst \`npm run css\` laufen lassen." >&2
+  exit 1
+fi
+
 echo "==> Bundle bauen"
 # dist vorher leeren: PyInstaller schreibt in ein bestehendes .app hinein und
 # laesst alte Dateien unter Contents/Resources stehen. Genau die werden dann

@@ -1,0 +1,12 @@
+{
+  "name": "fotocull-css",
+  "private": true,
+  "description": "Nur der Bauschritt fuer fotocull/static/app.css. Die App selbst braucht kein Node.",
+  "scripts": {
+    "css": "unocss fotocull/static/index.html -o fotocull/static/app.css --config uno.config.mjs"
+  },
+  "devDependencies": {
+    "@unocss/cli": "^66.8.1",
+    "unocss": "^66.8.1"
+  }
+}

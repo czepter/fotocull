@@ -87,6 +87,21 @@ Stufen 0–2 laufen ohnehin vollständig lokal und sind für sich brauchbar: wer
 `score` und `select` nicht aufruft, bekommt eine rein technische Vorauswahl
 ohne jede Datenübertragung.
 
+## Oberfläche
+
+Die Oberfläche ist eine Datei, `fotocull/static/index.html`, und benutzt
+Utility-Klassen. Das Stylesheet dazu erzeugt UnoCSS:
+
+```bash
+npm install && npm run css
+```
+
+Das Ergebnis, `fotocull/static/app.css`, ist eingecheckt. Die App braucht also
+kein Node, nur wer die Oberfläche ändert. Farben, Schriftstapel und die
+zusammengesetzten Klassen (`chip`, `btn`, `card`, `tile`) stehen in
+`uno.config.mjs`; der Bau des DMG bricht ab, wenn das CSS älter ist als das
+HTML.
+
 ## Als App bauen
 
 ```bash

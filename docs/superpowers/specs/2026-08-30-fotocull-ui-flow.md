@@ -416,9 +416,21 @@ CLI aufmacht und die UI nicht wieder benutzt.
 
 ## 13. Umsetzung
 
-Kein Bundler-Aufbau, kein Framework-Gerüst. Die UI ist eine Seite, von
-`uvicorn` als statische Datei ausgeliefert, plus die JSON-Endpunkte,
-angezeigt im `pywebview`-Fenster aus Abschnitt 4. Was
+Kein Framework-Gerüst. Die UI ist eine Seite, von `uvicorn` als statische
+Datei ausgeliefert, plus die JSON-Endpunkte, angezeigt im
+`pywebview`-Fenster aus Abschnitt 4.
+
+Ein Bau-Schritt ist doch dazugekommen, und zwar für das Stylesheet:
+UnoCSS erzeugt aus den Utility-Klassen im HTML die Datei
+`fotocull/static/app.css`. Der Grund war handfest. Handgeschriebene
+Klassen mit festen Höhen sind an der ersten umbrechenden Beschriftung
+zerbrochen — ein Hinweis „nicht erreichbar" lief aus seinem 26 px hohen
+Kästchen heraus. Utility-Klassen mit `min-height` und Innenabstand statt
+fester Höhe machen diesen Fehler nicht.
+
+Der Schritt läuft nur beim Ändern der Oberfläche, nie zur Laufzeit: das
+erzeugte CSS ist eingecheckt, und die App braucht kein Node. Der Bau des
+DMG bricht ab, wenn das CSS älter ist als das HTML. Was
 sie tut — Kacheln zeichnen, Tastendrücke abfangen, `PUT` schicken — ist
 in einfachem JavaScript weniger Code als die Konfiguration eines
 Bau-Werkzeugs, und ein Bau-Schritt zwischen Änderung und Ansicht ist bei

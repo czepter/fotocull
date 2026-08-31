@@ -29,3 +29,26 @@ def test_repraesentant_folgt_der_gesichtsqualitaet():
         {"id": 2, "sharpness": 700.0, "face_quality": 0.9, "face_count": 2},
     ]
     assert pick_representative(members, cfg) == 2
+
+
+def test_regler_werden_begrenzt_und_gecastet():
+    """Die UI schickt Strings und Tippfehler; 600 s wuerfen sonst das ganze
+    Shooting in einen Cluster."""
+    from fastapi import HTTPException
+
+    from fotocull import server
+
+    server.state.cfg = load()
+    server.apply_cluster_params({"max_seconds": "1.5", "max_hamming": 99})
+    assert server.state.cfg["cluster"] == {**load()["cluster"],
+                                           "max_seconds": 1.5, "max_hamming": 32}
+
+    server.apply_cluster_params({})                      # nichts gesetzt: bleibt
+    assert server.state.cfg["cluster"]["max_seconds"] == 1.5
+
+    try:
+        server.apply_cluster_params({"max_hamming": "acht"})
+    except HTTPException as exc:
+        assert exc.status_code == 400
+    else:
+        raise AssertionError("keine HTTPException")

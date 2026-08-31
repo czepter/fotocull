@@ -9,3 +9,4 @@ packaging/dist/
 packaging/fotocull.iconset/
 /build/
 /dist/
+node_modules/
