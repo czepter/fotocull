@@ -37,7 +37,12 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
-    excludes=["tkinter", "pytest", "PyInstaller", "py2app", "numpy.tests"],
+    # Das lokale Modell bleibt draussen: mlx-vlm zieht torch und transformers
+    # nach, das Bundle waere mehrere Gigabyte gross. `backends.available()`
+    # faengt den fehlenden Import ab, die App bietet `fastvlm` dann schlicht
+    # nicht an. Wer lokal bewerten will, nimmt die CLI aus dem venv.
+    excludes=["tkinter", "pytest", "PyInstaller", "py2app", "numpy.tests",
+              "mlx", "mlx_vlm", "torch", "timm", "transformers", "llguidance"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)
