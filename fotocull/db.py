@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS score (
   emotion       INTEGER,
   moment        INTEGER,
   composition   INTEGER,
+  role          TEXT,
   tags          TEXT,
   scored_at     TEXT
 );
@@ -246,3 +247,8 @@ def _migrate(con: sqlite3.Connection) -> None:
     have = {r["name"] for r in con.execute("PRAGMA table_info(image)")}
     if "orientation" not in have:
         con.execute("ALTER TABLE image ADD COLUMN orientation INTEGER")
+    have = {r["name"] for r in con.execute("PRAGMA table_info(score)")}
+    if have and "role" not in have:
+        # Bleibt leer, bis das Shooting neu bewertet wird - Stufe 4 liest ein
+        # fehlendes Feld als 'anchor' und waehlt dann wie vor der Rollenachse.
+        con.execute("ALTER TABLE score ADD COLUMN role TEXT")

@@ -56,7 +56,11 @@ DEFAULTS: dict[str, Any] = {
         "weight_moment": 0.30,
         "weight_composition": 0.20,
         "weight_technical": 0.10,
-        "phase_floor": 0.5,          # Anteil der Phase am Bestand, halbiert
+        # Anteil einer Rolle am Bestand, halbiert: so viel ihres Materials
+        # kommt garantiert durch. Damit waechst die Quote mit dem, was
+        # fotografiert wurde - eine deko-lastige Phase bekommt viele Details,
+        # eine karge Verortung ein oder zwei Establisher.
+        "role_floor": 0.5,
     },
     "ui": {"port": 8420},
     "offline": False,

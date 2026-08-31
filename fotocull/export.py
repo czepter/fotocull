@@ -154,7 +154,7 @@ def selected(con: sqlite3.Connection) -> list[sqlite3.Row]:
            JOIN image i ON i.id = d.image_id
            LEFT JOIN score s ON s.image_id = i.id
            WHERE d.tier IN ('highlight', 'full')
-           ORDER BY d.tier DESC, i.captured_at"""
+           ORDER BY d.tier DESC, d.rank, i.captured_at"""
     ).fetchall()
 
 

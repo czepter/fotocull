@@ -40,12 +40,27 @@ TAGS = [
     "candid", "posed",
 ]
 
+# Die Rolle sagt, wozu ein Bild in der Reportage da ist. Sie wird gebraucht,
+# weil die drei Achsen sie systematisch bestrafen: ein Establisher hat kein
+# Gesicht (emotion 0), ein Detail keine Handlung (moment 2) - zusammen 70
+# Prozent der Rechnung in Stufe 4. Ohne eigene Achse bleibt von der Reportage
+# eine Bestenliste der Gesichter uebrig.
+ROLES = ["establisher", "anchor", "detail", "bracket"]
+
 SCORE_INSTRUCTIONS = """Du bist Bildredakteur fuer Hochzeitsfotografie und bewertest Rohmaterial fuer eine Vorauswahl.
 
 Bewerte jedes Bild in drei Achsen, jeweils 0 bis 10:
 - emotion: echtes Gefuehl im Bild. Lachen, Traenen, Zaertlichkeit. Ein neutrales Gesicht ist 2, kein Gesicht ist 0.
 - moment: passiert etwas Erzaehlbares? Ringtausch, Kuss, Anschnitt. Ein schoenes Portrait ohne Handlung ist 4, ein Detail ohne Menschen 2.
 - composition: Bildaufbau, Licht, Hintergrund, Ablenkungen.
+
+Dazu die Rolle in der Reportage, genau eine aus: {roles}
+- establisher: verortet. Totale, Aussenansicht, Raum, Ankunft. Zeigt wo wir sind, nicht wer.
+- anchor: der Moment selbst. Kuss, Ringtausch, Umarmung, Traenen, Anschnitt.
+- detail: Ausschnitt ohne Handlung. Deko, Ringe auf dem Kissen, Schuhe, Menuekarte, Haende.
+- bracket: wiederkehrendes Motiv, das eine Szene zusammenhaelt. Dieselbe Blume, dasselbe Fenster, dasselbe Auto in mehreren Bildern.
+
+Im Zweifel anchor - die Rolle beschreibt, was das Bild erzaehlt, nicht wie gut es ist.
 
 tags: nur aus dieser Liste, keine anderen: {tags}
 
@@ -54,13 +69,22 @@ Du entscheidest nicht ueber Aufnahme oder Ausschluss und bekommst keine technisc
 
 SELECT_INSTRUCTIONS = """Du stellst aus bewerteten Hochzeitsbildern die Highlight-Folge zusammen.
 
-Waehle genau {n} Bilder, die den Tag chronologisch erzaehlen. Bedingungen:
+Waehle genau {n} Bilder, die den Tag chronologisch erzaehlen. Die vierte Spalte
+der Kandidaten ist die Rolle: establisher verortet, anchor ist der Moment,
+detail der Ausschnitt, bracket das wiederkehrende Motiv. Bedingungen:
 - jede Phase kommt vor, gewichtet nach ihrer Bedeutung
+- jeder Ortswechsel wird verortet: die Phase oeffnet mit einem establisher
+- Details und Klammern gehoeren dazu, nicht nur die Anker - eine Folge aus lauter
+  Hoehepunkten erzaehlt den Tag nicht, sie zaehlt ihn auf
 - keine Szene doppelt: derselbe Moment aus zwei Kameras oder zwei Minuten spaeter ist dieselbe Szene
 - die Reihenfolge ist Teil des Ergebnisses und folgt der Uhrzeit
 {fixed}
 Antworte NUR mit JSON: {{"picks": [{{"id": "<custom_id>"}}]}} in der gewaehlten Reihenfolge.
 """
+
+
+def score_system() -> str:
+    return SCORE_INSTRUCTIONS.format(tags=", ".join(TAGS), roles=" | ".join(ROLES))
 
 
 @dataclass
@@ -175,6 +199,10 @@ def normalise(raw: object, tags: Sequence[str] = TAGS) -> dict | None:
             out[key] = max(0, min(10, int(round(float(raw.get(key, 0))))))
         except (TypeError, ValueError):
             return None
+    role = raw.get("role")
+    # Eine erfundene Rolle faellt auf anchor zurueck, statt die Bewertung zu
+    # verwerfen: die drei Achsen sind auch ohne sie brauchbar.
+    out["role"] = role if role in ROLES else "anchor"
     given = raw.get("tags") or []
     # Doppelte fliegen raus: ein kleines Modell wiederholt gern denselben Tag,
     # bis die Liste voll ist.
@@ -285,11 +313,9 @@ class ClaudeCliBackend:
                     + "\n".join(lines)
                     + '\n\nAntworte NUR mit einem JSON-Array, ein Objekt je Bild:\n'
                       '[{"file": "01.jpg", "emotion": 0, "moment": 0, "composition": 0, '
-                      '"tags": []}]'
+                      '"role": "anchor", "tags": []}]'
                 )
-                text, envelope = self._call(
-                    prompt, tmpdir, SCORE_INSTRUCTIONS.format(tags=", ".join(TAGS))
-                )
+                text, envelope = self._call(prompt, tmpdir, score_system())
 
             replies: list[Reply] = []
             parsed = extract_json(text)
@@ -330,8 +356,7 @@ class ClaudeCliBackend:
                          note="Anmeldung auf diesem Rechner, ohne Bilder")
         prompt = SELECT_INSTRUCTIONS.format(n=n, fixed=fixed) + "\n\nKandidaten:\n" + table
         with tempfile.TemporaryDirectory(prefix="fotocull-") as tmp:
-            text, envelope = self._call(prompt, Path(tmp), SCORE_INSTRUCTIONS.format(
-                tags=", ".join(TAGS)), allowed="")
+            text, envelope = self._call(prompt, Path(tmp), score_system(), allowed="")
         self._usage(envelope, stats)
         parsed = extract_json(text)
         picks = parsed.get("picks") if isinstance(parsed, dict) else None
@@ -402,7 +427,7 @@ class AnthropicBackend:
         return {
             "model": self.model,
             "max_tokens": 400,
-            "system": SCORE_INSTRUCTIONS.format(tags=", ".join(TAGS)),
+            "system": score_system(),
             "messages": [{"role": "user", "content": self._content(item)}],
         }
 
@@ -481,11 +506,12 @@ LOCAL_MODELS = Path.home() / "Library" / "Caches" / "fotocull" / "models"
 LOCAL_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["emotion", "moment", "composition", "tags"],
+    "required": ["emotion", "moment", "composition", "role", "tags"],
     "properties": {
         "emotion": {"type": "integer", "minimum": 0, "maximum": 10},
         "moment": {"type": "integer", "minimum": 0, "maximum": 10},
         "composition": {"type": "integer", "minimum": 0, "maximum": 10},
+        "role": {"type": "string", "enum": ROLES},
         "tags": {"type": "array", "maxItems": 3, "items": {"enum": TAGS}},
     },
 }
@@ -499,6 +525,7 @@ LOCAL_INSTRUCTIONS = """You cull raw wedding photos for a first selection.
 emotion 0-10: visible feeling. No face 0, neutral face 2, slight smile 4, broad smile 6, open laughter or tears 9.
 moment 0-10: is a story beat happening? Detail shot 2, posed portrait 4, people interacting 6, kiss or ring or cake or first dance 9.
 composition 0-10: framing, light, background. Cluttered background or cut-off subject 3, ordinary snapshot 5, clean background and good light 7, striking 9. Use the whole range.
+role: what this photo does in the story. establisher = wide shot of a place, building, room, arrival. anchor = the moment itself, kiss, rings, hug, tears, cake. detail = close-up without action, decoration, shoes, flowers, hands. bracket = a recurring motif that ties a scene together. When unsure, anchor.
 tags: only what is clearly visible in this photo, one to three. Do not guess."""
 
 _local_cache: dict[str, tuple] = {}

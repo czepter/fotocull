@@ -19,11 +19,22 @@ from .score import finish_run, now, start_run
 
 TIER_HIGHLIGHT, TIER_FULL, TIER_OUT = "highlight", "full", "out"
 
+# Reihenfolge innerhalb einer Verortung: der Establisher eroeffnet, die
+# Attribut-Klammer schliesst, dazwischen laeuft die Uhr weiter. Anker und
+# Details bleiben so ineinander verschraenkt, wie sie fotografiert wurden.
+SEQUENCE = {"establisher": 0, "anchor": 1, "detail": 1, "bracket": 2}
+
+
+def role_of(row: dict) -> str:
+    """Ein Shooting, das vor der Rollenachse bewertet wurde, hat keine Rolle.
+    Es zaehlt dann als Anker, und die Auswahl rechnet wie frueher."""
+    return row.get("role") or "anchor"
+
 
 def candidates(con: sqlite3.Connection) -> list[dict]:
     rows = con.execute(
         """SELECT i.id, i.filename, i.phase, i.captured_at, i.preview_sha1,
-                  s.emotion, s.moment, s.composition, s.tags,
+                  s.emotion, s.moment, s.composition, s.role, s.tags,
                   t.sharpness, t.face_quality, t.verdict,
                   d.tier AS human_tier, d.source AS decision_source, d.rank AS human_rank
            FROM cluster c
@@ -61,34 +72,72 @@ def rank_all(rows: list[dict], cfg: dict) -> list[dict]:
 
 
 def full_selection(rows: list[dict], target: int, cfg: dict) -> list[int]:
-    """Absteigend sortieren bis zur Zielgroesse, mit einer Nebenbedingung: pro
-    Phase mindestens ihr halbierter Anteil am Gesamtbestand. Ohne das gewinnen
-    die Portraits und die Galerie erzaehlt den Tag nicht mehr."""
+    """Absteigend sortieren bis zur Zielgroesse, mit einer Nebenbedingung: jede
+    Rolle jeder Phase bekommt ihren Anteil am Gesamtbestand, gedaempft, aber
+    mindestens ein Bild.
+
+    Der Anteil statt einer festen Zahl, weil beides vorkommt: eine Phase, in der
+    eine Stunde lang Deko und Location fotografiert wurde, und eine Verortung
+    innerhalb der Stadt, fuer die zwei Totalen existieren. Eine feste Zahl waere
+    fuer die erste zu klein und fuer die zweite zu gross.
+
+    Ohne die Rolle in der Bedingung gewinnen die Anker: der Score rechnet zu 70
+    Prozent aus emotion und moment, und beides ist bei Establishern und Details
+    per Definition niedrig.
+    """
     ranked = rank_all(rows, cfg)
     by_phase: dict[str | None, list[dict]] = defaultdict(list)
     for row in ranked:
         by_phase[row["phase"]].append(row)
 
     total = len(ranked)
+
     chosen: list[int] = []
     taken: set[int] = set()
+
+    def take(row: dict) -> None:
+        if row["id"] not in taken:
+            taken.add(row["id"])
+            chosen.append(row["id"])
 
     for phase, members in by_phase.items():
         if phase is None:
             continue      # ohne Phase: keine Quote, aber sonst gleichberechtigt
-        floor = int(target * (len(members) / total) * cfg["select"]["phase_floor"])
-        for row in members[:floor]:
-            if row["id"] not in taken:
-                taken.add(row["id"])
-                chosen.append(row["id"])
+        by_role: dict[str, list[dict]] = defaultdict(list)
+        for row in members:
+            by_role[role_of(row)].append(row)
+        for group in by_role.values():
+            # Mindestens eines: abgerundet faellt eine Rolle mit drei Bildern in
+            # einer Phase auf null, und genau das war der Fehler - die Quote
+            # haette dann fuer kleine Gruppen gar nicht gegriffen.
+            floor = max(1, round(target * (len(group) / total)
+                                 * cfg["select"]["role_floor"]))
+            for row in group[:floor]:
+                take(row)
 
     for row in ranked:
         if len(chosen) >= target:
             break
-        if row["id"] not in taken:
-            taken.add(row["id"])
-            chosen.append(row["id"])
+        take(row)
     return chosen[:target]
+
+
+def sequence(rows: list[dict], chosen: list[int]) -> list[int]:
+    """Bringt die Auswahl in Reportage-Reihenfolge: Phasen in ihrer zeitlichen
+    Folge, innerhalb einer Phase Establisher zuerst und Klammer zuletzt.
+
+    Die Phasen werden nach ihrer fruehesten Aufnahme sortiert, nicht nach dem
+    Ordnernamen - ein Ordner heisst auch mal `Getting Ready` statt `01 ...`.
+    """
+    first: dict[str | None, str] = {}
+    for row in sorted(rows, key=lambda r: r.get("captured_at") or ""):
+        first.setdefault(row["phase"], row.get("captured_at") or "")
+
+    picked = [r for r in rows if r["id"] in set(chosen)]
+    picked.sort(key=lambda r: (first.get(r["phase"], ""),
+                               SEQUENCE.get(role_of(r), 1),
+                               r.get("captured_at") or ""))
+    return [r["id"] for r in picked]
 
 
 def _table(rows: list[dict]) -> str:
@@ -97,6 +146,7 @@ def _table(rows: list[dict]) -> str:
         tags = ", ".join(json.loads(row["tags"] or "[]"))
         lines.append(
             f"img-{row['id']} | {row['captured_at'] or '?'} | {row['phase'] or 'ohne Phase'} | "
+            f"{role_of(row)} | "
             f"e{row.get('emotion') or 0} m{row.get('moment') or 0} k{row.get('composition') or 0} | "
             f"{tags}"
         )
@@ -108,6 +158,7 @@ def write_decisions(con: sqlite3.Connection, full_ids: list[int],
     """Menschliche Entscheidungen bleiben unangetastet - ein erneuter Lauf der
     Stufen 3-4 fasst sie nicht an (Design, Abschnitt 5)."""
     stamp = now()
+    full_rank = {image_id: n for n, image_id in enumerate(full_ids, start=1)}
     human = {
         r["image_id"] for r in con.execute("SELECT image_id FROM decision WHERE source = 'human'")
     }
@@ -117,8 +168,8 @@ def write_decisions(con: sqlite3.Connection, full_ids: list[int],
             continue
         if image_id in highlight_ids:
             tier, rank = TIER_HIGHLIGHT, highlights.index(image_id) + 1
-        elif image_id in set(full_ids):
-            tier, rank = TIER_FULL, None
+        elif image_id in full_rank:
+            tier, rank = TIER_FULL, full_rank[image_id]
         else:
             tier, rank = TIER_OUT, None
         con.execute(
@@ -178,6 +229,7 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, highlights: int, full: 
     for image_id in picks:
         if image_id not in full_ids:
             full_ids.append(image_id)
+    full_ids = sequence(rows, full_ids)
 
     write_decisions(con, full_ids, picks[:highlights], [r["id"] for r in rows])
     run_id = start_run(con, "select", stats, len(rows), "läuft")

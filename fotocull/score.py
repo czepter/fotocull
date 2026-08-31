@@ -48,14 +48,16 @@ def store(con: sqlite3.Connection, reply: backends.Reply, model: str) -> bool:
     if not reply.data:
         return False
     con.execute(
-        """INSERT INTO score (image_id, model, emotion, moment, composition, tags, scored_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
+        """INSERT INTO score (image_id, model, emotion, moment, composition, role,
+                              tags, scored_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(image_id) DO UPDATE SET
              model=excluded.model, emotion=excluded.emotion, moment=excluded.moment,
-             composition=excluded.composition, tags=excluded.tags,
+             composition=excluded.composition, role=excluded.role, tags=excluded.tags,
              scored_at=excluded.scored_at""",
         (image_id, model, reply.data["emotion"], reply.data["moment"],
-         reply.data["composition"], json.dumps(reply.data["tags"], ensure_ascii=False),
+         reply.data["composition"], reply.data.get("role"),
+         json.dumps(reply.data["tags"], ensure_ascii=False),
          now()),
     )
     return True

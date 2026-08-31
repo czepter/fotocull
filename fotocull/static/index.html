@@ -53,6 +53,11 @@ const leer = (text) => $('#main').innerHTML = `<div class="p-6 muted">${text}</d
 // Die Datenbank kennt Schluessel, die Oberflaeche braucht Woerter.
 const VERDIKT = {ok:'in Ordnung', soft:'unscharf', dark:'zu dunkel', eyes:'Augen zu',
                  noface:'kein Gesicht', nopreview:'kein Preview'};
+// Die Rolle sagt, wozu ein Bild in der Reportage da ist. 'anchor' fehlt hier
+// mit Absicht: es ist der Normalfall und die Mehrheit der Bilder. Ein Abzeichen
+// auf jeder zweiten Kachel traegt nichts bei.
+const ROLLE = {establisher:'Establisher', anchor:'Anker', detail:'Detail',
+               bracket:'Klammer'};
 const STUFE = {scan:'Einlesen', cluster:'Serien', score:'Bewerten', collect:'Einsammeln',
                select:'Auswählen', export:'Exportieren'};
 const BEWERTER = {'api-batch':'Cloud, gesammelt', api:'Cloud, sofort',
@@ -585,6 +590,10 @@ function tileHtml(img, i) {
     <img loading="lazy" class="w-full h-full object-cover block" src="${mitShoot(`/api/preview/${img.id}?w=320`)}" alt="">
     <div class="absolute top-0 inset-x-0 h-1 bg-[rgba(12,10,9,0.55)]">
       ${note != null ? `<div class="h-1 ${farbe}" style="width:${10*note}%"></div>` : ''}</div>
+    ${img.role && img.role !== 'anchor'
+        ? `<div class="absolute top-1.5 left-1.5 badge">${ROLLE[img.role]}</div>` : ''}
+    ${S.filters.sort === 'sequence' && img.rank
+        ? `<div class="absolute bottom-7 left-1.5 badge">${img.rank}</div>` : ''}
     <div class="absolute top-1.5 right-1.5 flex items-center gap-1.5">
       ${note == null ? '<div class="badge text-faint">wartet</div>' : ''}
       ${img.cluster_size > 1 ? `<div class="badge">+${img.cluster_size-1}</div>` : ''}
@@ -625,7 +634,7 @@ async function renderGrid() {
   await loadImages();
   // Leer heisst nicht leer: meist filtert nur ein Chip alles weg. Die Ansicht
   // muss stehen bleiben, sonst gibt es keinen Weg zurueck ausser neu laden.
-  const gefiltert = Object.values(S.filters).some(Boolean);
+  const gefiltert = Object.entries(S.filters).some(([k,v]) => v && k !== 'sort');
   const groups = {};
   S.images.forEach((img, i) => ((groups[img.phase || 'Hauptordner'] ||= []).push(i)));
   const filter = (f, v, label) =>
@@ -637,6 +646,11 @@ async function renderGrid() {
       ${filter('tier','highlight','Highlights')}${filter('tier','full','Vollauswahl')}
       ${filter('tier','out','aussortiert')}${filter('seen','false','noch nicht gesichtet')}
       ${['ok','soft','dark','eyes','noface'].map(v => filter('verdict', v, VERDIKT[v])).join('')}
+    </div>
+    <div class="flex flex-wrap items-center gap-2 mb-4">
+      ${Object.entries(ROLLE).map(([v,l]) => filter('role', v, l)).join('')}
+      <div class="w-px h-4 bg-line mx-1"></div>
+      ${filter('sort','sequence','Reportage-Folge')}
     </div>
     ${S.images.length ? Object.entries(groups).map(([phase, idx]) => `
       <div class="flex items-center gap-3 mt-4 mb-2.5">
@@ -717,6 +731,7 @@ async function renderSingle() {
         <div>${kv('Emotion', full.emotion ?? '–')}${bars(full.emotion)}</div>
         <div>${kv('Moment', full.moment ?? '–')}${bars(full.moment)}</div>
         <div>${kv('Bildaufbau', full.composition ?? '–')}${bars(full.composition)}</div>
+        ${kv('Rolle', ROLLE[full.role] ?? '–')}
       </div>
       <div class="flex flex-col gap-2 pt-3 border-t border-line">
         ${/* Bei 'soft', 'dark' und 'eyes' stuende hier nur, was die Zeilen

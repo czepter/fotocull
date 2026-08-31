@@ -22,8 +22,13 @@ def test_json_aus_geschwaetziger_antwort():
 
 def test_schema_verstoss_wird_verworfen():
     assert backends.normalise({"emotion": 9, "moment": 4, "composition": 7,
-                               "tags": ["ring", "erfunden"]}) == {
-        "emotion": 9, "moment": 4, "composition": 7, "tags": ["ring"]}
+                               "role": "detail", "tags": ["ring", "erfunden"]}) == {
+        "emotion": 9, "moment": 4, "composition": 7, "role": "detail",
+        "tags": ["ring"]}
+    # Eine erfundene oder fehlende Rolle kostet die Bewertung nicht.
+    assert backends.normalise({"emotion": 9, "moment": 4, "composition": 7,
+                               "role": "stimmungsbild"})["role"] == "anchor"
+    assert backends.normalise({"emotion": 9, "moment": 4, "composition": 7})["role"] == "anchor"
     assert backends.normalise({"emotion": "viel"}) is None
     assert backends.normalise(["kein Objekt"]) is None
     assert backends.normalise({"emotion": 99, "moment": -3, "composition": 5})["emotion"] == 10

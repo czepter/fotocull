@@ -443,7 +443,7 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
 @app.get("/api/images")
 def api_images(
     phase: str | None = None, tier: str | None = None, tag: str | None = None,
-    verdict: str | None = None, seen: bool | None = None,
+    verdict: str | None = None, seen: bool | None = None, role: str | None = None,
     sort: str = "time", limit: int = 2000, offset: int = 0,
     shoot: Shoot = Depends(current),
 ) -> list[dict]:
@@ -459,13 +459,26 @@ def api_images(
         where.append("t.verdict = ?"); args.append(verdict)
     if tag:
         where.append("s.tags LIKE ?"); args.append(f'%"{tag}"%')
+    if role:
+        # Vor der Rollenachse bewertet: leeres Feld zaehlt als 'anchor', genau
+        # wie in Stufe 4. Sonst waere die Rolle in einem alten Shooting leer und
+        # der Filter faende nichts. Ein *gar nicht* bewertetes Bild hat aber
+        # keine Rolle - es gehoert unter keinen der vier Chips.
+        where.append("s.image_id IS NOT NULL AND IFNULL(s.role,'anchor') = ?")
+        args.append(role)
     if seen is not None:
         where.append("i.seen_at IS NOT NULL" if seen else "i.seen_at IS NULL")
-    order = "s.emotion DESC, s.moment DESC" if sort == "score" else "i.captured_at"
+    # 'sequence' ist die Reportage-Reihenfolge aus Stufe 4: Establisher
+    # eroeffnet die Phase, Klammer schliesst sie, dazwischen die Uhrzeit.
+    # Ungewaehlte Bilder haben keinen Rang. Sie kommen hinter die Folge, sonst
+    # stuenden sie in SQLite als NULL davor und die Sequenz begaenne mit dem,
+    # was gerade nicht ausgewaehlt ist.
+    order = {"score": "s.emotion DESC, s.moment DESC",
+             "sequence": "d.rank IS NULL, d.rank, i.captured_at"}.get(sort, "i.captured_at")
     rows = con.execute(
         f"""SELECT i.id, i.filename, i.phase, i.captured_at, i.preview_sha1, i.seen_at,
                    d.tier, d.source, d.rank,
-                   s.emotion, s.moment, s.composition, s.tags,
+                   s.emotion, s.moment, s.composition, s.role, s.tags,
                    t.verdict, t.sharpness, t.face_count, t.face_quality,
                    (SELECT cluster_id FROM cluster_member WHERE image_id = i.id)
                        AS cluster_id,
@@ -495,7 +508,7 @@ def api_image(image_id: int, shoot: Shoot = Depends(current)) -> dict:
     con = shoot.con()
     row = con.execute(
         """SELECT i.*, d.tier, d.source, d.rank, s.emotion, s.moment, s.composition,
-                  s.tags, t.*
+                  s.role, s.tags, t.*
            FROM image i
            LEFT JOIN decision d ON d.image_id = i.id
            LEFT JOIN score s ON s.image_id = i.id
