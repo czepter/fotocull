@@ -22,7 +22,15 @@ echo "==> Bundle bauen"
 # dist vorher leeren: PyInstaller schreibt in ein bestehendes .app hinein und
 # laesst alte Dateien unter Contents/Resources stehen. Genau die werden dann
 # ausgeliefert, und das Bundle zeigt den Stand des vorletzten Baus.
-rm -rf "$HERE/dist" "$HERE/build"
+# Erst umbenennen, dann loeschen: der Finder legt waehrend des Leerens eine
+# neue .DS_Store an, und rm bricht mit "Directory not empty" ab. Unter dem
+# neuen Namen sieht er nicht mehr hin.
+for weg in dist build; do
+  if [ -e "$HERE/$weg" ]; then
+    mv "$HERE/$weg" "$HERE/.$weg.weg.$$"
+    rm -rf "$HERE/.$weg.weg.$$"
+  fi
+done
 # dist und build ausdruecklich benennen: sonst legt PyInstaller sie relativ
 # zum Aufrufverzeichnis an, und das ist nicht immer dieses hier.
 "$ROOT/.venv/bin/pyinstaller" --noconfirm --clean \
@@ -36,8 +44,17 @@ ln -s /Applications "$STAGE/Applications"
 cp "$ROOT/README.md" "$STAGE/LIESMICH.md"
 
 echo "==> DMG schreiben"
-hdiutil create -volname "fotocull $VERSION" -srcfolder "$STAGE" \
-  -ov -format UDZO -fs HFS+ "$DMG" >/dev/null
+# macOS 26 hat `hdiutil create` fuer verworfen erklaert und verweist auf
+# `diskutil image create`. Das gibt es auf aelteren Systemen nicht, also erst
+# fragen. Der neue Weg legt APFS an statt HFS+ - das Bundle verlangt ohnehin
+# macOS 13, und APFS-Images mountet jedes System ab 10.13.
+if diskutil image create from --help >/dev/null 2>&1; then
+  diskutil image create from --format UDZO --volumeName "fotocull $VERSION" \
+    "$STAGE" "$DMG" >/dev/null
+else
+  hdiutil create -volname "fotocull $VERSION" -srcfolder "$STAGE" \
+    -ov -format UDZO -fs HFS+ "$DMG" >/dev/null
+fi
 rm -rf "$STAGE"
 
 echo "==> fertig: $DMG ($(du -h "$DMG" | cut -f1))"
