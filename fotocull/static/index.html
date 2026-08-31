@@ -387,6 +387,37 @@ function fundstelle(orphans) {
     ${orphans.map(zeile).join('')}</div>`;
 }
 
+// Der geoeffnete Ordner enthaelt schon eingelesene Shootings (oder liegt in
+// einem). Einlesen hier faengt von vorn an - erst zeigen, was es schon gibt.
+function verschachtelt(nested) {
+  if (!nested?.length) return '';
+  const drueber = nested.some(n => n.relation === 'ueber');
+  const zeile = n => `<div class="row justify-between gap-4 py-1.5">
+      <div class="min-w-0">
+        <div class="text-[13px]">${esc(n.name)} · ${n.counts.images} eingelesen ·
+          ${n.counts.scored} bewertet · ${n.counts.seen} gesichtet</div>
+        <div class="path truncate">${esc(n.path)}</div>
+      </div>
+      <div class="row gap-2 shrink-0">
+        ${n.relation === 'unter'
+          ? `<button class="btn" data-merge="${esc(n.path)}"
+                     title="Bilder, Serien, Bewertungen und Auswahl hierher holen">Übernehmen</button>` : ''}
+        <button class="btn" data-nested="${esc(n.path)}">Öffnen</button>
+      </div>
+    </div>`;
+  return `<div class="card p-4 mb-2 flex flex-col gap-1">
+    <div class="text-[15px] font-medium">${drueber
+      ? 'Der Ordner darüber ist schon ein eigenes Shooting'
+      : 'Die Unterordner sind schon eigene Shootings'}</div>
+    <div class="text-[13px] text-dim">${drueber
+      ? `Einlesen hier legt einen zweiten Zustand an: alle ARWs werden noch einmal
+         gelesen, Bewertungen und Auswahl von dort zählen hier nicht mit.`
+      : `Einlesen hier liest alle ARWs noch einmal. Übernehmen holt stattdessen
+         Bilder, Serien, Bewertungen und Auswahl herüber — der Unterordner bleibt,
+         wie er ist.`}</div>
+    ${nested.map(zeile).join('')}</div>`;
+}
+
 async function renderOverview() {
   await refreshShoot();
   const c = S.shoot.counts, backendRows = Object.entries(S.shoot.backends);
@@ -400,6 +431,7 @@ async function renderOverview() {
       <div id="job-${key}"></div>`;
 
   $('#main').innerHTML = `<div class="p-6 flex flex-col gap-2.5">
+    ${verschachtelt(S.shoot.nested)}
     ${fundstelle(S.shoot.orphans)}
     <div class="flex items-baseline gap-4 mb-2">
       <div class="font-mono text-2xl">${c.on_disk}</div>
@@ -469,6 +501,15 @@ async function renderOverview() {
   if (S.shoot.job) followJob(S.shoot.job.id);
   paintJob();
 
+  $('#main').querySelectorAll('[data-nested]').forEach(el =>
+    el.onclick = () => openShoot(el.dataset.nested));
+  $('#main').querySelectorAll('[data-merge]').forEach(el => el.onclick = () => {
+    el.disabled = true;
+    api('/api/shoot/merge', {method:'POST', body: JSON.stringify({path: el.dataset.merge})})
+      .then(shoot => { S.shoot = shoot; renderOverview(); renderChrome();
+                       toast(`${shoot.merged.images} Bilder · ${shoot.merged.clusters} Serien übernommen`); })
+      .catch(e => { el.disabled = false; toast(e.message); });
+  });
   const chosen = () => document.querySelector('input[name=backend]:checked')?.value;
   $('#main').querySelectorAll('[data-adopt]').forEach(el => el.onclick = () =>
     api('/api/shoot/adopt', {method:'POST', body: JSON.stringify({id: el.dataset.adopt})})

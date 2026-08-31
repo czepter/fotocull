@@ -12,10 +12,12 @@ verliert die Zuordnung. Deshalb steht der Pfad in ``shoot.txt`` daneben.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import sqlite3
 from pathlib import Path
+from typing import Callable
 
 STATE = Path.home() / ".fotocull"
 
@@ -179,6 +181,21 @@ def orphans() -> list[dict]:
     return out
 
 
+def known() -> list[Path]:
+    """Shooting-Ordner, zu denen ein Zustand existiert - egal ob erreichbar."""
+    out: list[Path] = []
+    if not STATE.is_dir():
+        return out
+    for ordner in sorted(STATE.iterdir()):
+        marke = ordner / "shoot.txt"
+        if not (ordner / "index.sqlite").is_file() or not marke.is_file():
+            continue
+        pfad = marke.read_text("utf-8").strip()
+        if pfad:
+            out.append(Path(pfad))
+    return out
+
+
 def match(shoot: Path, probe: int = 25) -> list[dict]:
     """Verwaiste Zustaende, die zu diesem Ordner gehoeren koennten.
 
@@ -218,6 +235,119 @@ def adopt(shoot: Path, quelle: str) -> str:
     alt.rename(ziel)
     (ziel / "shoot.txt").write_text(f"{shoot}\n", "utf-8")
     return voriger
+
+
+BILD_SPALTEN = ("filename", "phase", "captured_at", "camera_serial",
+                "preview_sha1", "width", "height", "orientation", "seen_at")
+
+
+def merge(ziel: Path, quelle: Path,
+          phase_of: Callable[[str], str | None] | None = None) -> dict:
+    """Den Zustand eines Unter-Shootings in den Index darueber ziehen.
+
+    Der Ueberordner sieht dieselben Dateien, nur unter einem laengeren
+    ``rel_path``. Also wandern Bilder, Technik, Serien, Bewertungen und
+    Entscheidungen mit vorgesetztem Ordnernamen hinueber; die Previews werden
+    hart verlinkt, wo das geht. Was im Ziel schon steht, bleibt stehen - eine
+    Uebernahme darf keine eigene Arbeit ueberschreiben. Der Zustand der Quelle
+    bleibt unberuehrt, das Zusammenfuehren ist damit wiederholbar.
+    """
+    if ziel == quelle or ziel not in quelle.parents:
+        raise ValueError(f"{quelle} liegt nicht unter {ziel}")
+    if not db_path(quelle).is_file():
+        raise ValueError(f"Kein Index für {quelle}")
+    prefix = quelle.relative_to(ziel).as_posix()
+
+    con = connect(ziel)
+    src = sqlite3.connect(f"file:{db_path(quelle)}?mode=ro", uri=True)
+    src.row_factory = sqlite3.Row
+    try:
+        karte: dict[int, int] = {}
+        spalten = ", ".join(BILD_SPALTEN)
+        platz = ", ".join("?" * (len(BILD_SPALTEN) + 1))
+        setzen = ", ".join(f"{c}=excluded.{c}" for c in BILD_SPALTEN)
+        for r in src.execute("SELECT * FROM image ORDER BY id"):
+            rel = f"{prefix}/{r['rel_path']}"
+            werte = [rel] + [r[c] for c in BILD_SPALTEN]
+            werte[1 + BILD_SPALTEN.index("phase")] = (
+                phase_of(rel) if phase_of else prefix.split("/")[0])
+            con.execute(
+                f"INSERT INTO image (rel_path, {spalten}) VALUES ({platz}) "
+                f"ON CONFLICT(rel_path) DO UPDATE SET {setzen}", werte)
+            karte[r["id"]] = con.execute(
+                "SELECT id FROM image WHERE rel_path = ?", (rel,)).fetchone()[0]
+
+        for tabelle in ("technical", "score", "decision"):
+            namen = [c["name"] for c in src.execute(f"PRAGMA table_info({tabelle})")]
+            felder = ", ".join(namen)
+            platz = ", ".join("?" * len(namen))
+            for r in src.execute(f"SELECT * FROM {tabelle}"):
+                bild = karte.get(r["image_id"])
+                if bild is None:
+                    continue
+                werte = [bild if n == "image_id" else r[n] for n in namen]
+                con.execute(
+                    f"INSERT OR IGNORE INTO {tabelle} ({felder}) VALUES ({platz})", werte)
+
+        # Ein Bild gehoert in genau eine Serie. Was im Ziel schon gruppiert ist,
+        # bleibt, wo es ist - sonst haette es zwei.
+        vergeben = {r[0] for r in con.execute("SELECT image_id FROM cluster_member")}
+        serien = 0
+        for c in src.execute("SELECT * FROM cluster ORDER BY id"):
+            glieder = [karte[m[0]] for m in src.execute(
+                "SELECT image_id FROM cluster_member WHERE cluster_id = ?", (c["id"],))
+                if m[0] in karte]
+            glieder = [g for g in glieder if g not in vergeben]
+            if not glieder:
+                continue
+            rep = karte.get(c["representative"])
+            cur = con.execute("INSERT INTO cluster (representative) VALUES (?)",
+                              (rep if rep in glieder else glieder[0],))
+            for bild in glieder:
+                con.execute("INSERT INTO cluster_member (cluster_id, image_id) VALUES (?, ?)",
+                            (cur.lastrowid, bild))
+                vergeben.add(bild)
+            serien += 1
+
+        namen = [c["name"] for c in src.execute("PRAGMA table_info(run)") if c["name"] != "id"]
+        felder = ", ".join(namen)
+        platz = ", ".join("?" * len(namen))
+        for r in src.execute("SELECT * FROM run ORDER BY id"):
+            # Zweimal uebernehmen darf die Kostenliste nicht verdoppeln.
+            schon = con.execute(
+                "SELECT 1 FROM run WHERE stage IS ? AND backend IS ? AND started_at IS ?",
+                (r["stage"], r["backend"], r["started_at"])).fetchone()
+            if schon:
+                continue
+            con.execute(f"INSERT INTO run ({felder}) VALUES ({platz})",
+                        [r[n] for n in namen])
+        con.commit()
+    finally:
+        src.close()
+        con.close()
+
+    previews = _previews_uebernehmen(quelle, ziel)
+    return {"images": len(karte), "clusters": serien, "previews": previews}
+
+
+def _previews_uebernehmen(quelle: Path, ziel: Path) -> int:
+    """Hartlink statt Kopie: dieselbe Datei, zweiter Name, kein zweiter Platz.
+    Ueber Dateisystemgrenzen hinweg geht das nicht, dann wird kopiert."""
+    von, nach = cache_dir(quelle), cache_dir(ziel)
+    if not von.is_dir():
+        return 0
+    nach.mkdir(parents=True, exist_ok=True)
+    n = 0
+    for datei in von.glob("*.jpg"):
+        ziel_datei = nach / datei.name
+        if ziel_datei.exists():
+            continue
+        try:
+            os.link(datei, ziel_datei)
+        except OSError:
+            shutil.copy2(datei, ziel_datei)
+        n += 1
+    return n
 
 
 def connect(shoot: Path, create: bool = True) -> sqlite3.Connection:

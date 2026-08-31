@@ -93,3 +93,87 @@ def test_adopt_weist_unsinnige_kennung_ab(tmp_path, monkeypatch):
     for quelle in ("../../etc", "nicht hex", "deadbeefdeadbeef"):
         with pytest.raises(ValueError):
             db.adopt(shoot, quelle)
+
+
+def test_ueberordner_kennt_die_schon_eingelesenen_unterordner(tmp_path, monkeypatch):
+    """Wer den Ordner ueber fertigen Shootings oeffnet, bekommt sie zu sehen."""
+    from fotocull import server
+
+    monkeypatch.setattr(db, "STATE", tmp_path / "state")
+    ober = tmp_path / "08 Hochzeit"
+    unter = ober / "01 Trauung"
+    unter.mkdir(parents=True)
+    _index(unter, ["DSC01.ARW", "DSC02.ARW"])
+
+    treffer = server.verschachtelt(ober)
+    assert [t["name"] for t in treffer] == ["01 Trauung"]
+    assert treffer[0]["relation"] == "unter"
+    assert treffer[0]["counts"]["images"] == 2
+
+    # Andersherum genauso: aus dem Unterordner heraus faellt der Ueberordner auf.
+    _index(ober, ["01 Trauung/DSC01.ARW"])
+    assert [t["relation"] for t in server.verschachtelt(unter)] == ["ueber"]
+
+    # Nachbarn ohne Verschachtelung tauchen nicht auf.
+    nachbar = tmp_path / "09 Anderes"
+    nachbar.mkdir()
+    _index(nachbar, ["DSC09.ARW"])
+    assert [t["name"] for t in server.verschachtelt(ober)] == ["01 Trauung"]
+
+
+def test_unter_shooting_wird_uebernommen(tmp_path, monkeypatch):
+    """Uebernehmen holt alles herueber, damit das Einlesen nur noch den Rest kostet."""
+    monkeypatch.setattr(db, "STATE", tmp_path / "state")
+    ober = tmp_path / "08 Hochzeit"
+    unter = ober / "01 Trauung"
+    unter.mkdir(parents=True)
+
+    con = db.connect(unter)
+    for i in (1, 2):
+        con.execute("""INSERT INTO image (id, rel_path, filename, preview_sha1, orientation, seen_at)
+                       VALUES (?, ?, ?, ?, 1, '2026-08-22T10:00:00')""",
+                    (i, f"DSC0{i}.ARW", f"DSC0{i}.ARW", f"sha{i}"))
+        con.execute("INSERT INTO technical (image_id, sharpness) VALUES (?, ?)", (i, 0.5))
+        con.execute("INSERT INTO score (image_id, emotion) VALUES (?, ?)", (i, 4))
+    con.execute("INSERT INTO decision (image_id, tier, source) VALUES (1, 'highlight', 'human')")
+    con.execute("INSERT INTO cluster (id, representative) VALUES (7, 2)")
+    con.executemany("INSERT INTO cluster_member (cluster_id, image_id) VALUES (7, ?)", [(1,), (2,)])
+    con.execute("INSERT INTO run (stage, backend, items) VALUES ('score', 'claude-cli', 2)")
+    con.commit()
+    con.close()
+    cache = db.cache_dir(unter)
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / "sha1.jpg").write_bytes(b"jpeg")
+
+    ergebnis = db.merge(ober, unter)
+    assert ergebnis["images"] == 2 and ergebnis["clusters"] == 1
+    assert (db.cache_dir(ober) / "sha1.jpg").read_bytes() == b"jpeg"
+
+    con = db.connect(ober, create=False)
+    rels = [r[0] for r in con.execute("SELECT rel_path FROM image ORDER BY rel_path")]
+    assert rels == ["01 Trauung/DSC01.ARW", "01 Trauung/DSC02.ARW"]
+    assert {r[0] for r in con.execute("SELECT phase FROM image")} == {"01 Trauung"}
+    # Die Kennungen sind neu, die Verknuepfungen zeigen trotzdem richtig.
+    rel = con.execute("""SELECT i.rel_path FROM cluster c
+                         JOIN image i ON i.id = c.representative""").fetchone()[0]
+    assert rel == "01 Trauung/DSC02.ARW"
+    assert con.execute("SELECT COUNT(*) FROM cluster_member").fetchone()[0] == 2
+    assert con.execute("SELECT COUNT(*) FROM score").fetchone()[0] == 2
+    tier, hoch = con.execute("""SELECT d.tier, i.rel_path FROM decision d
+                                JOIN image i ON i.id = d.image_id""").fetchone()
+    assert (tier, hoch) == ("highlight", "01 Trauung/DSC01.ARW")
+    assert con.execute("SELECT COUNT(*) FROM run").fetchone()[0] == 1
+    assert con.execute("SELECT seen_at FROM image LIMIT 1").fetchone()[0] is not None
+    con.close()
+
+    # Zweimal uebernehmen darf nichts verdoppeln.
+    db.merge(ober, unter)
+    con = db.connect(ober, create=False)
+    assert con.execute("SELECT COUNT(*) FROM image").fetchone()[0] == 2
+    assert con.execute("SELECT COUNT(*) FROM cluster").fetchone()[0] == 1
+    assert con.execute("SELECT COUNT(*) FROM cluster_member").fetchone()[0] == 2
+    assert con.execute("SELECT COUNT(*) FROM run").fetchone()[0] == 1
+    con.close()
+
+    with pytest.raises(ValueError):
+        db.merge(unter, ober)                     # nur von unten nach oben

@@ -243,6 +243,31 @@ def stats(shoot: Path) -> dict | None:
     }
 
 
+def verschachtelt(shoot: Path) -> list[dict]:
+    """Andere Shootings, deren Ordner unter diesem liegt - oder darueber.
+
+    Wer den Ueberordner ueber schon eingelesenen Shootings oeffnet, faengt sonst
+    stillschweigend von vorn an: eigener Zustand, alle ARWs noch einmal gelesen,
+    Bewertungen und Auswahl der Unterordner bleiben liegen. Also sagen wir es.
+    """
+    out = []
+    for other in db.known():
+        if other == shoot:
+            continue
+        if shoot in other.parents:
+            bezug = "unter"
+        elif other in shoot.parents:
+            bezug = "ueber"
+        else:
+            continue
+        stand = stats(other)
+        if not stand or not stand["counts"]["images"]:
+            continue
+        out.append({"path": str(other), "name": other.name, "relation": bezug,
+                    "counts": stand["counts"]})
+    return sorted(out, key=lambda e: e["path"])
+
+
 def inspect(path: Path) -> dict:
     """Schnelle Pruefung beim Oeffnen: habe ich den richtigen Ordner erwischt?"""
     if not path.is_dir():
@@ -398,6 +423,25 @@ def api_adopt(body: AdoptBody, shoot: Shoot = Depends(current)) -> dict:
     return api_shoot(shoot)
 
 
+@app.post("/api/shoot/merge")
+def api_merge(body: OpenBody, shoot: Shoot = Depends(current)) -> dict:
+    """Ein Unter-Shooting in dieses hier uebernehmen, statt alles neu einzulesen."""
+    quelle = Path(body.path).expanduser().resolve()
+    laeuft = state.job_of(shoot)
+    if laeuft:
+        raise HTTPException(409, f"Erst {STUFEN.get(laeuft.stage, laeuft.stage)} abwarten")
+    try:
+        ergebnis = db.merge(
+            shoot.path, quelle,
+            phase_of=lambda rel: index.phase_of(Path(rel), shoot.cfg))
+    except (ValueError, sqlite3.Error) as exc:
+        raise HTTPException(400, str(exc))
+    shoot.on_disk = None
+    antwort = api_shoot(shoot)
+    antwort["merged"] = ergebnis
+    return antwort
+
+
 @app.get("/api/shoot")
 def api_shoot(shoot: Shoot = Depends(current)) -> dict:
     if shoot.on_disk is None:
@@ -427,9 +471,11 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
     # Leerer Index und ein verwaister Zustand, der zu den Dateien hier passt:
     # das ist ein verschobener Ordner, kein neues Shooting.
     orphans = db.match(shoot.path) if not counts["images"] else []
+    nested = verschachtelt(shoot.path)
     return {
         "open": True, "name": shoot.path.name, "path": shoot.key,
         "counts": counts, "phases": phases, "runs": runs, "orphans": orphans,
+        "nested": nested,
         "offline": shoot.cfg.get("offline", False),
         "backends": backends.available(),
         "backend_choice": shoot.cfg["score"]["backend"],
