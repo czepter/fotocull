@@ -25,12 +25,16 @@ echo "==> Bundle bauen"
 # Erst umbenennen, dann loeschen: der Finder legt waehrend des Leerens eine
 # neue .DS_Store an, und rm bricht mit "Directory not empty" ab. Unter dem
 # neuen Namen sieht er nicht mehr hin.
+# Der Muellplatz liegt ausserhalb des Projekts: bleibt er daneben liegen, legt
+# der Finder waehrend des Loeschens eine neue .DS_Store hinein, und rm bricht
+# mit "Directory not empty" ab.
+MUELL="$(mktemp -d)"
 for weg in dist build; do
   if [ -e "$HERE/$weg" ]; then
-    mv "$HERE/$weg" "$HERE/.$weg.weg.$$"
-    rm -rf "$HERE/.$weg.weg.$$"
+    mv "$HERE/$weg" "$MUELL/$weg"
   fi
 done
+rm -rf "$MUELL"
 # dist und build ausdruecklich benennen: sonst legt PyInstaller sie relativ
 # zum Aufrufverzeichnis an, und das ist nicht immer dieses hier.
 "$ROOT/.venv/bin/pyinstaller" --noconfirm --clean \
