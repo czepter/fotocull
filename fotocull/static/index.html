@@ -126,10 +126,10 @@ function renderTabs() {
     <button class="btn w-8 h-8 px-0 shrink-0 ${S.view === 'open' ? 'bg-surf2' : ''}"
             id="tabHome" title="Alle Shootings" aria-label="Alle Shootings">${HAUS}</button>
     <span class="w-px h-5 bg-line mx-1.5 shrink-0"></span>
-    <div class="flex items-center gap-1 min-w-0 overflow-x-auto">${S.tabs.map(t => {
+    <div class="flex items-center gap-1 min-w-0 overflow-x-auto">${S.tabs.map((t, i) => {
       const aktiv = t.path === S.active;
       const laeuft = S.halde[t.path]?.job;
-      return `<div data-tab-path="${esc(t.path)}" title="${esc(t.path)}"
+      return `<div data-tab-path="${esc(t.path)}" title="${esc(t.path)}${i < 9 ? ` (⌘${i + 1})` : ''}"
            class="group flex items-center gap-2 h-8 pl-3 pr-2 rounded-sm cursor-pointer shrink-0
                   ${aktiv ? 'bg-bg text-ink shadow-[inset_0_2px_0_0] shadow-hl'
                           : 'text-dim hover:bg-surf2'}">
@@ -862,6 +862,15 @@ async function decide(tier) {
 document.addEventListener('keydown', async (e) => {
   if (['INPUT','TEXTAREA'].includes(e.target.tagName)) return;
   const k = e.key;
+  // Cmd+1..9 springt zum Tab an dieser Stelle, wie im Browser.
+  if ((e.metaKey || e.ctrlKey) && k >= '1' && k <= '9') {
+    const t = S.tabs[+k - 1];
+    if (!t) return;
+    e.preventDefault();
+    return wechsle(t.path);
+  }
+  // Alles Weitere sind einzelne Buchstaben. Mit Cmd gehoeren sie dem System.
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (k === 'g') return setView('grid');
   if (k === 'e') return setView('single');
   if (k === 'v') return setView('compare');
