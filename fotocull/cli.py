@@ -104,8 +104,9 @@ def cmd_status(args) -> int:
         print(f"{key:18s} {value}")
     print("\nLäufe:")
     for row in con.execute("SELECT * FROM run ORDER BY id"):
-        billed = "über Abo, keine Rechnung" if row["backend"] == "claude-cli" \
-            else f"{row['cost_usd']:.3f} $"
+        billed = {"claude-cli": "über Abo, keine Rechnung",
+                  "fastvlm": "lokal, keine Rechnung"}.get(
+                      row["backend"], f"{row['cost_usd']:.3f} $")
         print(f"  {row['id']:>3} {row['stage']:7s} {row['backend'] or '-':10s} {row['state']:12s} "
               f"{row['done']}/{row['items']:<5} {row['input_tokens']}+{row['output_tokens']} Token  {billed}")
     print("\nBackends auf diesem Rechner:")
@@ -133,8 +134,9 @@ def main(argv: list[str] | None = None) -> int:
     add("scan", cmd_scan, "Stufe 0+1+2: Index, Technik, Serien")
 
     p = add("score", cmd_score, "Stufe 3: Bewertung")
-    p.add_argument("--backend", choices=["api-batch", "api", "claude-cli"],
-                   help="claude-cli nimmt die Anmeldung auf diesem Rechner")
+    p.add_argument("--backend", choices=["api-batch", "api", "claude-cli", "fastvlm"],
+                   help="claude-cli nimmt die Anmeldung auf diesem Rechner, "
+                        "fastvlm rechnet lokal ohne Netz")
 
     p = add("collect", cmd_collect, "Ergebnisse eines eingereichten Batches einsammeln")
     p.add_argument("run_id", type=int)

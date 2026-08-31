@@ -304,7 +304,9 @@ async function renderOverview() {
 
   $('#runs').innerHTML = S.shoot.runs.map(r =>
     `${r.stage} · ${r.backend||'-'} · ${r.state} · ${r.done}/${r.items} · ` +
-    (r.backend === 'claude-cli' ? 'über Abo, keine Rechnung' : `${(r.cost_usd||0).toFixed(3)} $`)
+    (r.backend === 'claude-cli' ? 'über Abo, keine Rechnung'
+     : r.backend === 'fastvlm' ? 'lokal, keine Rechnung'
+     : `${(r.cost_usd||0).toFixed(3)} $`)
   ).join('<br>');
 
   if (S.shoot.job) followJob(S.shoot.job.id);
@@ -316,7 +318,9 @@ async function renderOverview() {
       {max_seconds: +$('#nSec').value, max_hamming: +$('#nHam').value,
        scope: $('#cLocal').checked ? 'shoot' : 'global'});
   $('#jScore').onclick = () => startJob('score', {backend: chosen()});
-  $('#jSelect').onclick = () => startJob('select', {backend: chosen(),
+  // fastvlm kann Stufe 4 nicht - dort entscheidet dann die Einstellung
+  // aus der Konfiguration, nicht die Wahl fuer Stufe 3.
+  $('#jSelect').onclick = () => startJob('select', {backend: chosen() === 'fastvlm' ? null : chosen(),
       highlights:+$('#nHigh').value, full:+$('#nFull').value});
   $('#jGrid').onclick = () => setView('grid');
   $('#jExport').onclick = () => setView('export');

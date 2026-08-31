@@ -138,3 +138,55 @@ def test_claude_wird_auch_ohne_pfad_in_der_umgebung_gefunden(tmp_path, monkeypat
     monkeypatch.setattr(backends, "CLAUDE_ORTE", (str(tmp_path / "claude"),))
     _fake_claude(tmp_path, "[]")
     assert backends.find_claude() == str(tmp_path / "claude")
+
+
+def test_doppelte_tags_fliegen_raus():
+    """Ein kleines Modell wiederholt denselben Tag, bis die Liste voll ist."""
+    data = backends.normalise({"emotion": 5, "moment": 5, "composition": 5,
+                               "tags": ["speech", "speech", "candid"], "reason": "x"})
+    assert data["tags"] == ["speech", "candid"]
+
+
+def _fake_modell(tmp_path: Path, monkeypatch, name: str = "Fake-1.5B") -> None:
+    ordner = tmp_path / name
+    ordner.mkdir()
+    (ordner / "config.json").write_text("{}")
+    monkeypatch.setattr(backends, "LOCAL_MODELS", tmp_path)
+
+
+def test_lokales_modell_laeuft_auch_mit_offline(tmp_path, monkeypatch):
+    """--offline meint das Netz. Ein Modell auf diesem Rechner ist kein Netz."""
+    pytest.importorskip("mlx_vlm")
+    _fake_modell(tmp_path, monkeypatch)
+    cfg = load()
+    cfg["offline"] = True
+    cfg["score"]["local_model"] = "Fake-1.5B"
+    assert backends.make(cfg, "score", "fastvlm").name == "fastvlm"
+
+
+def test_auto_nimmt_das_lokale_modell_nie_von_selbst(tmp_path, monkeypatch):
+    """Sonst bewertet ein 1,5-Mrd.-Modell eine Hochzeit, nur weil gerade kein
+    Schluessel gesetzt war."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(backends, "find_claude", lambda explicit=None: None)
+    _fake_modell(tmp_path, monkeypatch)
+    with pytest.raises(backends.BackendError):
+        backends.make(load(), "score")
+
+
+def test_lokales_modell_lehnt_stufe_4_ab(tmp_path, monkeypatch):
+    pytest.importorskip("mlx_vlm")
+    _fake_modell(tmp_path, monkeypatch)
+    cfg = load()
+    cfg["score"]["local_model"] = "Fake-1.5B"
+    with pytest.raises(backends.BackendError, match="Stufe 3"):
+        backends.make(cfg, "select", "fastvlm")
+
+
+def test_fehlendes_modell_nennt_den_umwandlungsbefehl(tmp_path, monkeypatch):
+    pytest.importorskip("mlx_vlm")
+    monkeypatch.setattr(backends, "LOCAL_MODELS", tmp_path)
+    cfg = load()
+    cfg["score"]["local_model"] = "gibt-es-nicht"
+    with pytest.raises(backends.BackendError, match="mlx_vlm convert"):
+        backends.make(cfg, "score", "fastvlm")

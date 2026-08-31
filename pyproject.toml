@@ -14,6 +14,9 @@ dependencies = [
 api = ["anthropic>=0.40"]
 faces = ["pyobjc-framework-Vision>=10"]
 desktop = ["pywebview>=5"]
+# Lokale Bewertung mit Apples FastVLM. torch und timm zieht der
+# Prozessor des Modells nach, mlx rechnet.
+local = ["mlx-vlm>=0.6", "llguidance>=1.0", "torch>=2.2", "timm>=1.0"]
 
 [project.scripts]
 fotocull = "fotocull.cli:main"

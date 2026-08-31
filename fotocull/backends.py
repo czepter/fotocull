@@ -1,10 +1,14 @@
 """Wer bewertet - und womit bezahlt wird.
 
-Drei Wege, dieselbe Schnittstelle:
+Vier Wege, dieselbe Schnittstelle:
 
 ``api-batch``   Anthropic Message Batches. Halber Preis, Ergebnis innerhalb von
                 24 h (praktisch Minuten). Der Weg aus dem Design-Dokument.
 ``api``         Dieselben Aufrufe einzeln und sofort, zum doppelten Preis.
+``fastvlm``     Apples FastVLM lokal ueber MLX. Kein Netz, keine Rechnung, keine
+                Bilder verlassen den Rechner. Nur Stufe 3, und deutlich
+                schwaecher als die Cloud-Modelle: die Werte streuen brauchbar,
+                die Tags raten mit. Eine Vorsortierung, kein Ersatz.
 ``claude-cli``  Die installierte Claude-Umgebung ueber ``claude -p``. Nutzt die
                 Anmeldung, die auf dem Rechner schon liegt - also das Abo statt
                 eines API-Schluessels. Kein Rechnungsposten, dafuer gegen die
@@ -173,7 +177,13 @@ def normalise(raw: object, tags: Sequence[str] = TAGS) -> dict | None:
         except (TypeError, ValueError):
             return None
     given = raw.get("tags") or []
-    out["tags"] = [t for t in given if isinstance(t, str) and t in tags][:6]
+    # Doppelte fliegen raus: ein kleines Modell wiederholt gern denselben Tag,
+    # bis die Liste voll ist.
+    seen: list[str] = []
+    for tag in given:
+        if isinstance(tag, str) and tag in tags and tag not in seen:
+            seen.append(tag)
+    out["tags"] = seen[:6]
     reason = raw.get("reason")
     out["reason"] = reason.strip() if isinstance(reason, str) else ""
     return out
@@ -463,6 +473,142 @@ class AnthropicBackend:
         return [p for p in picks if isinstance(p, dict) and p.get("id")], stats
 
 
+# ------------------------------------------------------------------- lokal
+
+LOCAL_MODELS = Path.home() / "Library" / "Caches" / "fotocull" / "models"
+
+# Ein Modell dieser Groesse schreibt ohne Zwang Fliesstext statt JSON - gemessen
+# an FastVLM-1.5B: vier von fuenf Antworten waren Prosa. Deshalb wird die
+# Ausgabe waehrend des Erzeugens auf dieses Schema gezwungen. Die Tags kommen
+# als enum, damit das Modell keine erfindet.
+LOCAL_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["emotion", "moment", "composition", "tags", "reason"],
+    "properties": {
+        "emotion": {"type": "integer", "minimum": 0, "maximum": 10},
+        "moment": {"type": "integer", "minimum": 0, "maximum": 10},
+        "composition": {"type": "integer", "minimum": 0, "maximum": 10},
+        "tags": {"type": "array", "maxItems": 3, "items": {"enum": TAGS}},
+        "reason": {"type": "string", "maxLength": 90},
+    },
+}
+
+# Englisch, anders als bei den Cloud-Modellen: FastVLM ist auf englischen
+# Anweisungen trainiert und beantwortet die deutsche Fassung, indem es sie
+# nacherzaehlt. Zu jeder Achse gehoeren Ankerwerte ueber die ganze Skala - ohne
+# sie legt das Modell `composition` auf jedes Bild als 5.
+LOCAL_INSTRUCTIONS = """You cull raw wedding photos for a first selection.
+
+emotion 0-10: visible feeling. No face 0, neutral face 2, slight smile 4, broad smile 6, open laughter or tears 9.
+moment 0-10: is a story beat happening? Detail shot 2, posed portrait 4, people interacting 6, kiss or ring or cake or first dance 9.
+composition 0-10: framing, light, background. Cluttered background or cut-off subject 3, ordinary snapshot 5, clean background and good light 7, striking 9. Use the whole range.
+tags: only what is clearly visible in this photo, one to three. Do not guess.
+reason: schreibe einen kurzen deutschen Satz ueber dieses Foto."""
+
+_local_cache: dict[str, tuple] = {}
+
+
+def resolve_local_model(name: str) -> str:
+    """Ein Ordner unter ``~/Library/Caches/fotocull/models``, ein Pfad, oder eine
+    Kennung auf Hugging Face. In dieser Reihenfolge."""
+    if (LOCAL_MODELS / name).is_dir():
+        return str(LOCAL_MODELS / name)
+    pfad = Path(name).expanduser()
+    if pfad.is_dir():
+        return str(pfad)
+    return name
+
+
+def local_models() -> list[str]:
+    return sorted(p.name for p in LOCAL_MODELS.glob("*") if (p / "config.json").is_file())
+
+
+class LocalVlmBackend:
+    """Apples FastVLM auf dem eigenen Rechner, ueber MLX.
+
+    Kein Netz, keine Rechnung, und die Bilder bleiben hier. Der Preis steht in
+    den Zahlen: 7 Mrd. Parameter auf 4 Bit urteilen graeber als Haiku, und die
+    Tags raten mit. Deshalb nur Stufe 3 - die Highlight-Folge aus Stufe 4
+    braucht ein Modell, das den ganzen Tag als Erzaehlung sieht.
+    """
+
+    name = "fastvlm"
+
+    def __init__(self, cfg: dict, stage: str = "score") -> None:
+        if stage != "score":
+            raise BackendError(
+                "fastvlm bewertet nur Stufe 3. Fuer die Auswahl `--backend api` "
+                "oder `--backend claude-cli` nehmen."
+            )
+        try:
+            from mlx_vlm import load, generate                      # noqa: F401
+            from mlx_vlm.prompt_utils import apply_chat_template     # noqa: F401
+            from mlx_vlm.structured import build_json_schema_logits_processor  # noqa: F401
+            from mlx_vlm.utils import load_config                    # noqa: F401
+        except ImportError as exc:
+            raise BackendError(
+                "Pakete fuer das lokale Modell fehlen - `pip install fotocull[local]`"
+            ) from exc
+
+        self.cfg = cfg
+        self.model_path = resolve_local_model(cfg["score"].get("local_model", ""))
+        if not Path(self.model_path).is_dir() and "/" not in self.model_path:
+            vorhanden = ", ".join(local_models()) or "keins"
+            raise BackendError(
+                f"Modell '{self.model_path}' liegt nicht in {LOCAL_MODELS} (dort: "
+                f"{vorhanden}). Einmalig umwandeln:\n"
+                f"  python -m mlx_vlm convert --hf-path apple/FastVLM-7B "
+                f"-q --q-bits 4 --mlx-path '{LOCAL_MODELS}/FastVLM-7B-4bit'"
+            )
+        self.model = self.model_path.rsplit("/", 1)[-1]
+        self.max_tokens = int(cfg["score"].get("local_max_tokens", 140))
+
+    def _laden(self):
+        """Einmal je Prozess: das Laden kostet rund eine Sekunde, das Bauen des
+        llguidance-Tokenizers laeuft einmal ueber den ganzen Wortschatz."""
+        if self.model_path not in _local_cache:
+            from mlx_vlm import load
+            from mlx_vlm.structured import build_json_schema_logits_processor
+            from mlx_vlm.utils import load_config
+
+            model, processor = load(self.model_path)
+            cfg = load_config(self.model_path)
+            tokenizer = getattr(processor, "tokenizer", processor)
+            guard = build_json_schema_logits_processor(tokenizer, LOCAL_SCHEMA)
+            _local_cache[self.model_path] = (model, processor, cfg, guard)
+        return _local_cache[self.model_path]
+
+    def score(self, items: Sequence[ScoreItem],
+              on_reply: Callable[[Reply], None],
+              on_progress: Callable[[int, int, str], None] | None = None) -> RunStats:
+        from mlx_vlm import generate
+        from mlx_vlm.prompt_utils import apply_chat_template
+
+        model, processor, model_cfg, guard = self._laden()
+        stats = RunStats(backend=self.name, model=self.model, billed=False,
+                         note="lokal gerechnet, kein Netz")
+        prompt = apply_chat_template(processor, model_cfg, LOCAL_INSTRUCTIONS, num_images=1)
+
+        for done, item in enumerate(items, start=1):
+            guard.reset()          # sonst zaehlt der Zwang die vorige Antwort weiter
+            try:
+                result = generate(model, processor, prompt, [str(item.image_path)],
+                                  max_tokens=self.max_tokens, temperature=0.0,
+                                  verbose=False, logits_processors=[guard])
+            except Exception as exc:                      # ein Bild, nicht der Lauf
+                on_reply(Reply(item.custom_id, error=f"{type(exc).__name__}: {exc}"[:200]))
+            else:
+                stats.output_tokens += int(getattr(result, "generation_tokens", 0) or 0)
+                stats.input_tokens += int(getattr(result, "prompt_tokens", 0) or 0)
+                data = normalise(extract_json(result.text))
+                on_reply(Reply(item.custom_id, data=data,
+                               error=None if data else "Schema-Verstoss"))
+            if on_progress:
+                on_progress(done, len(items), item.filename)
+        return stats
+
+
 # --------------------------------------------------------------------- Wahl
 
 def available() -> dict[str, str]:
@@ -473,15 +619,27 @@ def available() -> dict[str, str]:
         out["api"] = "API-Schluessel, sofort, doppelter Preis"
     if find_claude():
         out["claude-cli"] = "Anmeldung auf diesem Rechner. Keine Rechnung, rund 7 s pro Bild."
+    if local_models():
+        try:
+            import mlx_vlm                                    # noqa: F401
+            import llguidance                                 # noqa: F401
+        except ImportError:
+            pass
+        else:
+            out["fastvlm"] = ("FastVLM auf diesem Rechner. Ohne Netz, rund 3 s pro "
+                              "Bild, grober als die Cloud. Nur Stufe 3.")
     return out
 
 
 def make(cfg: dict, stage: str = "score", override: str | None = None):
     """``auto`` nimmt den API-Schluessel, wenn einer da ist, sonst die
     installierte Claude-Umgebung."""
-    if cfg.get("offline"):
-        raise BackendError("--offline ist gesetzt: keine Netzaufrufe")
     name = override or cfg[stage if stage in cfg else "score"].get("backend", "auto")
+    # fastvlm rechnet hier, --offline geht es nichts an. Alles andere schon -
+    # und `auto` waehlt es nie von selbst, sonst bewertet ein 1,5-Mrd.-Modell
+    # eine Hochzeit, weil gerade kein Schluessel gesetzt war.
+    if cfg.get("offline") and name != "fastvlm":
+        raise BackendError("--offline ist gesetzt: keine Netzaufrufe")
     if name == "auto":
         if os.environ.get("ANTHROPIC_API_KEY"):
             name = "api-batch" if stage == "score" else "api"
@@ -491,6 +649,8 @@ def make(cfg: dict, stage: str = "score", override: str | None = None):
             raise BackendError(
                 "Kein Backend da. Weder ANTHROPIC_API_KEY gesetzt noch `claude` im PATH."
             )
+    if name == "fastvlm":
+        return LocalVlmBackend(cfg, stage)
     if name == "claude-cli":
         return ClaudeCliBackend(cfg, stage)
     if name in ("api", "api-batch"):

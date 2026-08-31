@@ -35,9 +35,13 @@ DEFAULTS: dict[str, Any] = {
         "weight_face_count": 0.2,
     },
     "score": {
-        "backend": "auto",           # auto | api-batch | api | claude-cli
+        "backend": "auto",           # auto | api-batch | api | claude-cli | fastvlm
         "model": "claude-haiku-4-5-20251001",
         "preview_px": 800,
+        # fastvlm: Ordner unter ~/Library/Caches/fotocull/models, Pfad, oder
+        # eine Kennung auf Hugging Face.
+        "local_model": "FastVLM-7B-4bit",
+        "local_max_tokens": 140,
         "cli_workers": 3,
         "cli_model": "haiku",
         "cli_timeout": 180,

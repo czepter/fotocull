@@ -33,15 +33,17 @@ Dateinamen für das Suchfeld in Lightroom aus — dort **Text → Dateiname →
 „Enthält eines"** benutzen, nicht „Enthält": das verknüpft mit UND und findet
 nichts.
 
-## Wer bewertet: API-Schlüssel oder das eigene Claude-Abo
+## Wer bewertet: API-Schlüssel, das eigene Claude-Abo, oder dieser Rechner
 
-Die Stufen 3 und 4 sind die einzigen, die das Netz brauchen. Es gibt drei Wege:
+Die Stufen 3 und 4 sind die einzigen, die das Netz brauchen — außer beim
+lokalen Modell, das gar nicht erst hinausgeht. Es gibt vier Wege:
 
 | Backend | Anmeldung | Kosten | Tempo |
 |---|---|---|---|
 | `api-batch` | `ANTHROPIC_API_KEY` | ~0,55 $ pro Hochzeit | Minuten bis Stunden |
 | `api` | `ANTHROPIC_API_KEY` | doppelt | sofort |
 | `claude-cli` | die installierte Claude-Anmeldung | kein Rechnungsposten | ~7 s pro Bild |
+| `fastvlm` | keine, rechnet hier | keine | ~4,5 s pro Bild, nur Stufe 3 |
 
 `claude-cli` ruft das auf dem Rechner installierte `claude` im
 Nicht-interaktiven Modus auf und benutzt damit die Anmeldung, die dort schon
@@ -81,6 +83,50 @@ Was beim Abo-Weg anders ist:
   Rechnung". Die Token stehen trotzdem da.
 - **Der API-Schlüssel wird bewusst aus der Umgebung des Unterprozesses
   entfernt**, damit nicht doch der Schlüssel zahlt.
+
+## Lokal bewerten mit Apples FastVLM
+
+`fastvlm` rechnet Stufe 3 auf diesem Rechner. Kein Schlüssel, keine Rechnung,
+und kein Bild verlässt das Gerät. Es ist ein Modell von Apple, das über MLX auf
+der Apple-Silicon-GPU läuft.
+
+```bash
+pip install -e '.[local]'
+python -m mlx_vlm convert --hf-path apple/FastVLM-7B -q --q-bits 4 \
+  --mlx-path ~/Library/Caches/fotocull/models/FastVLM-7B-4bit
+fotocull score "<shoot>" --backend fastvlm
+```
+
+Das Umwandeln lädt einmalig rund 15 GB und legt 4,3 GB im Cache ab. Danach
+findet fotocull das Modell selbst, und die Oberfläche bietet `fastvlm` als
+vierte Möglichkeit an. Wer weniger Platz oder RAM hat, nimmt
+`apple/FastVLM-1.5B` ohne `-q` (3,2 GB, 3 s pro Bild) und trägt den Ordnernamen
+ein:
+
+```toml
+[score]
+backend = "fastvlm"
+local_model = "FastVLM-7B-4bit"   # Ordnername, Pfad, oder Kennung bei Hugging Face
+```
+
+Was dabei anders ist:
+
+- **Die Antwort wird beim Erzeugen auf das Schema gezwungen** (llguidance).
+  Ohne diesen Zwang schreibt ein Modell dieser Größe Fließtext statt JSON —
+  gemessen an FastVLM-1.5B waren vier von fünf Antworten Prosa. Mit Zwang
+  waren es acht von acht gültige Objekte, bei beiden Größen.
+- **Nur Stufe 3.** Die Highlight-Folge braucht ein Modell, das den ganzen Tag
+  als Erzählung sieht. Stufe 4 läuft weiter über `api` oder `claude-cli`.
+- **Das Urteil ist deutlich gröber als Haiku.** Gemessen an acht Bildern eines
+  Standesamts: die Werte streuen brauchbar (`emotion` 4–6, `composition` 7–9),
+  aber die Tags raten mit — `hug` für ein Paar, das nebeneinander steht. Die
+  Begründung kommt trotz deutscher Anweisung meist auf Englisch. Als
+  Vorsortierung ohne Netz taugt das, als Ersatz für die Cloud nicht.
+- **`auto` wählt es nie von selbst.** Sonst bewertet das kleine Modell eine
+  ganze Hochzeit, nur weil gerade kein Schlüssel gesetzt war. `fastvlm` muss
+  ausdrücklich gewählt werden.
+- **`--offline` blockiert es nicht**, denn es geht nicht ins Netz. Alle anderen
+  Backends bleiben unter `--offline` gesperrt.
 
 `--offline` lässt jeden Netzaufruf fehlschlagen, statt ihn still zu tun. Die
 Stufen 0–2 laufen ohnehin vollständig lokal und sind für sich brauchbar: wer
