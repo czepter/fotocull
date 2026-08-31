@@ -524,6 +524,15 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
                  SELECT c.id FROM cluster c JOIN cluster_member m ON m.cluster_id = c.id
                  GROUP BY c.id HAVING COUNT(*) > 1
                     AND SUM(CASE WHEN m.pick_rank IS NOT NULL THEN 1 ELSE 0 END) = 0)""").fetchone()[0],
+        # Was die Vorauswahl bei den aktuellen Einstellungen kosten wuerde,
+        # gemessen in Bildern: das ist die Zahl, die den Preis treibt.
+        "to_compare": con.execute(
+            """SELECT COALESCE(SUM(MIN(n, ?)), 0) FROM (
+                 SELECT COUNT(*) n, SUM(CASE WHEN m.pick_rank IS NOT NULL THEN 1 ELSE 0 END) p
+                 FROM cluster c JOIN cluster_member m ON m.cluster_id = c.id GROUP BY c.id)
+               WHERE p = 0 AND n >= ?""",
+            (int(shoot.cfg["shortlist"]["max_candidates"]),
+             max(2, int(shoot.cfg["shortlist"].get("min_group", 2))))).fetchone()[0],
         "scored": con.execute("SELECT COUNT(*) FROM score").fetchone()[0],
         "seen": con.execute("SELECT COUNT(*) FROM image WHERE seen_at IS NOT NULL").fetchone()[0],
         "human": con.execute("SELECT COUNT(*) FROM decision WHERE source='human'").fetchone()[0],
@@ -754,6 +763,7 @@ GRENZEN: dict[str, dict[str, tuple]] = {
                 "weight_sharpness": (float, 0.0, 1.0),
                 "weight_face_count": (float, 0.0, 1.0)},
     "shortlist": {"max_picks": (int, 1, 10), "max_candidates": (int, 2, 40),
+                  "min_group": (int, 2, 20),
                   "preview_px": (int, 200, 2000), "workers": (int, 1, 16)},
     "score": {"preview_px": (int, 200, 2000), "cli_workers": (int, 1, 16),
               "cli_timeout": (int, 10, 900), "cli_batch": (int, 1, 20),

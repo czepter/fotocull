@@ -398,6 +398,7 @@ const FELD = {
   local_model: ['Modell auf diesem Mac', ''],
   max_picks: ['Bilder je Serie', 'höchstens so viele kommen weiter'],
   max_candidates: ['Kandidaten je Serie', 'so viele sieht das Modell, technisch vorsortiert'],
+  min_group: ['Modell ab Seriengröße', 'kleinere Serien entscheidet die Technik allein — die Schraube für die Kosten'],
   preview_px: ['Bildgröße', 'lange Kante in Pixeln, kleiner ist billiger'],
   workers: ['gleichzeitige Aufrufe', ''],
   cli_workers: ['gleichzeitige Aufrufe', ''],
@@ -609,9 +610,10 @@ async function renderOverview() {
                     title="Abstand der Bild-Fingerabdrücke in Bit. Kleiner heißt ähnlicher." class="field w-20"></label>
            <button class="btn whitespace-nowrap" id="jCluster" ${c.technical ? '' : 'disabled'}>Neu gruppieren</button></div>`)}
     ${stage('shortlist', 'Vorauswahl',
-        c.picked ? `${c.picked} aus ${c.clusters} Serien gewählt${
-                     c.open_groups ? ` · ${c.open_groups} Serien offen` : ''}`
-                 : `${c.open_groups} Serien mit mehreren Bildern warten`,
+        (c.picked ? `${c.picked} aus ${c.clusters} Serien gewählt${
+                      c.open_groups ? ` · ${c.open_groups} Serien offen` : ''}`
+                  : `${c.open_groups} Serien mit mehreren Bildern warten`)
+        + (c.to_compare ? ` · ${c.to_compare} Bilder gingen ans Modell` : ''),
         `<button class="btn" id="jShortlist" ${c.clusters ? '' : 'disabled'}>Vorauswahl</button>`)}
     ${stage('score', 'Bewerten', c.scored ? `${c.scored} von ${c.to_score} bewertet`
                                          : `${c.to_score} Bilder warten`,
@@ -708,6 +710,10 @@ function ergebnisSatz(stufe, r) {
       ? `${r.pending} eingereicht. Das Ergebnis kommt später.`
       : `${r.scored} von ${r.pending} bewertet` +
         (r.errors?.length ? ` · ${r.errors.length} ohne Bewertung: ${gruende(r.errors)}` : '');
+  if (stufe === 'shortlist')
+    return `${r.picked} Bilder aus ${r.groups + (r.computed || 0)} Serien` +
+      (r.computed ? ` · ${r.computed} davon technisch entschieden` : '') +
+      (r.errors?.length ? ` · ${r.errors.length} Serien ohne Antwort: ${gruende(r.errors)}` : '');
   if (stufe === 'select')
     return `${r.highlights} Highlights · ${r.full} in der Vollauswahl`;
   return Object.entries(r).map(([k,v]) => `${k}: ${v}`).join(' · ').slice(0, 180);

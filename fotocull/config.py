@@ -42,6 +42,10 @@ DEFAULTS: dict[str, Any] = {
         "cli_model": "haiku",
         "max_picks": 3,              # hoechstens so viele Bilder je Serie
         "max_candidates": 8,         # so viele gehen je Serie ans Modell
+        # Ab dieser Seriengroesse lohnt der Aufruf. Kleinere Serien entscheidet
+        # die Technik allein - das ist die Schraube fuer die Kosten: bei 3 faellt
+        # das Gros der Zweier-Serien weg, bei 2 sieht das Modell alles.
+        "min_group": 2,
         "preview_px": 600,           # kleiner als beim Bewerten: es geht um den Vergleich
         "workers": 3,
     },

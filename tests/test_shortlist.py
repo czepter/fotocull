@@ -148,3 +148,49 @@ def test_erfundene_dateinamen_werden_verworfen():
         backends._picks('{"picks": ["img-99"]}', gueltig)
     with pytest.raises(backends.BackendError):
         backends._picks("kein JSON", gueltig)
+
+
+def test_kleine_serien_kosten_keinen_aufruf(tmp_path, monkeypatch):
+    """min_group ist die Schraube fuer die Kosten: darunter rechnet die Technik."""
+    shoot = _shoot(tmp_path, monkeypatch)
+    cfg = config.load()
+    cfg["shortlist"]["min_group"] = 3
+    con = db.connect(shoot)
+    _serie(con, 1, [(1, 100.0), (2, 900.0)])                        # zu klein
+    _serie(con, 2, [(3, 100.0), (4, 200.0), (5, 300.0)])            # gross genug
+    con.commit()
+
+    fake = FakeBackend()
+    monkeypatch.setattr(backends, "make", lambda *a, **k: fake)
+    ergebnis = shortlist.run(shoot, con, cfg)
+
+    assert [g[0] for g in fake.gesehen] == ["img-3"], "nur die grosse Serie ging ans Modell"
+    assert ergebnis["computed"] == 1 and ergebnis["groups"] == 1
+    # Die kleine Serie ist trotzdem entschieden - sonst bliebe sie ewig offen.
+    assert con.execute(
+        "SELECT image_id FROM cluster_member WHERE cluster_id = 1 AND pick_rank = 1"
+    ).fetchone()[0] == 2
+    assert shortlist.groups(con, cfg) == []
+    con.close()
+
+
+def test_uebersicht_zeigt_was_der_lauf_kosten_wuerde(tmp_path, monkeypatch):
+    """Die Zahl in der Übersicht ist die, die den Preis treibt: Bilder, nicht Serien."""
+    from fotocull import server
+
+    shoot = _shoot(tmp_path, monkeypatch)
+    con = db.connect(shoot)
+    _serie(con, 1, [(1, 100.0), (2, 200.0)])                         # 2 Bilder
+    _serie(con, 2, [(i, float(i)) for i in range(3, 15)])            # 12, gedeckelt auf 8
+    con.commit()
+    con.close()
+
+    server.state.shoots.clear()
+    offen = server.state.open(shoot)
+    offen.cfg["shortlist"].update({"max_candidates": 8, "min_group": 2})
+    assert server.api_shoot(offen)["counts"]["to_compare"] == 10
+
+    # Grössere Mindestserie: die Zweier-Serie faellt raus.
+    offen.cfg["shortlist"]["min_group"] = 3
+    assert server.api_shoot(offen)["counts"]["to_compare"] == 8
+    server.state.shoots.clear()

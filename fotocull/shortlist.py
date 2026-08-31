@@ -107,10 +107,20 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, backend_name: str | Non
     Kandidat den Rang 1. Ein Shooting bleibt so immer vollstaendig; was gerechnet
     statt gesehen wurde, steht in den Notizen des Laufs.
     """
-    offen = groups(con, cfg)
+    alle = groups(con, cfg)
     n = max(1, int(cfg["shortlist"]["max_picks"]))
+    klein = max(2, int(cfg["shortlist"].get("min_group", 2)))
+    # Kleine Serien kosten einen Aufruf und bringen wenig: bei zwei fast gleichen
+    # Bildern entscheidet die Technik so gut wie das Modell. Wo die Grenze liegt,
+    # steht in den Einstellungen.
+    gerechnet = [g for g in alle if len(g["rows"]) < klein]
+    offen = [g for g in alle if len(g["rows"]) >= klein]
+    for gruppe in gerechnet:
+        store(con, gruppe["cluster_id"], [pick_representative(gruppe["rows"], cfg)])
+    con.commit()
     if not offen:
-        return {"groups": 0, "picked": 0, "state": "fertig"}
+        return {"groups": 0, "picked": len(gerechnet), "computed": len(gerechnet),
+                "state": "fertig"}
 
     backend = backends.make(cfg, "shortlist", backend_name)
     waehlt = getattr(backend, "pick", None)
@@ -155,5 +165,6 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, backend_name: str | Non
         stats.note = (f"{stats.note}; " if stats.note else "") + \
             f"{len(errors)} Serien technisch entschieden: {summarise(errors)}"
     finish_run(con, run_id, stats, done)
-    return {"groups": len(offen), "picked": picked, "errors": errors, "state": "fertig",
+    return {"groups": len(offen), "picked": picked + len(gerechnet),
+            "computed": len(gerechnet), "errors": errors, "state": "fertig",
             "backend": stats.backend, "billed": stats.billed, "cost_usd": stats.cost_usd}
