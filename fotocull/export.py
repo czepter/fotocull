@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import io
 import json
-import re
 import sqlite3
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -57,30 +56,43 @@ class Result:
         }
 
 
-def _description(root: ET.Element) -> ET.Element:
+def _descriptions(root: ET.Element) -> list[ET.Element]:
+    """Alle rdf:Description des Pakets, in Dokumentreihenfolge.
+
+    Lightroom und exiftool verteilen die Felder gern auf mehrere Bloecke - je
+    Namensraum einen. Wer nur den ersten anfasst, hinterlaesst den alten Wert
+    im zweiten und damit zwei widersprechende Ratings in derselben Datei.
+    """
     rdf = root.find(f"{{{RDF}}}RDF")
     if rdf is None:
         rdf = ET.SubElement(root, f"{{{RDF}}}RDF")
-    desc = rdf.find(f"{{{RDF}}}Description")
-    if desc is None:
+    descs = rdf.findall(f"{{{RDF}}}Description")
+    if not descs:
         desc = ET.SubElement(rdf, f"{{{RDF}}}Description")
         desc.set(f"{{{RDF}}}about", "")
-    return desc
+        descs = [desc]
+    return descs
 
 
-def _set_field(desc: ET.Element, uri: str, name: str, value: str) -> None:
-    """XMP kennt beide Schreibweisen. Die Elementform wird entfernt und die
-    Attributform gesetzt, damit nicht zwei widerspruechliche Werte dastehen."""
-    for child in list(desc.findall(f"{{{uri}}}{name}")):
-        desc.remove(child)
-    desc.set(f"{{{uri}}}{name}", value)
+def _set_field(descs: list[ET.Element], uri: str, name: str, value: str) -> None:
+    """XMP kennt beide Schreibweisen. Beide werden ueberall entfernt und die
+    Attributform einmal gesetzt, damit nicht zwei Werte dastehen."""
+    for desc in descs:
+        for child in list(desc.findall(f"{{{uri}}}{name}")):
+            desc.remove(child)
+        desc.attrib.pop(f"{{{uri}}}{name}", None)
+    descs[0].set(f"{{{uri}}}{name}", value)
 
 
-def _merge_subjects(desc: ET.Element, new: list[str]) -> None:
-    """dc:subject ist ein Bag. Bestehende Stichwoerter bleiben stehen."""
-    node = desc.find(f"{{{DC}}}subject")
+def _merge_subjects(descs: list[ET.Element], new: list[str]) -> None:
+    """dc:subject ist ein Bag. Bestehende Stichwoerter bleiben stehen - auch
+    wenn der Bag in einem anderen rdf:Description-Block liegt."""
+    node = next(
+        (n for desc in descs if (n := desc.find(f"{{{DC}}}subject")) is not None),
+        None,
+    )
     if node is None:
-        node = ET.SubElement(desc, f"{{{DC}}}subject")
+        node = ET.SubElement(descs[0], f"{{{DC}}}subject")
     bag = node.find(f"{{{RDF}}}Bag")
     if bag is None:
         bag = ET.SubElement(node, f"{{{RDF}}}Bag")
@@ -122,10 +134,10 @@ def merge_xmp(existing: str | None, tier: str, tags: list[str]) -> str:
 
     _keep_prefixes(body)
     root = ET.fromstring(body)
-    desc = _description(root)
-    _set_field(desc, XMP, "Rating", spec["rating"])
-    _set_field(desc, XMP, "Label", spec["label"])
-    _merge_subjects(desc, [spec["subject"], *tags])
+    descs = _descriptions(root)
+    _set_field(descs, XMP, "Rating", spec["rating"])
+    _set_field(descs, XMP, "Label", spec["label"])
+    _merge_subjects(descs, [spec["subject"], *tags])
 
     xml = ET.tostring(root, encoding="unicode")
     return (
