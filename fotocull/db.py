@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS cluster (
 CREATE TABLE IF NOT EXISTS cluster_member (
   cluster_id    INTEGER REFERENCES cluster(id),
   image_id      INTEGER REFERENCES image(id),
+  -- Rang in der Vorauswahl (Stufe 2.5). NULL = nicht gewaehlt oder nie gelaufen.
+  pick_rank     INTEGER,
   PRIMARY KEY (cluster_id, image_id)
 );
 
@@ -293,19 +295,24 @@ def merge(ziel: Path, quelle: Path,
         # bleibt, wo es ist - sonst haette es zwei.
         vergeben = {r[0] for r in con.execute("SELECT image_id FROM cluster_member")}
         serien = 0
+        hat_rang = "pick_rank" in {c["name"] for c in src.execute(
+            "PRAGMA table_info(cluster_member)")}
+        rang_feld = "pick_rank" if hat_rang else "NULL"
         for c in src.execute("SELECT * FROM cluster ORDER BY id"):
-            glieder = [karte[m[0]] for m in src.execute(
-                "SELECT image_id FROM cluster_member WHERE cluster_id = ?", (c["id"],))
-                if m[0] in karte]
-            glieder = [g for g in glieder if g not in vergeben]
+            glieder = [(karte[m[0]], m[1]) for m in src.execute(
+                f"SELECT image_id, {rang_feld} FROM cluster_member WHERE cluster_id = ?",
+                (c["id"],)) if m[0] in karte]
+            glieder = [g for g in glieder if g[0] not in vergeben]
             if not glieder:
                 continue
             rep = karte.get(c["representative"])
+            ids = [g[0] for g in glieder]
             cur = con.execute("INSERT INTO cluster (representative) VALUES (?)",
-                              (rep if rep in glieder else glieder[0],))
-            for bild in glieder:
-                con.execute("INSERT INTO cluster_member (cluster_id, image_id) VALUES (?, ?)",
-                            (cur.lastrowid, bild))
+                              (rep if rep in ids else ids[0],))
+            for bild, rang in glieder:
+                con.execute(
+                    "INSERT INTO cluster_member (cluster_id, image_id, pick_rank) VALUES (?, ?, ?)",
+                    (cur.lastrowid, bild, rang))
                 vergeben.add(bild)
             serien += 1
 
@@ -377,6 +384,11 @@ def _migrate(con: sqlite3.Connection) -> None:
     have = {r["name"] for r in con.execute("PRAGMA table_info(image)")}
     if "orientation" not in have:
         con.execute("ALTER TABLE image ADD COLUMN orientation INTEGER")
+    have = {r["name"] for r in con.execute("PRAGMA table_info(cluster_member)")}
+    if "pick_rank" not in have:
+        # Leer heisst: fuer diese Serie hat die Vorauswahl nie gelaufen. Die
+        # naechsten Stufen nehmen dann den Repraesentanten, wie vorher.
+        con.execute("ALTER TABLE cluster_member ADD COLUMN pick_rank INTEGER")
     have = {r["name"] for r in con.execute("PRAGMA table_info(score)")}
     if have and "role" not in have:
         # Bleibt leer, bis das Shooting neu bewertet wird - Stufe 4 liest ein

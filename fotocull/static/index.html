@@ -23,6 +23,8 @@
   <div class="flex items-center gap-3 shrink-0">
     <span class="path whitespace-nowrap" id="counters"></span>
     <button class="btn hidden" id="btnOverview">Übersicht</button>
+    <button class="btn w-8 h-8 px-0" id="btnSettings" title="Einstellungen"
+            aria-label="Einstellungen"></button>
   </div>
 </header>
 
@@ -58,7 +60,8 @@ const VERDIKT = {ok:'in Ordnung', soft:'unscharf', dark:'zu dunkel', eyes:'Augen
 // auf jeder zweiten Kachel traegt nichts bei.
 const ROLLE = {establisher:'Establisher', anchor:'Anker', detail:'Detail',
                bracket:'Klammer'};
-const STUFE = {scan:'Einlesen', cluster:'Serien', score:'Bewerten', collect:'Einsammeln',
+const STUFE = {scan:'Einlesen', cluster:'Serien', shortlist:'Vorauswahl',
+               score:'Bewerten', collect:'Einsammeln',
                select:'Auswählen', export:'Exportieren'};
 const BEWERTER = {'api-batch':'Cloud, gesammelt', api:'Cloud, sofort',
                   'claude-cli':'Claude-Abo', fastvlm:'auf diesem Mac'};
@@ -90,14 +93,15 @@ function laden(path) {
 // ---------------------------------------------------------------- Ansichten
 let pending = Promise.resolve();
 function setView(v) {
-  if (v !== 'open' && !S.shoot?.open) return pending;
+  if (v !== 'open' && v !== 'settings' && !S.shoot?.open) return pending;
   S.view = v;
   // Renderer sind asynchron. Ohne diese Kette gewinnt bei zwei schnellen
   // Tastendruecken der langsamere Aufruf und zeichnet die falsche Ansicht.
   pending = pending.then(() => {
     if (S.view !== v) return;
     return ({open:renderOpen, overview:renderOverview, grid:renderGrid, single:renderSingle,
-      compare:renderCompare, highlights:renderHighlights, export:renderExport}[v])();
+      compare:renderCompare, highlights:renderHighlights, export:renderExport,
+      settings:renderSettings}[v])();
   }).then(renderChrome).catch(e => toast(e.message));
   return pending;
 }
@@ -107,6 +111,12 @@ function setView(v) {
 const HAUS = `<svg viewBox="0 0 20 20" class="w-4 h-4" fill="none" stroke="currentColor"
   stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
   <path d="M3 8.5 10 3l7 5.5V16a1 1 0 0 1-1 1h-3.5v-5h-5v5H4a1 1 0 0 1-1-1z"/></svg>`;
+// Ein Zahnrad statt eines Wortes: die Leiste ist eng, und das Zeichen ist
+// überall dasselbe.
+const ZAHNRAD = `<svg viewBox="0 0 20 20" class="w-4 h-4" fill="none" stroke="currentColor"
+  stroke-width="1.4" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/>
+  <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4"
+        stroke-linecap="round"/></svg>`;
 const KREUZ = `<svg viewBox="0 0 10 10" class="w-2.5 h-2.5" fill="none" stroke="currentColor"
   stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M1 1l8 8M9 1l-8 8"/></svg>`;
 
@@ -180,6 +190,7 @@ function renderChrome() {
   $('#shootName').textContent = s?.open ? s.name : 'fotocull';
   $('#shootPath').textContent = s?.open ? s.path : 'kein Shooting geöffnet';
   $('#btnOverview').classList.toggle('hidden', !s?.open);
+  $('#btnSettings').classList.toggle('bg-surf2', S.view === 'settings');
 
   const views = [['grid','Raster','g'],['single','Einzel','e'],['compare','Vergleich','v'],
                  ['highlights','Highlights','H'],['export','Export','']];
@@ -201,13 +212,13 @@ function renderChrome() {
 }
 
 // ---------------------------------------------------------------- 1 Öffnen
-// Fünf Punkte: Scan, Serien, Bewertung, Auswahl, Export. Was als Nächstes zu tun
-// ist, steht im Knopf daneben - der Server rechnet beides aus.
-const SPALTEN = 'minmax(0,1fr) 84px 178px 196px 150px 30px';
+// Sechs Punkte: Scan, Serien, Vorauswahl, Bewertung, Auswahl, Export. Was als
+// Nächstes zu tun ist, steht im Knopf daneben - der Server rechnet beides aus.
+const SPALTEN = 'minmax(0,1fr) 84px 178px 210px 150px 30px';
 
 function punkte(done) {
-  return [0,1,2,3,4].map(i => `
-    ${i ? `<span class="w-6 h-px ${i <= done ? 'bg-full' : 'bg-line'}"></span>` : ''}
+  return [0,1,2,3,4,5].map(i => `
+    ${i ? `<span class="w-5 h-px ${i <= done ? 'bg-full' : 'bg-line'}"></span>` : ''}
     <span class="w-2.5 h-2.5 rounded-full ${i < done
       ? 'bg-full' : 'border border-line2'}"></span>`).join('');
 }
@@ -255,7 +266,8 @@ function stand(st) {
   if (!st) return 'noch nicht eingelesen';
   const c = st.counts;
   if (!c.clusters) return `${c.images} eingelesen`;
-  if (!c.scored) return `${c.clusters} Serien`;
+  if (!c.picked) return `${c.clusters} Serien`;
+  if (!c.scored) return `${c.picked} vorausgewählt`;
   if (!c.selected) return `${c.scored} bewertet`;
   if (c.seen < c.clusters) return `${c.seen} von ${c.clusters} gesichtet`;
   return `${c.selected} ausgewählt${c.exported ? ' · exportiert' : ''}`;
@@ -301,7 +313,7 @@ async function renderOpen() {
     <div class="row mt-5 muted">
       <span class="row gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-full"></span>erledigt</span>
       <span class="row gap-1.5"><span class="w-2.5 h-2.5 rounded-full border border-line2"></span>offen</span>
-      <span class="text-faint">Einlesen · Serien · Bewerten · Auswählen · Exportieren</span>
+      <span class="text-faint">Einlesen · Serien · Vorauswahl · Bewerten · Auswählen · Exportieren</span>
       <span class="grow"></span><span id="pickHint"></span>
     </div>
     <div class="mt-3 text-sm text-full" id="inspect"></div>
@@ -355,13 +367,150 @@ async function openShoot(path, view = 'overview') {
   let shoot;
   try {
     shoot = await api('/api/shoot/open', {method:'POST', body:JSON.stringify({path})}, null);
-  } catch (e) { return void ($('#inspect').textContent = e.message); }
+  // Der Hinweis steht auf der Shooting-Liste. Von der Übersicht aus - etwa
+  // über ein verschachteltes Shooting - gibt es ihn nicht, dann der Toast.
+  } catch (e) { const feld = $('#inspect');
+                if (feld) feld.textContent = e.message; else toast(e.message);
+                return; }
   sichern();
   laden(shoot.path);
   S.shoot = shoot;
   S.images = []; S.cursor = 0; S.marked = new Set();
   S.tabs = await api('/api/shoots', {}, null);
   setView(view);
+}
+
+// ---------------------------------------------------------------- Einstellungen
+// Die Abschnitte der Konfiguration in der Reihenfolge der Stufen. Der Server
+// liefert Werte, Vorgaben und Grenzen; hier stehen nur die Wörter dazu.
+const EINSTELLUNGEN = [
+  ['shortlist', 'Vorauswahl', 'Aus jeder Serie wählt ein Modell die besten Bilder. Nur die gewählten werden danach bewertet.'],
+  ['score', 'Bewerten', 'Jedes vorausgewählte Bild bekommt Werte für Gefühl, Moment und Bildaufbau.'],
+  ['select', 'Auswählen', 'Vollauswahl rechnet der Code, die Highlight-Folge stellt ein Modell zusammen.'],
+  ['cluster', 'Serien', 'Wann zwei Aufnahmen als dieselbe Serie gelten, und wer davon der Erste ist.'],
+  ['technical', 'Technik', 'Schwellen der Messung auf dem Preview. Sie entscheiden über die Worte unter den Bildern, nicht über Aufnahme oder Ausschluss.'],
+];
+
+const FELD = {
+  backend: ['Wer rechnet', ''],
+  model: ['Modell in der Cloud', 'Kennung wie claude-haiku-4-5-20251001'],
+  cli_model: ['Modell über das Abo', 'haiku, sonnet oder opus'],
+  local_model: ['Modell auf diesem Mac', ''],
+  max_picks: ['Bilder je Serie', 'höchstens so viele kommen weiter'],
+  max_candidates: ['Kandidaten je Serie', 'so viele sieht das Modell, technisch vorsortiert'],
+  preview_px: ['Bildgröße', 'lange Kante in Pixeln, kleiner ist billiger'],
+  workers: ['gleichzeitige Aufrufe', ''],
+  cli_workers: ['gleichzeitige Aufrufe', ''],
+  cli_batch: ['Bilder je Aufruf', ''],
+  cli_timeout: ['Zeitlimit', 'Sekunden je Aufruf'],
+  local_max_tokens: ['Antwortlänge lokal', ''],
+  candidates: ['Kandidaten für die Highlights', ''],
+  with_images: ['Bilder mitschicken', 'nur für die Cloud-Backends'],
+  role_floor: ['Anteil je Rolle', 'so viel des Materials einer Rolle kommt garantiert durch'],
+  weight_emotion: ['Gewicht Gefühl', ''], weight_moment: ['Gewicht Moment', ''],
+  weight_composition: ['Gewicht Bildaufbau', ''], weight_technical: ['Gewicht Technik', ''],
+  max_seconds: ['Zeitabstand', 'Sekunden zwischen zwei Bildern derselben Serie'],
+  max_hamming: ['Ähnlichkeit', 'Abstand der Fingerabdrücke in Bit, kleiner heißt ähnlicher'],
+  weight_face_quality: ['Gewicht Gesichtsqualität', ''],
+  weight_sharpness: ['Gewicht Schärfe', ''],
+  weight_face_count: ['Gewicht Gesichtszahl', ''],
+  sharpness_soft: ['unscharf ab', 'Laplacian-Varianz darunter gilt als unscharf'],
+  exposure_dark: ['zu dunkel ab', ''], exposure_bright: ['zu hell ab', ''],
+  clipping_max: ['ausgefressen ab', ''], face_quality_eyes: ['Augen zu ab', ''],
+  faces: ['Gesichter erkennen', 'Vision auf diesem Mac, wenn vorhanden'],
+  claude_binary: ['Pfad zu claude', ''],
+};
+
+function feld(tab, key, wert, cfg) {
+  const [label, hinweis] = FELD[key] || [key, ''];
+  const grenze = cfg.limits[tab][key];
+  const vorgabe = cfg.defaults[tab][key];
+  const lokal = cfg.local[tab].includes(key);
+  let eingabe;
+  if (key === 'backend') {
+    const opts = ['auto', ...Object.keys(cfg.backend_names)];
+    eingabe = `<select class="field w-full" data-key="${key}">${opts.map(o =>
+      `<option value="${o}" ${o === wert ? 'selected' : ''}>${
+        o === 'auto' ? 'automatisch' : esc(cfg.backend_names[o])}${
+        o !== 'auto' && !cfg.backends[o] ? ' — hier nicht verfügbar' : ''}</option>`).join('')}</select>`;
+  } else if (key === 'local_model' && cfg.local_models.length) {
+    eingabe = `<select class="field w-full" data-key="${key}">${cfg.local_models.map(m =>
+      `<option ${m === wert ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>`;
+  } else if (typeof vorgabe === 'boolean') {
+    eingabe = `<label class="flex items-center gap-2 h-9 text-[13px] cursor-pointer">
+      <input type="checkbox" data-key="${key}" ${wert ? 'checked' : ''}>${wert ? 'an' : 'aus'}</label>`;
+  } else if (typeof vorgabe === 'number') {
+    const schritt = Number.isInteger(vorgabe) ? 1 : 0.05;
+    eingabe = `<input type="number" class="field w-full" data-key="${key}" value="${wert}"
+                      step="${schritt}" ${grenze ? `min="${grenze[0]}" max="${grenze[1]}"` : ''}>`;
+  } else {
+    eingabe = `<input type="text" class="field w-full" data-key="${key}" value="${esc(wert)}">`;
+  }
+  return `<label class="flex flex-col gap-1 min-w-0">
+    <span class="text-[13px]">${esc(label)}${lokal
+      ? '<span class="chip border-full text-full ml-1.5">nur hier</span>' : ''}</span>
+    ${eingabe}
+    ${hinweis ? `<span class="path">${esc(hinweis)}</span>` : ''}
+  </label>`;
+}
+
+async function renderSettings() {
+  const cfg = await api('/api/config', {}, S.active);
+  const offen = !!cfg.shoot;
+  const abschnitt = ([tab, titel, text]) => `
+    <div class="card p-4 flex flex-col gap-3" data-table="${tab}">
+      <div class="row justify-between gap-4">
+        <div class="min-w-0">
+          <div class="text-[15px] font-medium">${esc(titel)}</div>
+          <div class="text-[13px] text-dim mt-0.5">${esc(text)}</div>
+        </div>
+        <div class="row gap-2.5 shrink-0">
+          <label class="flex items-center gap-1.5 text-[13px] whitespace-nowrap
+                        ${offen ? 'cursor-pointer' : 'opacity-40'}"
+                 title="Aus: gilt für alle Shootings. An: nur für dieses.">
+            <input type="checkbox" data-scope ${offen ? '' : 'disabled'}
+                   ${cfg.local[tab].length ? 'checked' : ''}>nur hier</label>
+          <button class="btn" data-save>Speichern</button>
+        </div>
+      </div>
+      <div class="grid gap-x-4 gap-y-3" style="grid-template-columns:repeat(auto-fill,minmax(210px,1fr))">
+        ${Object.entries(cfg.tables[tab]).map(([k, v]) => feld(tab, k, v, cfg)).join('')}
+      </div>
+    </div>`;
+
+  $('#main').innerHTML = `<div class="p-6 flex flex-col gap-3">
+    <div class="flex items-baseline gap-4 mb-1">
+      <div class="text-2xl">Einstellungen</div>
+      <div class="text-[13px] text-dim">Gespeichert wird in
+        <span class="path">${esc(cfg.paths.global)}</span>${cfg.paths.shoot
+        ? `, mit „nur hier" in <span class="path">${esc(cfg.paths.shoot)}</span>` : ''}.</div>
+    </div>
+    ${Object.keys(cfg.backends).length ? '' : `<div class="card p-4 text-[13px] text-full">
+      Auf diesem Rechner ist kein Backend erreichbar: weder ein API-Schlüssel in
+      ANTHROPIC_API_KEY noch <span class="path">claude</span> im PATH. Die Werte
+      lassen sich trotzdem setzen, gerechnet wird erst wieder mit einem davon.</div>`}
+    ${EINSTELLUNGEN.map(abschnitt).join('')}
+  </div>`;
+  $('#footer').innerHTML = '';
+
+  $('#main').querySelectorAll('[data-table]').forEach(karte => {
+    const tab = karte.dataset.table;
+    karte.querySelector('[data-save]').onclick = async () => {
+      const values = {};
+      karte.querySelectorAll('[data-key]').forEach(el => {
+        values[el.dataset.key] = el.type === 'checkbox' ? el.checked
+          : el.type === 'number' ? +el.value : el.value;
+      });
+      const scope = karte.querySelector('[data-scope]').checked ? 'shoot' : 'global';
+      try {
+        const nach = await api('/api/config', {method:'PUT',
+          body: JSON.stringify({table: tab, values, scope})}, S.active);
+        toast(nach.warnings?.length ? nach.warnings.join(' · ') : 'gespeichert');
+        if (S.shoot?.open) await refreshShoot();
+        renderSettings();
+      } catch (e) { toast(e.message); }
+    };
+  });
 }
 
 // ---------------------------------------------------------------- 2 Übersicht
@@ -459,7 +608,13 @@ async function renderOverview() {
              <input type="number" id="nHam" value="${cl.max_hamming}" step="1" min="1" max="32"
                     title="Abstand der Bild-Fingerabdrücke in Bit. Kleiner heißt ähnlicher." class="field w-20"></label>
            <button class="btn whitespace-nowrap" id="jCluster" ${c.technical ? '' : 'disabled'}>Neu gruppieren</button></div>`)}
-    ${stage('score', 'Bewerten', c.scored ? `${c.scored} bewertet` : `${c.clusters} Serien warten`,
+    ${stage('shortlist', 'Vorauswahl',
+        c.picked ? `${c.picked} aus ${c.clusters} Serien gewählt${
+                     c.open_groups ? ` · ${c.open_groups} Serien offen` : ''}`
+                 : `${c.open_groups} Serien mit mehreren Bildern warten`,
+        `<button class="btn" id="jShortlist" ${c.clusters ? '' : 'disabled'}>Vorauswahl</button>`)}
+    ${stage('score', 'Bewerten', c.scored ? `${c.scored} von ${c.to_score} bewertet`
+                                         : `${c.to_score} Bilder warten`,
         `<button class="btn" id="jScore" ${c.clusters ? '' : 'disabled'}>Bewerten</button>`)}
     ${stage('select', 'Auswählen', `${c.highlight} Highlights · ${c.full} in der Vollauswahl`,
         `<div class="flex items-end gap-2.5">
@@ -473,17 +628,14 @@ async function renderOverview() {
     ${stage('export', 'Exportieren', 'XMP-Sidecars neben die ARWs',
         '<button class="btn" id="jExport">Exportieren</button>')}
 
-    <div class="card p-4 mt-2">
-      <div class="text-[13px] font-semibold mb-2">Wer bewertet</div>
-      ${backendRows.length ? backendRows.map(([k,v],i) => `
-        <label class="flex items-center gap-2.5 py-1.5 text-[13px] cursor-pointer">
-          <input type="radio" name="backend" value="${k}"
-                 ${k===S.shoot.backend_choice || (S.shoot.backend_choice==='auto' && i===0) ? 'checked':''}>
-          <span>${esc(v.name)}</span>
-          <span class="text-dim">${esc(v.note)}</span>
-          ${S.shoot.backend_choice==='auto' && i===0 ? '<span class="text-faint">(automatisch gewählt)</span>' : ''}
-        </label>`).join('')
-      : '<div class="muted">Kein Bewerter gefunden. Claude auf diesem Rechner anmelden oder einen API-Schlüssel hinterlegen.</div>'}
+    <div class="card p-4 mt-2 row justify-between gap-4">
+      <div class="min-w-0">
+        <div class="text-[13px] font-semibold">Wer rechnet</div>
+        <div class="text-[13px] text-dim mt-0.5">${backendRows.length
+          ? `Vorauswahl und Bewerten: ${esc(BEWERTER[S.shoot.backend_choice] || 'automatisch gewählt')}`
+          : 'Kein Bewerter gefunden. Claude auf diesem Rechner anmelden oder einen API-Schlüssel hinterlegen.'}</div>
+      </div>
+      <button class="btn shrink-0" id="btnSettings2">Einstellungen</button>
     </div>
     <div id="jobbox"></div>
     <div class="muted" id="runs"></div>
@@ -510,21 +662,20 @@ async function renderOverview() {
                        toast(`${shoot.merged.images} Bilder · ${shoot.merged.clusters} Serien übernommen`); })
       .catch(e => { el.disabled = false; toast(e.message); });
   });
-  const chosen = () => document.querySelector('input[name=backend]:checked')?.value;
   $('#main').querySelectorAll('[data-adopt]').forEach(el => el.onclick = () =>
     api('/api/shoot/adopt', {method:'POST', body: JSON.stringify({id: el.dataset.adopt})})
       .then(shoot => { S.shoot = shoot; renderOverview(); renderChrome();
                        toast(`${shoot.counts.images} Bilder übernommen`); })
       .catch(e => toast(e.message)));
+  $('#jShortlist').onclick = () => startJob('shortlist', {});
   $('#jScan').onclick = () => startJob('scan', {});
   $('#jCluster').onclick = () => startJob('cluster',
       {max_seconds: +$('#nSec').value, max_hamming: +$('#nHam').value,
        scope: $('#cLocal').checked ? 'shoot' : 'global'});
-  $('#jScore').onclick = () => startJob('score', {backend: chosen()});
-  // fastvlm kann das Auswaehlen nicht - dort entscheidet dann die Einstellung
-  // aus der Konfiguration, nicht die Wahl fuers Bewerten.
-  $('#jSelect').onclick = () => startJob('select', {backend: chosen() === 'fastvlm' ? null : chosen(),
-      highlights:+$('#nHigh').value, full:+$('#nFull').value});
+  $('#btnSettings2').onclick = () => setView('settings');
+  $('#jScore').onclick = () => startJob('score', {});
+  $('#jSelect').onclick = () => startJob('select',
+      {highlights:+$('#nHigh').value, full:+$('#nFull').value});
   $('#jGrid').onclick = () => setView('grid');
   $('#jExport').onclick = () => setView('export');
 }
@@ -955,6 +1106,9 @@ document.addEventListener('keydown', async (e) => {
 });
 
 $('#btnOverview').onclick = () => setView('overview');
+$('#btnSettings').innerHTML = ZAHNRAD;
+$('#btnSettings').onclick = () => setView(S.view === 'settings'
+  ? (S.shoot?.open ? 'overview' : 'open') : 'settings');
 
 (async () => {
   S.tabs = await api('/api/shoots', {}, null);

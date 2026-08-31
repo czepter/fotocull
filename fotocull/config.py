@@ -34,6 +34,17 @@ DEFAULTS: dict[str, Any] = {
         "weight_sharpness": 0.3,
         "weight_face_count": 0.2,
     },
+    # Stufe 2.5 - Vorauswahl. Aus jeder Serie waehlt ein Modell die besten
+    # Bilder, statt dass nur der technisch beste Repraesentant weiterkommt.
+    "shortlist": {
+        "backend": "auto",           # auto | api | api-batch | claude-cli
+        "model": "claude-haiku-4-5-20251001",
+        "cli_model": "haiku",
+        "max_picks": 3,              # hoechstens so viele Bilder je Serie
+        "max_candidates": 8,         # so viele gehen je Serie ans Modell
+        "preview_px": 600,           # kleiner als beim Bewerten: es geht um den Vergleich
+        "workers": 3,
+    },
     "score": {
         "backend": "auto",           # auto | api-batch | api | claude-cli | fastvlm
         "model": "claude-haiku-4-5-20251001",

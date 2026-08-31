@@ -24,7 +24,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import backends, cluster, config, db, export, index, score, select, technical
+from . import (backends, cluster, config, db, export, index, score, select,
+               shortlist, technical)
 
 STATIC = Path(__file__).parent / "static"
 RECENT = db.STATE / "recent.json"
@@ -41,7 +42,8 @@ def migrate_recent() -> None:
 
 # Die Stufen heissen in der Oberflaeche anders als im Code. Der Server braucht
 # die Namen nur fuer Fehlermeldungen, die der Nutzer liest.
-STUFEN = {"scan": "Einlesen", "cluster": "Serien", "score": "Bewerten",
+STUFEN = {"scan": "Einlesen", "cluster": "Serien", "shortlist": "Vorauswahl",
+          "score": "Bewerten",
           "collect": "Einsammeln", "select": "Auswählen", "export": "Exportieren"}
 
 
@@ -178,22 +180,24 @@ def touch_recent(shoot: Path, name: str, count: int) -> None:
     RECENT.write_text(json.dumps(entries[:20], ensure_ascii=False, indent=1), "utf-8")
 
 
-# Fuenf Punkte in der Liste: Scan, Serien, Bewertung, Auswahl, Export.
-# Die Durchsicht ist keine Stufe, sondern das, was zwischen Auswahl und Export
-# zu tun ist - sie steht als naechster Schritt im Knopf, nicht als Punkt.
+# Sechs Punkte in der Liste: Scan, Serien, Vorauswahl, Bewertung, Auswahl,
+# Export. Die Durchsicht ist keine Stufe, sondern das, was zwischen Auswahl und
+# Export zu tun ist - sie steht als naechster Schritt im Knopf, nicht als Punkt.
 def _next_step(c: dict) -> tuple[int, str, str]:
     """(erledigte Stufen, Beschriftung, Ansicht) fuer eine Zeile der Liste."""
     if not c["images"] or not c["clusters"]:
         return 0 if not c["images"] else 1, "Einlesen", "overview"
+    if not c["picked"]:
+        return 2, "Vorauswahl", "overview"
     if not c["scored"]:
-        return 2, "Bewerten", "overview"
+        return 3, "Bewerten", "overview"
     if not c["selected"]:
-        return 3, "Auswählen", "overview"
+        return 4, "Auswählen", "overview"
     if c["seen"] < c["clusters"]:
-        return 4, "Durchsehen", "grid"
+        return 5, "Durchsehen", "grid"
     if not c["exported"]:
-        return 4, "Exportieren", "export"
-    return 5, "Öffnen", "overview"
+        return 5, "Exportieren", "export"
+    return 6, "Öffnen", "overview"
 
 
 def _span(first: str | None, last: str | None) -> str | None:
@@ -222,9 +226,17 @@ def stats(shoot: Path) -> dict | None:
         return None
     try:
         one = lambda sql: con.execute(sql).fetchone()[0]      # noqa: E731
+        # Diese Verbindung migriert nicht (``create=False``), sonst wuerde die
+        # Liste jede Datenbank anfassen, die sie nur anzeigen soll. Eine
+        # Datenbank von vor Stufe 2.5 hat die Spalte also noch nicht - und dann
+        # hat sie eben keine Vorauswahl, statt aus der Liste zu fallen.
+        hat_rang = "pick_rank" in {
+            r["name"] for r in con.execute("PRAGMA table_info(cluster_member)")}
         counts = {
             "images": one("SELECT COUNT(*) FROM image"),
             "clusters": one("SELECT COUNT(*) FROM cluster"),
+            "picked": one("SELECT COUNT(*) FROM cluster_member WHERE pick_rank IS NOT NULL")
+                      if hat_rang else 0,
             "scored": one("SELECT COUNT(*) FROM score"),
             "selected": one("SELECT COUNT(*) FROM decision WHERE tier IN ('highlight','full')"),
             "seen": one("SELECT COUNT(*) FROM image WHERE seen_at IS NOT NULL"),
@@ -442,6 +454,55 @@ def api_merge(body: OpenBody, shoot: Shoot = Depends(current)) -> dict:
     return antwort
 
 
+class ConfigBody(BaseModel):
+    table: str
+    values: dict[str, Any]
+    scope: str = "global"             # global | shoot
+
+
+@app.get("/api/config")
+def api_config(shoot: str | None = Query(None)) -> dict:
+    """Die geltenden Werte, und daneben, welche davon der Ordner selbst setzt.
+
+    Ohne ``shoot`` sind es die globalen: die Seite ist auch ohne offenes
+    Shooting erreichbar, dann gibt es eben keine oertlichen Ausnahmen.
+    """
+    offen = state.shoots.get(str(Path(shoot).expanduser().resolve())) if shoot else None
+    cfg = offen.cfg if offen else config.load()
+    lokal = (offen.path / "fotocull.toml") if offen else None
+    return {
+        "tables": {t: dict(cfg[t]) for t in TABELLEN},
+        "defaults": {t: dict(config.DEFAULTS[t]) for t in TABELLEN},
+        "limits": {t: {k: [g[1], g[2]] for k, g in GRENZEN.get(t, {}).items()}
+                   for t in TABELLEN},
+        # Was in <shoot>/fotocull.toml steht, gilt nur dort - das muss man sehen,
+        # sonst wundert man sich, warum der globale Wert nicht wirkt.
+        "local": {t: sorted(config.read_table(lokal, t)) if lokal else [] for t in TABELLEN},
+        "paths": {"global": str(config.USER_CONFIG), "shoot": str(lokal) if lokal else None},
+        "backends": backends.available(),
+        "backend_names": {k: v for k, v in backends.NAMEN.items()},
+        "local_models": backends.local_models(),
+        "shoot": offen.key if offen else None,
+    }
+
+
+@app.put("/api/config")
+def api_config_put(body: ConfigBody, shoot: str | None = Query(None)) -> dict:
+    if body.table not in TABELLEN:
+        raise HTTPException(400, f"Unbekannter Abschnitt: {body.table}")
+    unbekannt = set(body.values) - set(config.DEFAULTS[body.table])
+    if unbekannt:
+        raise HTTPException(400, f"Unbekannte Schluessel: {', '.join(sorted(unbekannt))}")
+    werte = {k: _wert(body.table, k, v) for k, v in body.values.items()}
+    offen = state.shoots.get(str(Path(shoot).expanduser().resolve())) if shoot else None
+    if body.scope == "shoot" and offen is None:
+        raise HTTPException(400, "Für ein Shooting speichern geht nur mit offenem Shooting")
+    warnungen = schreibe_config(offen, body.table, werte, body.scope)
+    antwort = api_config(shoot)
+    antwort["warnings"] = warnungen
+    return antwort
+
+
 @app.get("/api/shoot")
 def api_shoot(shoot: Shoot = Depends(current)) -> dict:
     if shoot.on_disk is None:
@@ -453,6 +514,16 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
         "images": con.execute("SELECT COUNT(*) FROM image").fetchone()[0],
         "technical": con.execute("SELECT COUNT(*) FROM technical").fetchone()[0],
         "clusters": con.execute("SELECT COUNT(*) FROM cluster").fetchone()[0],
+        # Bilder, die aus ihrer Serie weiterkommen: die Vorauswahl, und wo sie
+        # nie gelaufen ist, der Repraesentant. Genau das, was Stufe 3 bewertet.
+        "picked": con.execute(
+            "SELECT COUNT(*) FROM cluster_member WHERE pick_rank IS NOT NULL").fetchone()[0],
+        "to_score": con.execute(f"SELECT COUNT(*) FROM ({score.PICKED})").fetchone()[0],
+        "open_groups": con.execute(
+            """SELECT COUNT(*) FROM (
+                 SELECT c.id FROM cluster c JOIN cluster_member m ON m.cluster_id = c.id
+                 GROUP BY c.id HAVING COUNT(*) > 1
+                    AND SUM(CASE WHEN m.pick_rank IS NOT NULL THEN 1 ELSE 0 END) = 0)""").fetchone()[0],
         "scored": con.execute("SELECT COUNT(*) FROM score").fetchone()[0],
         "seen": con.execute("SELECT COUNT(*) FROM image WHERE seen_at IS NOT NULL").fetchone()[0],
         "human": con.execute("SELECT COUNT(*) FROM decision WHERE source='human'").fetchone()[0],
@@ -673,41 +744,98 @@ def api_export(body: ExportBody, shoot: Shoot = Depends(current)) -> dict:
 
 # ------------------------------------------------------------------ Jobs
 
-# Zeitklammer und Hamming-Abstand kommen aus der UI. Grenzen, damit ein
-# vertippter Wert nicht das ganze Shooting in einen Cluster wirft.
-CLUSTER_LIMITS = {"max_seconds": (float, 0.0, 60.0), "max_hamming": (int, 1, 32)}
+# Grenzen fuer alles, was aus der Oberflaeche kommt: ein vertippter Wert soll
+# nicht das ganze Shooting in einen Cluster werfen oder 40 Bilder je Serie an
+# ein Modell schicken. Was hier nicht steht, wird nur auf den Typ der Vorgabe
+# gebracht (Zahl, Text, Ja/Nein).
+GRENZEN: dict[str, dict[str, tuple]] = {
+    "cluster": {"max_seconds": (float, 0.0, 60.0), "max_hamming": (int, 1, 32),
+                "weight_face_quality": (float, 0.0, 1.0),
+                "weight_sharpness": (float, 0.0, 1.0),
+                "weight_face_count": (float, 0.0, 1.0)},
+    "shortlist": {"max_picks": (int, 1, 10), "max_candidates": (int, 2, 40),
+                  "preview_px": (int, 200, 2000), "workers": (int, 1, 16)},
+    "score": {"preview_px": (int, 200, 2000), "cli_workers": (int, 1, 16),
+              "cli_timeout": (int, 10, 900), "cli_batch": (int, 1, 20),
+              "local_max_tokens": (int, 40, 1000)},
+    "select": {"candidates": (int, 10, 500), "role_floor": (float, 0.0, 2.0),
+               "weight_emotion": (float, 0.0, 1.0), "weight_moment": (float, 0.0, 1.0),
+               "weight_composition": (float, 0.0, 1.0),
+               "weight_technical": (float, 0.0, 1.0)},
+    "technical": {"sharpness_soft": (float, 1.0, 5000.0),
+                  "exposure_dark": (float, 0.0, 1.0), "exposure_bright": (float, 0.0, 1.0),
+                  "clipping_max": (float, 0.0, 1.0), "face_quality_eyes": (float, 0.0, 1.0)},
+}
+
+# Was die Einstellungsseite anfassen darf. Alles andere bleibt der Datei
+# vorbehalten - `index` etwa aendert man nicht zwischen zwei Klicks.
+TABELLEN = ("shortlist", "score", "select", "cluster", "technical")
+
+BACKENDS = ("auto", "api-batch", "api", "claude-cli", "fastvlm")
 
 
-def apply_cluster_params(shoot: "Shoot | None", params: dict) -> list[str]:
+def _wert(table: str, key: str, roh):
+    """Einen einzelnen Wert pruefen und in die Form der Vorgabe bringen."""
+    vorgabe = config.DEFAULTS[table][key]
+    grenze = GRENZEN.get(table, {}).get(key)
+    if grenze:
+        cast, low, high = grenze
+        try:
+            return min(high, max(low, cast(roh)))
+        except (TypeError, ValueError):
+            raise HTTPException(400, f"{key}: keine Zahl") from None
+    if isinstance(vorgabe, bool):
+        return bool(roh)
+    if key == "backend":
+        if roh not in BACKENDS:
+            raise HTTPException(400, f"Unbekanntes Backend: {roh}")
+        return roh
+    if isinstance(vorgabe, str):
+        text = str(roh).strip()
+        if not text:
+            raise HTTPException(400, f"{key}: leer")
+        return text
+    raise HTTPException(400, f"{key} laesst sich hier nicht setzen")
+
+
+def schreibe_config(shoot: "Shoot | None", table: str, werte: dict,
+                    scope: str = "global") -> list[str]:
     """Die Regler leben in der globalen Konfiguration. Ein Ordner erbt sie oder
     setzt sie selbst (``scope='shoot'``); beim Zurueckschalten auf global wird
     die oertliche Ausnahme geloescht, sonst wuerde sie den neuen Wert verdecken.
     Gibt Warnungen fuer die UI zurueck - ein Schreibfehler stoppt keinen Job."""
-    werte = {}
-    for key, (cast, low, high) in CLUSTER_LIMITS.items():
-        if params.get(key) is None:
-            continue
-        try:
-            value = cast(params[key])
-        except (TypeError, ValueError):
-            raise HTTPException(400, f"{key}: keine Zahl") from None
-        werte[key] = min(high, max(low, value))
     if not werte:
         return []
-    if shoot is None:
-        return []
-    shoot.cfg["cluster"].update(werte)
-
-    lokal = shoot.path / "fotocull.toml"
+    if shoot is not None:
+        shoot.cfg[table].update(werte)
+    lokal = shoot.path / "fotocull.toml" if shoot is not None else None
     try:
-        if params.get("scope") == "shoot":
-            config.save(lokal, "cluster", werte)
+        if scope == "shoot":
+            if lokal is None:
+                raise ValueError("kein Shooting offen")
+            config.save(lokal, table, werte)
         else:
-            config.save(config.USER_CONFIG, "cluster", werte)
-            config.save(lokal, "cluster", dict.fromkeys(werte))   # Ausnahme aufheben
+            config.save(config.USER_CONFIG, table, werte)
+            if lokal is not None:
+                config.save(lokal, table, dict.fromkeys(werte))   # Ausnahme aufheben
     except (OSError, ValueError) as exc:      # Werte gelten trotzdem, nur nicht dauerhaft
         return [f"Nicht gespeichert: {exc}"]
+    if scope != "shoot":
+        # Global heisst global: die anderen offenen Tabs haben ihre Konfiguration
+        # beim Oeffnen gelesen und wuessten sonst nichts davon.
+        for anderes in state.shoots.values():
+            if anderes is not shoot:
+                anderes.cfg = config.load(anderes.path)
     return []
+
+
+def apply_cluster_params(shoot: "Shoot | None", params: dict) -> list[str]:
+    """Die zwei Serien-Regler, die als Job-Parameter mitkommen."""
+    werte = {key: _wert("cluster", key, params[key])
+             for key in ("max_seconds", "max_hamming") if params.get(key) is not None}
+    if shoot is None:
+        return []
+    return schreibe_config(shoot, "cluster", werte, params.get("scope", "global"))
 
 
 def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
@@ -725,6 +853,8 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
         elif job.stage == "cluster":
             images, groups = cluster.run(con, cfg)
             job.result = {"images": images, "clusters": groups}
+        elif job.stage == "shortlist":
+            job.result = shortlist.run(shoot.path, con, cfg, params.get("backend"), job.progress)
         elif job.stage == "score":
             job.result = score.run(shoot.path, con, cfg, params.get("backend"), job.progress)
         elif job.stage == "collect":

@@ -67,6 +67,23 @@ tags: nur aus dieser Liste, keine anderen: {tags}
 Du entscheidest nicht ueber Aufnahme oder Ausschluss und bekommst keine technischen Messwerte. Bewerte nur, was du siehst.
 """
 
+SHORTLIST_INSTRUCTIONS = """Du bist Bildredakteur fuer Hochzeitsfotografie und siehst eine Serie: mehrere Aufnahmen desselben Moments, Sekunden auseinander.
+
+Waehle die besten Bilder dieser Serie, hoechstens {n}. Weniger ist oft richtig: nimm
+ein zweites oder drittes nur, wenn es etwas zeigt, was das erste nicht zeigt -
+anderer Gesichtsausdruck, andere Geste, anderer Ausschnitt. Zwei fast gleiche
+Bilder sind ein Bild.
+
+Worauf es ankommt: offene Augen, Blick, Schaerfe im Gesicht, Ausdruck, Bildaufbau,
+stoerende Elemente am Rand.
+
+Ist keins gut, nimm trotzdem das beste. Die Serie faellt hier nicht heraus, sie
+wird nur enger - was du nicht waehlst, wird spaeter nicht mehr bewertet.
+
+Antworte NUR mit JSON, in der Reihenfolge deiner Praeferenz:
+{{"picks": ["{beispiel}"], "grund": "ein Satz"}}
+"""
+
 SELECT_INSTRUCTIONS = """Du stellst aus bewerteten Hochzeitsbildern die Highlight-Folge zusammen.
 
 Waehle genau {n} Bilder, die den Tag chronologisch erzaehlen. Die vierte Spalte
@@ -189,6 +206,26 @@ def extract_json(text: str) -> object | None:
     return None
 
 
+def _picks(text: str, gueltig) -> list[str]:
+    """``{"picks": [...]}`` auslesen. Alles, was nicht in ``gueltig`` steht, faellt
+    weg - ein Modell, das sich einen Dateinamen ausdenkt, waehlt sonst ein Bild
+    aus einer anderen Serie."""
+    parsed = extract_json(text)
+    roh = parsed.get("picks") if isinstance(parsed, dict) else parsed
+    if not isinstance(roh, list):
+        raise BackendError('Vorauswahl kam nicht als {"picks": [...]} zurueck')
+    out: list[str] = []
+    for eintrag in roh:
+        key = str(eintrag.get("file") or eintrag.get("id") or "") if isinstance(eintrag, dict) \
+            else str(eintrag)
+        key = key.strip()
+        if key in gueltig and key not in out:
+            out.append(key)
+    if not out:
+        raise BackendError("Vorauswahl nannte kein Bild aus dieser Serie")
+    return out
+
+
 def normalise(raw: object, tags: Sequence[str] = TAGS) -> dict | None:
     """Auf das Schema aus dem Design zurechtstutzen. Was nicht passt, fliegt raus."""
     if not isinstance(raw, dict):
@@ -234,12 +271,12 @@ class ClaudeCliBackend:
                 "`claude` ist nicht im PATH. Claude Code installieren, oder "
                 "ANTHROPIC_API_KEY setzen und --backend api-batch nehmen."
             )
-        section = cfg["score"] if stage == "score" else cfg["select"]
+        section = cfg.get(stage) or cfg["score"]
         self.model = section.get("cli_model", "haiku")
         self.timeout = cfg["score"].get("cli_timeout", 180)
         self.workers = max(1, int(cfg["score"].get("cli_workers", 3)))
         self.batch = max(1, int(cfg["score"].get("cli_batch", 6)))
-        self.max_px = int(cfg["score"].get("preview_px", 800))
+        self.max_px = int(section.get("preview_px") or cfg["score"].get("preview_px", 800))
 
     # -- ein Aufruf ----------------------------------------------------
     def _call(self, prompt: str, cwd: Path, system: str,
@@ -348,6 +385,30 @@ class ClaudeCliBackend:
                         on_progress(done, len(items), reply.custom_id)
         return stats
 
+    # -- Stufe 2.5 -----------------------------------------------------
+    def pick(self, items: Sequence[ScoreItem], n: int) -> tuple[list[str], RunStats]:
+        """Eine Serie, ein Aufruf. Zurueck kommen die custom_ids der Bilder,
+        die bleiben - in der Reihenfolge, die das Modell gesetzt hat."""
+        stats = RunStats(backend=self.name, model=self.model, billed=False,
+                         note="Anmeldung auf diesem Rechner")
+        with tempfile.TemporaryDirectory(prefix="fotocull-") as tmp:
+            tmpdir = Path(tmp)
+            names: dict[str, ScoreItem] = {}
+            for i, item in enumerate(items, start=1):
+                local = f"{i:02d}.jpg"
+                _copy_scaled(item.image_path, tmpdir / local, self.max_px)
+                names[local] = item
+            phase = items[0].phase or "ohne Phase"
+            prompt = (
+                f"Lies diese {len(names)} Bilder einer Serie (Phase: {phase}) und "
+                "vergleiche sie:\n"
+                + "\n".join(f"- {k}" for k in names)
+            )
+            system = SHORTLIST_INSTRUCTIONS.format(n=n, beispiel=next(iter(names)))
+            text, envelope = self._call(prompt, tmpdir, system)
+        self._usage(envelope, stats)
+        return [names[k].custom_id for k in _picks(text, names) ], stats
+
     # -- Stufe 4 -------------------------------------------------------
     def select(self, table: str, n: int, fixed: str, images: Sequence[ScoreItem]) -> tuple[list[dict], RunStats]:
         """Ein Aufruf. Ohne Bilder: die Bewertung aus Stufe 3 liegt als Text vor,
@@ -411,9 +472,9 @@ class AnthropicBackend:
         self.client = anthropic.Anthropic()
         self.cfg = cfg
         self.batch = batch
-        section = cfg["score"] if stage == "score" else cfg["select"]
+        section = cfg.get(stage) or cfg["score"]
         self.model = section["model"]
-        self.max_px = cfg["score"]["preview_px"]
+        self.max_px = int(section.get("preview_px") or cfg["score"]["preview_px"])
         self.name = "api-batch" if batch else "api"
 
     def _content(self, item: ScoreItem) -> list[dict]:
@@ -471,6 +532,26 @@ class AnthropicBackend:
             stats.output_tokens += msg.usage.output_tokens
             on_reply(self._collect(msg.content[0].text, entry.custom_id))
         return "ended", stats
+
+    def pick(self, items: Sequence[ScoreItem], n: int) -> tuple[list[str], RunStats]:
+        """Eine Serie in einem Aufruf, nie im Batch: die naechste Stufe haengt
+        am Ergebnis, und ein Batch waere hier Wartezeit ohne Gegenwert."""
+        stats = RunStats(backend="api", model=self.model)
+        content: list[dict] = []
+        for item in items:
+            content.append({"type": "text", "text": item.custom_id})
+            content.append(_image_block(item.image_path, self.max_px))
+        phase = items[0].phase or "ohne Phase"
+        content.append({"type": "text", "text": f"Phase: {phase}\nAntworte NUR mit dem JSON."})
+        msg = self.client.messages.create(
+            model=self.model, max_tokens=300,
+            system=SHORTLIST_INSTRUCTIONS.format(n=n, beispiel=items[0].custom_id),
+            messages=[{"role": "user", "content": content}],
+        )
+        stats.input_tokens += msg.usage.input_tokens
+        stats.output_tokens += msg.usage.output_tokens
+        gueltig = {i.custom_id for i in items}
+        return _picks(msg.content[0].text, gueltig), stats
 
     def select(self, table: str, n: int, fixed: str,
                images: Sequence[ScoreItem]) -> tuple[list[dict], RunStats]:

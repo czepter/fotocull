@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import backends
 from .db import cache_dir
-from .score import finish_run, now, start_run
+from .score import PICKED, finish_run, now, start_run
 
 TIER_HIGHLIGHT, TIER_FULL, TIER_OUT = "highlight", "full", "out"
 
@@ -33,12 +33,12 @@ def role_of(row: dict) -> str:
 
 def candidates(con: sqlite3.Connection) -> list[dict]:
     rows = con.execute(
-        """SELECT i.id, i.filename, i.phase, i.captured_at, i.preview_sha1,
+        f"""SELECT i.id, i.filename, i.phase, i.captured_at, i.preview_sha1,
                   s.emotion, s.moment, s.composition, s.role, s.tags,
                   t.sharpness, t.face_quality, t.verdict,
                   d.tier AS human_tier, d.source AS decision_source, d.rank AS human_rank
-           FROM cluster c
-           JOIN image i ON i.id = c.representative
+           FROM ({PICKED}) k
+           JOIN image i ON i.id = k.image_id
            LEFT JOIN score s ON s.image_id = i.id
            LEFT JOIN technical t ON t.image_id = i.id
            LEFT JOIN decision d ON d.image_id = i.id

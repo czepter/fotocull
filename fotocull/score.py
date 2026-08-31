@@ -17,13 +17,22 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+# Was aus einer Serie weiterkommt: die Bilder der Vorauswahl (Stufe 2.5), und
+# wo es keine gibt, der Repraesentant. Damit rechnen Stufe 3 und 4 gleich, egal
+# ob die Vorauswahl gelaufen ist - ein Shooting von vorgestern bleibt gueltig.
+PICKED = """SELECT COALESCE(m.image_id, c.representative) AS image_id
+            FROM cluster c
+            LEFT JOIN cluster_member m
+              ON m.cluster_id = c.id AND m.pick_rank IS NOT NULL"""
+
+
 def pending(con: sqlite3.Connection) -> list[sqlite3.Row]:
-    """Repraesentanten ohne Bewertung. Menschliche Entscheidungen bleiben aussen
-    vor - wer 200 Bilder durchgeklickt hat, verliert das nicht."""
+    """Bilder der Vorauswahl ohne Bewertung. Menschliche Entscheidungen bleiben
+    aussen vor - wer 200 Bilder durchgeklickt hat, verliert das nicht."""
     return con.execute(
-        """SELECT i.id, i.filename, i.phase, i.preview_sha1
-           FROM cluster c
-           JOIN image i ON i.id = c.representative
+        f"""SELECT i.id, i.filename, i.phase, i.preview_sha1
+           FROM ({PICKED}) k
+           JOIN image i ON i.id = k.image_id
            LEFT JOIN score s ON s.image_id = i.id
            WHERE s.image_id IS NULL AND i.preview_sha1 IS NOT NULL
            ORDER BY i.captured_at"""
