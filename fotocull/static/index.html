@@ -123,7 +123,8 @@ const toast = (msg) => {
   document.body.appendChild(el); setTimeout(()=>el.remove(), 3200);
 };
 
-const S = { shoot:null, view:'open', images:[], cursor:0, marked:new Set(), filters:{}, undo:[] };
+const S = { shoot:null, view:'open', images:[], cursor:0, marked:new Set(), filters:{},
+            undo:[], job:null, jobSource:null };
 
 // ---------------------------------------------------------------- Ansichten
 let pending = Promise.resolve();
@@ -151,10 +152,18 @@ function renderChrome() {
     `<button data-view="${v}" class="${S.view===v?'primary':''}">${label}${key?` <span style="opacity:.6;font-family:var(--mono)">${key}</span>`:''}</button>`).join('');
   $('#viewSwitch').querySelectorAll('button').forEach(b =>
     b.onclick = () => setView(b.dataset.view));
-  if (s?.open) {
-    const c = s.counts;
+  if (!s?.open) return void ($('#counters').textContent = '');
+  const c = s.counts;
+  if (S.job) {
+    const pct = S.job.total ? Math.round(100*S.job.done/S.job.total) : 0;
+    $('#counters').innerHTML =
+      `<span style="color:var(--amber)">${esc(S.job.stage)} ${S.job.done}/${S.job.total}</span>` +
+      `<span style="display:inline-block;width:60px;height:3px;margin-left:8px;` +
+      `background:var(--surf2);vertical-align:middle">` +
+      `<span style="display:block;width:${pct}%;height:3px;background:var(--amber)"></span></span>`;
+  } else {
     $('#counters').textContent = `H ${c.highlight} · V ${c.full} · ${c.seen}/${c.clusters} gesichtet`;
-  } else $('#counters').textContent = '';
+  }
 }
 
 // ---------------------------------------------------------------- 1 Öffnen
@@ -223,12 +232,15 @@ async function renderOverview() {
       <div style="flex-grow:1"><div class="t">${title}</div><div class="s">${sub}</div></div>${btn}</div>`;
   $('#main').innerHTML = `<div class="pad col" style="gap:14px">
     <div class="row" style="gap:18px">
-      <div style="font-family:var(--mono);font-size:22px">${c.images}</div>
-      <div class="s">ARW · ${S.shoot.phases.length} Phasen · ${c.clusters} Repräsentanten</div>
+      <div style="font-family:var(--mono);font-size:22px">${c.on_disk}</div>
+      <div class="s">ARW im Ordner${c.images < c.on_disk
+        ? ` · ${c.images} indiziert` : ''}${c.clusters
+        ? ` · ${c.clusters} Repräsentanten` : ''}${S.shoot.phases.length > 1
+        ? ` · ${S.shoot.phases.length} Phasen` : ''}</div>
     </div>
     ${stage('0–2 Index · Technik · Serien',
-            c.images ? `${c.images} indiziert · ${c.technical} gemessen · ${c.clusters} Repräsentanten`
-                     : 'noch nicht gelaufen',
+            c.images ? `${c.images} von ${c.on_disk} indiziert · ${c.technical} gemessen · ${c.clusters} Repräsentanten`
+                     : `${c.on_disk} ARW warten`,
             '<button id="jScan">Scannen</button>')}
     ${stage('3 Bewertung', c.scored ? `${c.scored} bewertet` : `${c.clusters} wartend`,
             '<button id="jScore" ' + (c.clusters ? '' : 'disabled') + '>Bewerten</button>')}
@@ -254,12 +266,15 @@ async function renderOverview() {
     <div id="jobbox"></div>
     <div id="runs" class="s"></div>
   </div>`;
-  $('#footer').innerHTML = '<div>Abbrechen verliert nichts.</div>';
+  $('#footer').innerHTML = '';
 
   const runs = S.shoot.runs.map(r =>
     `${r.stage} · ${r.backend||'-'} · ${r.state} · ${r.done}/${r.items} · ` +
     (r.backend === 'claude-cli' ? 'über Abo, keine Rechnung' : `${(r.cost_usd||0).toFixed(3)} $`)).join('<br>');
   $('#runs').innerHTML = runs || '';
+
+  if (S.shoot.job) followJob(S.shoot.job.id);
+  paintJob();
 
   const chosen = () => document.querySelector('input[name=backend]:checked')?.value;
   $('#jScan').onclick = () => startJob('scan', {});
@@ -275,28 +290,43 @@ function startJob(stage, params) {
     .then(job => followJob(job.id)).catch(e => toast(e.message));
 }
 
+// Der Auftrag laeuft im Server, nicht in dieser Seite. Die Ansicht darf
+// gewechselt werden, ohne dass er verloren geht oder unsichtbar wird.
 function followJob(id) {
-  const box = $('#jobbox');
-  const src = new EventSource(`/api/jobs/${id}/events`);
+  if (S.jobSource) return;
+  const src = S.jobSource = new EventSource(`/api/jobs/${id}/events`);
   src.onmessage = ev => {
-    const j = JSON.parse(ev.data);
-    const pct = j.total ? Math.round(100*j.done/j.total) : 0;
-    box.innerHTML = `<div class="card" style="padding:14px">
-      <div class="row" style="justify-content:space-between">
-        <div style="font-size:13px">${j.stage} · ${j.state}</div>
-        <div class="path">${j.done}/${j.total} ${esc(j.current||'')}</div></div>
-      <div class="meter" style="margin:10px 0"><div style="width:${pct}%"></div></div>
-      ${j.notes.length ? `<div class="s">${j.notes.length} Anmerkungen: ${esc(j.notes.slice(-3).join(' · '))}</div>` : ''}
-      ${j.error ? `<div class="s" style="color:var(--red)">${esc(j.error)}</div>` : ''}
-      <div class="row" style="margin-top:10px">
-        <button onclick="fetch('/api/jobs/${id}',{method:'DELETE'})">Abbrechen</button></div></div>`;
-    if (['fertig','fehler','abgebrochen'].includes(j.state)) {
+    S.job = JSON.parse(ev.data);
+    S.job.id = id;
+    paintJob();
+    refreshShoot().then(renderChrome);
+    if (['fertig','fehler','abgebrochen'].includes(S.job.state)) {
       src.close();
-      if (j.result) toast(JSON.stringify(j.result).slice(0,160));
-      renderOverview();
+      S.jobSource = null;
+      const ergebnis = S.job.result;
+      S.job = null;
+      renderChrome();
+      if (ergebnis) toast(Object.entries(ergebnis)
+        .map(([k,v]) => `${k}: ${Array.isArray(v) ? v.length : v}`).join(' · ').slice(0,180));
+      if (S.view === 'overview') renderOverview();
     }
   };
-  src.onerror = () => src.close();
+  src.onerror = () => { src.close(); S.jobSource = null; };
+}
+
+function paintJob() {
+  const box = $('#jobbox'), j = S.job;
+  if (!box || !j) return;
+  const pct = j.total ? Math.round(100*j.done/j.total) : 0;
+  box.innerHTML = `<div class="card" style="padding:14px">
+    <div class="row" style="justify-content:space-between">
+      <div style="font-size:13px">${j.stage} · ${j.state}</div>
+      <div class="path">${j.done}/${j.total} ${esc(j.current||'')}</div></div>
+    <div class="meter" style="margin:10px 0"><div style="width:${pct}%"></div></div>
+    ${j.notes.length ? `<div class="s">${j.notes.length} Anmerkungen: ${esc(j.notes.slice(-3).join(' · '))}</div>` : ''}
+    ${j.error ? `<div class="s" style="color:var(--red)">${esc(j.error)}</div>` : ''}
+    <div class="row" style="margin-top:10px">
+      <button onclick="fetch('/api/jobs/${j.id}',{method:'DELETE'})">Abbrechen</button></div></div>`;
 }
 
 // ---------------------------------------------------------------- 3 Raster
@@ -365,8 +395,10 @@ function keysFooter() {
 
 // ---------------------------------------------------------------- 4 Einzel
 async function renderSingle() {
+  if (!S.images.length) await loadImages();
   const img = S.images[S.cursor];
-  if (!img) return setView('grid');
+  if (!img) return $('#main').innerHTML =
+    '<div class="pad s">Noch keine Bilder. Erst scannen.</div>';
   const full = await api(`/api/images/${img.id}`);
   const bars = v => `<div class="bars">${Array.from({length:10},(_,i)=>
     `<i class="${i < (v||0) ? 'on':''}"></i>`).join('')}</div>`;
@@ -396,14 +428,21 @@ async function renderSingle() {
 
 // ---------------------------------------------------------------- 5 Vergleich
 async function renderCompare() {
+  if (!S.images.length) await loadImages();
   let ids = [...S.marked];
   if (ids.length < 2) {
     const img = S.images[S.cursor];
-    if (!img) return setView('grid');
+    if (!img) return $('#main').innerHTML =
+      '<div class="pad s">Noch keine Bilder. Erst scannen.</div>';
     const full = await api(`/api/images/${img.id}`);
     ids = full.siblings.map(s => s.id).slice(0, 4);
   }
   ids = ids.slice(0, 4);
+  if (ids.length < 2) {
+    keysFooter();
+    return $('#main').innerHTML = '<div class="pad s">Dieses Bild hat keine Serie. '
+      + 'Im Raster mit <kbd>Leertaste</kbd> mehrere markieren, dann <kbd>v</kbd>.</div>';
+  }
   const items = await Promise.all(ids.map(id => api(`/api/images/${id}`)));
   $('#main').innerHTML = `<div class="cmp">${items.map((it, i) => `
     <figure data-id="${it.id}" class="${i===0?'sel':''}">
@@ -423,6 +462,9 @@ async function renderCompare() {
 // ---------------------------------------------------------------- 6 Highlights
 async function renderHighlights() {
   const items = (await api('/api/images?tier=highlight')).sort((a,b)=>(a.rank||99)-(b.rank||99));
+  keysFooter();
+  if (!items.length) return $('#main').innerHTML =
+    '<div class="pad s">Noch keine Highlights. Stufe 4 in der Übersicht setzt sie.</div>';
   $('#main').innerHTML = `<div class="pad">
     <div class="s" style="margin-bottom:12px">Ziehen sortiert um. Die Reihenfolge ist der Erzählbogen.</div>
     <div class="grid" id="hl">${items.map((it,i) => `
@@ -450,6 +492,11 @@ async function renderHighlights() {
 async function renderExport() {
   const preview = await api('/api/export', {method:'POST',
     body:JSON.stringify({xmp:true, list:true, dry_run:true})});
+  const nichts = !preview.written && !preview.merged && !preview.skipped.length
+    && !preview.without_file;
+  if (nichts) return $('#main').innerHTML =
+    '<div class="pad s">Noch nichts entschieden. Erst bewerten und auswählen, '
+    + 'oder im Raster von Hand vergeben.</div>';
   $('#main').innerHTML = `<div class="pad col" style="gap:18px">
     <div style="font-size:17px;font-weight:600">Schritt 1 — Vorschau</div>
     <div class="card">
@@ -469,7 +516,7 @@ async function renderExport() {
       <div class="row" style="margin-top:10px"><button id="copyList">kopieren</button>
         <span class="s">Text → Dateiname → <b>Enthält eines</b>. Mit "Enthält" verknüpft Lightroom per UND und findet nichts.</span></div>
     </div></div>`;
-  $('#footer').innerHTML = '<div>Der Probelauf schreibt nichts.</div>';
+  $('#footer').innerHTML = '';
   $('#doExport').onclick = async () => {
     const res = await api('/api/export', {method:'POST',
       body:JSON.stringify({xmp:true, list:false, dry_run:false})});
@@ -536,6 +583,7 @@ $('#btnOverview').onclick = () => setView('overview');
 
 (async () => {
   S.shoot = await api('/api/shoot');
+  if (S.shoot.job) followJob(S.shoot.job.id);
   setView(S.shoot.open ? 'overview' : 'open');
 })();
 </script>

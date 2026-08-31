@@ -29,6 +29,14 @@ def test_schema_verstoss_wird_verworfen():
     assert backends.normalise({"emotion": 99, "moment": -3, "composition": 5})["emotion"] == 10
 
 
+@pytest.fixture(autouse=True)
+def _kein_gemerktes_claude():
+    """find_claude merkt sich den Fund. Fuer jeden Test neu suchen lassen."""
+    backends._claude_cache.clear()
+    yield
+    backends._claude_cache.clear()
+
+
 def _fake_claude(tmp_path: Path, result: str) -> Path:
     """Ein `claude`, das eine feste Antwort liefert - so laesst sich die
     Zuordnung pruefen, ohne das Abo zu belasten."""
@@ -60,10 +68,10 @@ def test_cli_ordnet_ueber_den_dateinamen_zu_nicht_ueber_die_position(tmp_path, m
         {"file": "01.jpg", "emotion": 1, "moment": 1, "composition": 1, "tags": [], "reason": "a"},
         {"file": "02.jpg", "emotion": 2, "moment": 2, "composition": 2, "tags": [], "reason": "b"},
     ])
-    monkeypatch.setenv("PATH", str(tmp_path), prepend=False)
-    _fake_claude(tmp_path, answer)
+    binary = _fake_claude(tmp_path, answer)
 
     cfg = load()
+    cfg["score"]["claude_binary"] = str(binary)
     cfg["score"]["cli_batch"] = 3
     cfg["score"]["cli_workers"] = 1
     backend = backends.ClaudeCliBackend(cfg)
@@ -78,9 +86,9 @@ def test_cli_ordnet_ueber_den_dateinamen_zu_nicht_ueber_die_position(tmp_path, m
 def test_cli_meldet_fehlende_antwort_statt_sie_zu_erfinden(tmp_path, monkeypatch):
     answer = json.dumps([{"file": "01.jpg", "emotion": 1, "moment": 1,
                           "composition": 1, "tags": [], "reason": "a"}])
-    monkeypatch.setenv("PATH", str(tmp_path), prepend=False)
-    _fake_claude(tmp_path, answer)
+    binary = _fake_claude(tmp_path, answer)
     cfg = load()
+    cfg["score"]["claude_binary"] = str(binary)
     cfg["score"]["cli_batch"] = 2
     cfg["score"]["cli_workers"] = 1
 
@@ -93,7 +101,6 @@ def test_cli_meldet_fehlende_antwort_statt_sie_zu_erfinden(tmp_path, monkeypatch
 def test_cli_zahlt_nicht_mit_dem_api_schluessel(tmp_path, monkeypatch):
     """Wer das Abo waehlt, soll keine Rechnung bekommen: der Schluessel darf
     nicht in die Umgebung des Unterprozesses."""
-    monkeypatch.setenv("PATH", str(tmp_path), prepend=False)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-darf-nicht-durchkommen")
     binary = tmp_path / "claude"
     binary.write_text(
@@ -103,6 +110,7 @@ def test_cli_zahlt_nicht_mit_dem_api_schluessel(tmp_path, monkeypatch):
     binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
 
     cfg = load()
+    cfg["score"]["claude_binary"] = str(binary)
     backend = backends.ClaudeCliBackend(cfg)
     text, envelope = backend._call("egal", tmp_path, "system")
     assert envelope["key"] == "", "ANTHROPIC_API_KEY darf im claude-cli-Backend nicht gesetzt sein"
@@ -117,6 +125,16 @@ def test_offline_laesst_jeden_netzaufruf_fehlschlagen():
 
 def test_auto_nimmt_das_abo_wenn_kein_schluessel_da_ist(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.setenv("PATH", str(tmp_path), prepend=False)
+    binary = _fake_claude(tmp_path, "[]")
+    cfg = load()
+    cfg["score"]["claude_binary"] = str(binary)
+    assert backends.make(cfg, "score").name == "claude-cli"
+
+
+def test_claude_wird_auch_ohne_pfad_in_der_umgebung_gefunden(tmp_path, monkeypatch):
+    """Ein Prozess aus dem Finder erbt den PATH der Login-Shell nicht. Ohne
+    diese Suche findet das App-Bundle `claude` nie."""
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setattr(backends, "CLAUDE_ORTE", (str(tmp_path / "claude"),))
     _fake_claude(tmp_path, "[]")
-    assert backends.make(load(), "score").name == "claude-cli"
+    assert backends.find_claude() == str(tmp_path / "claude")

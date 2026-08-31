@@ -92,6 +92,52 @@ class BackendError(RuntimeError):
     pass
 
 
+# Ein Prozess, den der Finder startet, erbt nicht den PATH der Login-Shell:
+# er bekommt /usr/bin:/bin:/usr/sbin:/sbin. Im Terminal liegt `claude` also da,
+# im App-Bundle nicht. Deshalb wird nachgesehen, wo es ueblicherweise liegt,
+# und zur Not die Login-Shell gefragt.
+CLAUDE_ORTE = (
+    "~/.local/bin/claude",
+    "~/.claude/local/claude",
+    "/opt/homebrew/bin/claude",
+    "/usr/local/bin/claude",
+    "~/.bun/bin/claude",
+    "~/.volta/bin/claude",
+    "~/.npm-global/bin/claude",
+)
+_claude_cache: list[str | None] = []
+
+
+def find_claude(explicit: str | None = None) -> str | None:
+    """Pfad zu `claude`, oder None."""
+    if explicit:
+        return explicit if os.access(os.path.expanduser(explicit), os.X_OK) else None
+    if _claude_cache:
+        return _claude_cache[0]
+
+    found = shutil.which("claude")
+    if not found:
+        for ort in CLAUDE_ORTE:
+            pfad = os.path.expanduser(ort)
+            if os.access(pfad, os.X_OK):
+                found = pfad
+                break
+    if not found:
+        # nvm, fnm und asdf legen es unter einen Versionspfad, den niemand raten
+        # kann. Die Login-Shell weiss ihn.
+        shell = os.environ.get("SHELL", "/bin/zsh")
+        try:
+            proc = subprocess.run([shell, "-lic", "command -v claude"],
+                                  capture_output=True, text=True, timeout=8)
+            zeile = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else ""
+            if zeile and os.access(zeile, os.X_OK):
+                found = zeile
+        except (OSError, subprocess.SubprocessError, IndexError):
+            found = None
+    _claude_cache.append(found)
+    return found
+
+
 def extract_json(text: str) -> object | None:
     """Das erste vollstaendige JSON-Objekt oder -Array aus einer Antwort ziehen.
 
@@ -147,7 +193,7 @@ class ClaudeCliBackend:
 
     def __init__(self, cfg: dict, stage: str = "score") -> None:
         self.cfg = cfg
-        self.binary = shutil.which("claude")
+        self.binary = find_claude(cfg["score"].get("claude_binary"))
         if not self.binary:
             raise BackendError(
                 "`claude` ist nicht im PATH. Claude Code installieren, oder "
@@ -425,7 +471,7 @@ def available() -> dict[str, str]:
     if os.environ.get("ANTHROPIC_API_KEY"):
         out["api-batch"] = "API-Schluessel, halber Preis, Ergebnis in Minuten bis Stunden"
         out["api"] = "API-Schluessel, sofort, doppelter Preis"
-    if shutil.which("claude"):
+    if find_claude():
         out["claude-cli"] = "Anmeldung auf diesem Rechner. Keine Rechnung, rund 7 s pro Bild."
     return out
 
@@ -439,7 +485,7 @@ def make(cfg: dict, stage: str = "score", override: str | None = None):
     if name == "auto":
         if os.environ.get("ANTHROPIC_API_KEY"):
             name = "api-batch" if stage == "score" else "api"
-        elif shutil.which("claude"):
+        elif find_claude():
             name = "claude-cli"
         else:
             raise BackendError(

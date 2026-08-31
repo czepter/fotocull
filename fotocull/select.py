@@ -181,7 +181,7 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, highlights: int, full: 
             full_ids.append(image_id)
 
     write_decisions(con, full_ids, picks[:highlights], [r["id"] for r in rows])
-    run_id = start_run(con, "select", stats, len(rows), "laeuft")
+    run_id = start_run(con, "select", stats, len(rows), "läuft")
     finish_run(con, run_id, stats, len(picks))
     return {"highlights": len(picks[:highlights]), "full": len(full_ids),
             "candidates": len(rows), "backend": stats.backend, "billed": stats.billed}

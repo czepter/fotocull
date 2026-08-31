@@ -109,7 +109,7 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, backend_name: str | Non
         return {"pending": len(items), "scored": 0, "state": "eingereicht",
                 "batch_id": stats.external_id, "run_id": run_id}
 
-    run_id = start_run(con, "score", stats, len(items), "laeuft")
+    run_id = start_run(con, "score", stats, len(items), "läuft")
     finish_run(con, run_id, stats, scored)
     return {"pending": len(items), "scored": scored, "errors": errors,
             "state": "fertig", "backend": stats.backend, "billed": stats.billed,

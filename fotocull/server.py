@@ -33,6 +33,7 @@ class State:
     def __init__(self) -> None:
         self.shoot: Path | None = None
         self.cfg: dict = config.load()
+        self.on_disk: int | None = None      # ARWs im Ordner, unabhaengig vom Index
         self.jobs: dict[int, "Job"] = {}
         self.next_job = 1
         self.lock = threading.Lock()
@@ -50,7 +51,7 @@ state = State()
 class Job:
     id: int
     stage: str
-    state: str = "laeuft"
+    state: str = "läuft"
     done: int = 0
     total: int = 0
     current: str = ""
@@ -167,6 +168,7 @@ def api_open(body: OpenBody) -> dict:
         raise HTTPException(400, found["reason"])
     state.shoot = path
     state.cfg = config.load(path)
+    state.on_disk = found["images"]
     con = db.connect(path)
     con.close()
     touch_recent(path, path.name, found["images"])
@@ -177,8 +179,12 @@ def api_open(body: OpenBody) -> dict:
 def api_shoot() -> dict:
     if state.shoot is None:
         return {"open": False, "backends": backends.available()}
+    if state.on_disk is None:
+        # Beim Start mit Pfadargument gab es kein Oeffnen, also jetzt einmal zaehlen.
+        state.on_disk = len(index.find_raws(state.shoot, state.cfg))
     con = state.con()
     counts = {
+        "on_disk": state.on_disk,
         "images": con.execute("SELECT COUNT(*) FROM image").fetchone()[0],
         "technical": con.execute("SELECT COUNT(*) FROM technical").fetchone()[0],
         "clusters": con.execute("SELECT COUNT(*) FROM cluster").fetchone()[0],
@@ -196,7 +202,7 @@ def api_shoot() -> dict:
     runs = [dict(r) for r in con.execute(
         "SELECT * FROM run ORDER BY id DESC LIMIT 10")]
     con.close()
-    running = next((j for j in state.jobs.values() if j.state == "laeuft"), None)
+    running = next((j for j in state.jobs.values() if j.state == "läuft"), None)
     return {
         "open": True, "name": state.shoot.name, "path": str(state.shoot),
         "counts": counts, "phases": phases, "runs": runs,
