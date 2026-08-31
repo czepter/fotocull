@@ -21,11 +21,11 @@ def cmd_scan(args) -> int:
     cfg = config.load(shoot)
     con = db.connect(shoot)
     total, notes = index.run(shoot, con, cfg, _progress)
-    print(f"Index: {total} neu")
+    print(f"Eingelesen: {total} neu")
     measured, tnotes = technical.run(shoot, con, cfg, _progress)
-    print(f"Technik: {measured} gemessen")
+    print(f"Technik: {measured} auf Schärfe geprüft")
     images, groups = cluster.run(con, cfg)
-    print(f"Serien: {images} Bilder in {groups} Clustern")
+    print(f"Serien: {groups} aus {images} Bildern")
     for note in [*[f"{n.rel_path}: {n.reason}" for n in notes], *tnotes]:
         print(f"  Anmerkung: {note}", file=sys.stderr)
     con.close()
@@ -93,15 +93,15 @@ def cmd_status(args) -> int:
     con = db.connect(args.shoot, create=False)
     counts = {
         "Bilder": con.execute("SELECT COUNT(*) FROM image").fetchone()[0],
-        "gemessen": con.execute("SELECT COUNT(*) FROM technical").fetchone()[0],
-        "Repräsentanten": con.execute("SELECT COUNT(*) FROM cluster").fetchone()[0],
+        "auf Schärfe geprüft": con.execute("SELECT COUNT(*) FROM technical").fetchone()[0],
+        "Serien": con.execute("SELECT COUNT(*) FROM cluster").fetchone()[0],
         "bewertet": con.execute("SELECT COUNT(*) FROM score").fetchone()[0],
         "Highlights": con.execute("SELECT COUNT(*) FROM decision WHERE tier='highlight'").fetchone()[0],
         "Vollauswahl": con.execute("SELECT COUNT(*) FROM decision WHERE tier='full'").fetchone()[0],
-        "von Hand": con.execute("SELECT COUNT(*) FROM decision WHERE source='human'").fetchone()[0],
+        "selbst entschieden": con.execute("SELECT COUNT(*) FROM decision WHERE source='human'").fetchone()[0],
     }
     for key, value in counts.items():
-        print(f"{key:18s} {value}")
+        print(f"{key:20s} {value}")
     print("\nLäufe:")
     for row in con.execute("SELECT * FROM run ORDER BY id"):
         billed = {"claude-cli": "über Abo, keine Rechnung",
@@ -109,12 +109,16 @@ def cmd_status(args) -> int:
                       row["backend"], f"{row['cost_usd']:.3f} $")
         print(f"  {row['id']:>3} {row['stage']:7s} {row['backend'] or '-':10s} {row['state']:12s} "
               f"{row['done']}/{row['items']:<5} {row['input_tokens']}+{row['output_tokens']} Token  {billed}")
-    print("\nBackends auf diesem Rechner:")
+        # Die Luecke zwischen done und items braucht einen Grund, keine Ratearbeit.
+        if row["note"]:
+            print(f"      {row['note']}")
+    print("\nWer auf diesem Rechner bewerten kann:")
     found = backends.available()
-    for name, note in found.items() or {}:
-        print(f"  {name:12s} {note}")
+    for key, b in found.items():
+        print(f"  {key:12s} {b['name']} - {b['note']}")
     if not found:
-        print("  keins. Weder ANTHROPIC_API_KEY gesetzt noch `claude` im PATH.")
+        print("  niemand. Claude auf diesem Rechner anmelden oder einen "
+              "API-Schlüssel hinterlegen (ANTHROPIC_API_KEY).")
     con.close()
     return 0
 
@@ -131,9 +135,9 @@ def main(argv: list[str] | None = None) -> int:
         p.set_defaults(func=func)
         return p
 
-    add("scan", cmd_scan, "Stufe 0+1+2: Index, Technik, Serien")
+    add("scan", cmd_scan, "einlesen, auf Schärfe prüfen, Serien bilden")
 
-    p = add("score", cmd_score, "Stufe 3: Bewertung")
+    p = add("score", cmd_score, "bewerten")
     p.add_argument("--backend", choices=["api-batch", "api", "claude-cli", "fastvlm"],
                    help="claude-cli nimmt die Anmeldung auf diesem Rechner, "
                         "fastvlm rechnet lokal ohne Netz")
@@ -141,18 +145,18 @@ def main(argv: list[str] | None = None) -> int:
     p = add("collect", cmd_collect, "Ergebnisse eines eingereichten Batches einsammeln")
     p.add_argument("run_id", type=int)
 
-    p = add("select", cmd_select, "Stufe 4: Auswahl")
+    p = add("select", cmd_select, "auswählen")
     p.add_argument("--highlights", type=int, default=30)
     p.add_argument("--full", type=int, default=550)
     p.add_argument("--backend", choices=["api", "claude-cli"])
 
-    p = sub.add_parser("ui", help="Stufe 5: Oberfläche")
+    p = sub.add_parser("ui", help="Oberfläche öffnen")
     p.add_argument("shoot", nargs="?", type=lambda s: Path(s).expanduser())
     p.add_argument("--port", type=int)
     p.add_argument("--desktop", action="store_true", help="als Fenster statt im Browser")
     p.set_defaults(func=cmd_ui)
 
-    p = add("export", cmd_export, "Stufe 6: XMP-Sidecars")
+    p = add("export", cmd_export, "XMP-Sidecars schreiben")
     p.add_argument("--xmp", action="store_true")
     p.add_argument("--list", action="store_true", help="Dateinamen für das Suchfeld in Lightroom")
     p.add_argument("--dry-run", action="store_true", default=True)

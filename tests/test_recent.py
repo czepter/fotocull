@@ -47,6 +47,6 @@ def test_stats_reads_the_shoot_without_opening_it(tmp_path):
 
     st = server.stats(shoot)
     assert st["counts"]["images"] == 2 and st["counts"]["clusters"] == 0
-    assert st["done"] == 1 and st["cta"] == "Scannen"
+    assert st["done"] == 1 and st["cta"] == "Einlesen"
     assert st["date"] == "2026-05-17"
     assert st["span"] == "13:20 – 01:58 · 12 h 38"

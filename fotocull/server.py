@@ -42,7 +42,7 @@ class State:
 
     def con(self, create: bool = True) -> sqlite3.Connection:
         if self.shoot is None:
-            raise HTTPException(400, "Kein Shooting geoeffnet")
+            raise HTTPException(400, "Kein Shooting geöffnet")
         return db.connect(self.shoot, create=create)
 
 
@@ -107,7 +107,7 @@ def touch_recent(shoot: Path, name: str, count: int) -> None:
 def _next_step(c: dict) -> tuple[int, str, str]:
     """(erledigte Stufen, Beschriftung, Ansicht) fuer eine Zeile der Liste."""
     if not c["images"] or not c["clusters"]:
-        return 0 if not c["images"] else 1, "Scannen", "overview"
+        return 0 if not c["images"] else 1, "Einlesen", "overview"
     if not c["scored"]:
         return 2, "Bewerten", "overview"
     if not c["selected"]:
@@ -177,7 +177,7 @@ def inspect(path: Path) -> dict:
         return {"ok": False, "reason": f"nicht lesbar: {exc}"}
     if not raws:
         return {"ok": False, "reason": "Keine ARW in diesem Ordner oder darunter."}
-    phases = sorted({index.phase_of(p.relative_to(path), cfg) or "ohne Phase" for p in raws})
+    phases = sorted({index.phase_of(p.relative_to(path), cfg) or "Hauptordner" for p in raws})
     return {
         "ok": True, "images": len(raws), "phases": phases,
         "indexed": db.db_path(path).exists(), "name": path.name, "path": str(path),
@@ -295,7 +295,7 @@ def api_shoot() -> dict:
         "full": con.execute("SELECT COUNT(*) FROM decision WHERE tier='full'").fetchone()[0],
     }
     phases = [
-        {"phase": r["phase"] or "ohne Phase", "count": r["n"]}
+        {"phase": r["phase"] or "Hauptordner", "count": r["n"]}
         for r in con.execute(
             "SELECT phase, COUNT(*) n FROM image GROUP BY phase ORDER BY phase")
     ]
@@ -327,7 +327,7 @@ def api_images(
     con = state.con()
     where, args = ["1=1"], []
     if phase:
-        where.append("IFNULL(i.phase,'ohne Phase') = ?"); args.append(phase)
+        where.append("IFNULL(i.phase,'Hauptordner') = ?"); args.append(phase)
     if tier:
         where.append("d.tier = ?"); args.append(tier)
     if verdict:
@@ -392,6 +392,7 @@ def api_image(image_id: int) -> dict:
     item = dict(row)
     item["tags"] = json.loads(item.get("tags") or "[]")
     item["siblings"] = siblings
+    item["labels"] = technical.labels_of(item, state.cfg)
     return item
 
 
@@ -564,7 +565,7 @@ def _run_job(job: Job, params: dict) -> None:
 @app.post("/api/jobs")
 def api_job(body: JobBody) -> dict:
     if state.shoot is None:
-        raise HTTPException(400, "Kein Shooting geoeffnet")
+        raise HTTPException(400, "Kein Shooting geöffnet")
     notes = apply_cluster_params(body.params) if body.stage in ("scan", "cluster") else []
     with state.lock:
         job = Job(id=state.next_job, stage=body.stage)

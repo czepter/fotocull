@@ -55,6 +55,34 @@ def laplacian_variance(gray: np.ndarray) -> float:
     return float(lap.var()) if lap.size else 0.0
 
 
+VERDIKT = {"ok": "in Ordnung", "soft": "unscharf", "dark": "zu dunkel",
+           "eyes": "Augen zu", "noface": "kein Gesicht", "nopreview": "kein Preview"}
+
+
+def labels_of(row: dict, cfg: dict) -> dict[str, str]:
+    """Die Messwerte in Worten, aus denselben Schwellen wie ``verdict_of``.
+    Die Rohzahl sagt niemandem, ob 1834 gut ist."""
+    t = cfg["technical"]
+    sharp, exposure = row.get("sharpness"), row.get("exposure")
+    clipping, faces = row.get("clipping") or 0.0, row.get("face_count")
+    quality = row.get("face_quality")
+    out: dict[str, str] = {}
+    if sharp is not None:
+        out["sharpness"] = ("unscharf" if sharp < t["sharpness_soft"]
+                            else "leicht weich" if sharp < 2 * t["sharpness_soft"]
+                            else "scharf")
+    if exposure is not None:
+        out["exposure"] = ("zu dunkel" if exposure < t["exposure_dark"]
+                           else "zu hell" if exposure > t["exposure_bright"]
+                           else "ausgefressene Lichter" if clipping > t["clipping_max"]
+                           else "ausgewogen")
+    if faces is not None:
+        out["eyes"] = ("kein Gesicht" if not faces
+                       else "zu oder unscharf" if (quality or 0) < t["face_quality_eyes"]
+                       else "offen")
+    return out
+
+
 @dataclass
 class Faces:
     count: int

@@ -611,14 +611,19 @@ class LocalVlmBackend:
 
 # --------------------------------------------------------------------- Wahl
 
-def available() -> dict[str, str]:
+# Der Schluessel steht in der Konfiguration, der Name in der Oberflaeche.
+NAMEN = {"api-batch": "Cloud, gesammelt", "api": "Cloud, sofort",
+         "claude-cli": "Claude-Abo auf diesem Rechner", "fastvlm": "Auf diesem Mac"}
+
+
+def available() -> dict[str, dict[str, str]]:
     """Was auf diesem Rechner geht, in Klartext fuer die Oberflaeche."""
     out = {}
     if os.environ.get("ANTHROPIC_API_KEY"):
-        out["api-batch"] = "API-Schluessel, halber Preis, Ergebnis in Minuten bis Stunden"
-        out["api"] = "API-Schluessel, sofort, doppelter Preis"
+        out["api-batch"] = "halber Preis, Ergebnis in Minuten bis Stunden"
+        out["api"] = "doppelter Preis, Ergebnis in Sekunden"
     if find_claude():
-        out["claude-cli"] = "Anmeldung auf diesem Rechner. Keine Rechnung, rund 7 s pro Bild."
+        out["claude-cli"] = "keine Rechnung, rund 7 s je Bild"
     if local_models():
         try:
             import mlx_vlm                                    # noqa: F401
@@ -626,9 +631,10 @@ def available() -> dict[str, str]:
         except ImportError:
             pass
         else:
-            out["fastvlm"] = ("FastVLM auf diesem Rechner. Ohne Netz, rund 3 s pro "
-                              "Bild, grober als die Cloud. Nur Stufe 3.")
-    return out
+            # Diese Saetze stehen in der Oberflaeche, darum mit Umlauten.
+            out["fastvlm"] = ("ohne Netz, rund 3 s je Bild, gröber als die Cloud. "
+                              "Kann nur bewerten, nicht auswählen.")
+    return {k: {"name": NAMEN[k], "note": v} for k, v in out.items()}
 
 
 def make(cfg: dict, stage: str = "score", override: str | None = None):

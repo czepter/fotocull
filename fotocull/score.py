@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -60,6 +61,13 @@ def store(con: sqlite3.Connection, reply: backends.Reply, model: str) -> bool:
     return True
 
 
+def summarise(errors: list[str]) -> str:
+    """Gruende zaehlen statt aufzaehlen. 12 Zeilen "keine Antwort im Ergebnis"
+    sagen weniger als "12x keine Antwort im Ergebnis"."""
+    counts = Counter(e.split(": ", 1)[-1] for e in errors)
+    return ", ".join(f"{n}x {reason}" for reason, n in counts.most_common())
+
+
 def start_run(con: sqlite3.Connection, stage: str, stats: backends.RunStats,
               items: int, state: str) -> int:
     cur = con.execute(
@@ -110,6 +118,8 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, backend_name: str | Non
                 "batch_id": stats.external_id, "run_id": run_id}
 
     run_id = start_run(con, "score", stats, len(items), "läuft")
+    if errors:      # sonst steht spaeter nur 473/485 da und niemand weiss warum
+        stats.note = f"{stats.note}; {len(errors)} ohne Bewertung: {summarise(errors)}"
     finish_run(con, run_id, stats, scored)
     return {"pending": len(items), "scored": scored, "errors": errors,
             "state": "fertig", "backend": stats.backend, "billed": stats.billed,
@@ -139,5 +149,7 @@ def collect_batch(shoot: Path, con: sqlite3.Connection, cfg: dict, run_id: int) 
         con.execute("UPDATE run SET state=? WHERE id=?", ("in Arbeit", run_id))
         con.commit()
         return {"state": state, "scored": 0}
+    if errors:
+        stats.note = f"{stats.note}; {len(errors)} ohne Bewertung: {summarise(errors)}"
     finish_run(con, run_id, stats, scored)
     return {"state": "fertig", "scored": scored, "errors": errors}

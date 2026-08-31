@@ -44,6 +44,14 @@ const toast = (msg) => {
 };
 const leer = (text) => $('#main').innerHTML = `<div class="p-6 muted">${text}</div>`;
 
+// Die Datenbank kennt Schluessel, die Oberflaeche braucht Woerter.
+const VERDIKT = {ok:'in Ordnung', soft:'unscharf', dark:'zu dunkel', eyes:'Augen zu',
+                 noface:'kein Gesicht', nopreview:'kein Preview'};
+const STUFE = {scan:'Einlesen', cluster:'Serien', score:'Bewerten', collect:'Einsammeln',
+               select:'Auswählen', export:'Exportieren'};
+const BEWERTER = {'api-batch':'Cloud, gesammelt', api:'Cloud, sofort',
+                  'claude-cli':'Claude-Abo', fastvlm:'auf diesem Mac'};
+
 const S = { shoot:null, view:'open', tab:'aktiv', images:[], cursor:0, marked:new Set(), filters:{},
             undo:[], job:null, jobSource:null };
 
@@ -79,7 +87,7 @@ function renderChrome() {
   const c = s.counts;
   if (S.job) {
     const pct = S.job.total ? Math.round(100*S.job.done/S.job.total) : 0;
-    $('#counters').innerHTML = `<span class="text-full">${esc(S.job.stage)} ${S.job.done}/${S.job.total}</span>
+    $('#counters').innerHTML = `<span class="text-full">${esc(STUFE[S.job.stage] || S.job.stage)} ${S.job.done}/${S.job.total}</span>
       <span class="inline-block align-middle w-16 ml-2 meter">
         <span class="block h-1 bg-full" style="width:${pct}%"></span></span>`;
   } else {
@@ -102,7 +110,7 @@ function punkte(done) {
 function shootRow(r, primary) {
   const st = r.stats;
   const cta = !r.available ? '' : `<button class="${primary ? 'btn-primary' : 'btn'} h-8"
-      data-cta="${esc(st ? st.view : 'overview')}">${esc(st ? st.cta : 'Scannen')}</button>`;
+      data-cta="${esc(st ? st.view : 'overview')}">${esc(st ? st.cta : 'Einlesen')}</button>`;
   return `
     <div class="listrow ${r.available ? 'cursor-pointer hover:bg-surf2' : 'opacity-45'}"
          style="display:grid; grid-template-columns:${SPALTEN}; gap:16px"
@@ -117,7 +125,7 @@ function shootRow(r, primary) {
       <div class="font-mono text-[13px] text-right">${r.images ?? '?'}</div>
       <div>
         <div class="font-mono text-xs text-dim">${esc(st?.date || '')}</div>
-        <div class="path mt-0.5 whitespace-nowrap">${esc(st?.span || 'ohne Index unbekannt')}</div>
+        <div class="path mt-0.5 whitespace-nowrap">${esc(st?.span || 'erst nach dem Einlesen')}</div>
       </div>
       <div>
         <div class="flex items-center">${punkte(st ? st.done : 0)}</div>
@@ -137,9 +145,9 @@ function shootRow(r, primary) {
 }
 
 function stand(st) {
-  if (!st) return 'noch nicht indiziert';
+  if (!st) return 'noch nicht eingelesen';
   const c = st.counts;
-  if (!c.clusters) return `${c.images} indiziert`;
+  if (!c.clusters) return `${c.images} eingelesen`;
   if (!c.scored) return `${c.clusters} Serien`;
   if (!c.selected) return `${c.scored} bewertet`;
   if (c.seen < c.clusters) return `${c.seen} von ${c.clusters} gesichtet`;
@@ -186,7 +194,7 @@ async function renderOpen() {
     <div class="row mt-5 muted">
       <span class="row gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-full"></span>erledigt</span>
       <span class="row gap-1.5"><span class="w-2.5 h-2.5 rounded-full border border-line2"></span>offen</span>
-      <span class="text-faint">Scan · Serien · Bewertung · Auswahl · Export</span>
+      <span class="text-faint">Einlesen · Serien · Bewerten · Auswählen · Exportieren</span>
       <span class="grow"></span><span id="pickHint"></span>
     </div>
     <div class="mt-3 text-sm text-full" id="inspect"></div>
@@ -246,43 +254,52 @@ async function renderOverview() {
   const c = S.shoot.counts, backendRows = Object.entries(S.shoot.backends);
   const cl = S.shoot.cluster || {max_seconds: 3, max_hamming: 8};
   const lokal = (S.shoot.cluster_local || []).length > 0;
-  const stage = (title, sub, right) => `<div class="stage-row">
+  // Der Fortschritt gehoert zu der Stufe, die ihn ausloest - darum bekommt
+  // jede Stufe ihren eigenen Platz dafuer.
+  const stage = (key, title, sub, right) => `<div class="stage-row">
       <div class="grow"><div class="text-[15px] font-medium">${title}</div>
-      <div class="text-[13px] text-dim">${sub}</div></div>${right}</div>`;
+      <div class="text-[13px] text-dim">${sub}</div></div>${right}</div>
+      <div id="job-${key}"></div>`;
 
   $('#main').innerHTML = `<div class="p-6 flex flex-col gap-2.5">
     <div class="flex items-baseline gap-4 mb-2">
       <div class="font-mono text-2xl">${c.on_disk}</div>
       <div class="text-[13px] text-dim">ARW im Ordner${
-        c.images < c.on_disk ? ` · ${c.images} indiziert` : ''}${
-        c.clusters ? ` · ${c.clusters} Serien (${c.images - c.clusters} Wiederholungen gruppiert)` : ''}${
+        c.images < c.on_disk ? ` · ${c.images} eingelesen` : ''}${
+        c.clusters ? ` · ${c.clusters} Serien` : ''}${
         S.shoot.phases.length > 1 ? ` · ${S.shoot.phases.length} Unterordner` : ''}</div>
     </div>
-    ${stage('0–2 Index · Technik · Serien',
-        c.images ? `${c.images} von ${c.on_disk} indiziert · ${c.technical} gemessen · ${c.clusters} Serien`
+    ${stage('scan', 'Einlesen',
+        c.images ? [c.images < c.on_disk ? `${c.images} von ${c.on_disk} eingelesen` : `${c.images} eingelesen`,
+                    c.technical < c.images ? `${c.technical} auf Schärfe geprüft` : null,
+                    c.clusters ? `${c.clusters} Serien` : null].filter(Boolean).join(' · ')
                  : `${c.on_disk} ARW warten`,
-        '<button class="btn" id="jScan">Scannen</button>')}
-    ${stage('2b Serien enger oder weiter fassen',
-        `Zusammen, wenn beides gilt: höchstens ${cl.max_seconds} s auseinander und pHash-Abstand unter ${cl.max_hamming}. Kleinere Werte = mehr Serien = mehr Einzelbilder.<br>
-         ${lokal ? 'Eigene Werte für diesen Ordner.' : 'Geerbt aus der globalen Konfiguration.'}`,
-        `<div class="flex items-center gap-2.5">
-           <label class="flex items-center gap-1.5 text-[13px] cursor-pointer" title="Aus: gilt für alle Shootings. An: nur für diesen Ordner.">
+        '<button class="btn" id="jScan">Einlesen</button>')}
+    ${stage('cluster', 'Serien enger oder weiter fassen',
+        `Zwei Bilder kommen zusammen, wenn sie höchstens ${cl.max_seconds} s auseinander liegen und sich stark ähneln. Kleinere Werte = mehr Serien = mehr Einzelbilder.<br>
+         ${lokal ? 'Gilt nur für diesen Ordner.' : 'Gilt für alle Shootings.'}`,
+        `<div class="flex items-end gap-2.5">
+           <label class="flex items-center gap-1.5 h-9 text-[13px] whitespace-nowrap cursor-pointer" title="Aus: gilt für alle Shootings. An: nur für diesen Ordner.">
              <input type="checkbox" id="cLocal" ${lokal ? 'checked' : ''}>nur hier</label>
-           <input type="number" id="nSec" value="${cl.max_seconds}" step="0.5" min="0" max="60"
-                  title="Zeitklammer in Sekunden" class="field w-20">
-           <input type="number" id="nHam" value="${cl.max_hamming}" step="1" min="1" max="32"
-                  title="Erlaubter pHash-Abstand in Bit" class="field w-16">
-           <button class="btn" id="jCluster" ${c.technical ? '' : 'disabled'}>Neu gruppieren</button></div>`)}
-    ${stage('3 Bewertung', c.scored ? `${c.scored} bewertet` : `${c.clusters} wartend`,
+           <label class="flex flex-col gap-1"><span class="path text-center">Sekunden</span>
+             <input type="number" id="nSec" value="${cl.max_seconds}" step="0.5" min="0" max="60"
+                    title="Wie weit zwei Aufnahmen zeitlich auseinander liegen dürfen" class="field w-20"></label>
+           <label class="flex flex-col gap-1"><span class="path text-center">Ähnlichkeit</span>
+             <input type="number" id="nHam" value="${cl.max_hamming}" step="1" min="1" max="32"
+                    title="Abstand der Bild-Fingerabdrücke in Bit. Kleiner heißt ähnlicher." class="field w-20"></label>
+           <button class="btn whitespace-nowrap" id="jCluster" ${c.technical ? '' : 'disabled'}>Neu gruppieren</button></div>`)}
+    ${stage('score', 'Bewerten', c.scored ? `${c.scored} bewertet` : `${c.clusters} Serien warten`,
         `<button class="btn" id="jScore" ${c.clusters ? '' : 'disabled'}>Bewerten</button>`)}
-    ${stage('4 Auswahl', `${c.highlight} Highlights · ${c.full} Vollauswahl`,
-        `<div class="flex items-center gap-2.5">
-           <input type="number" id="nHigh" value="30" class="field w-20">
-           <input type="number" id="nFull" value="550" class="field w-24">
+    ${stage('select', 'Auswählen', `${c.highlight} Highlights · ${c.full} in der Vollauswahl`,
+        `<div class="flex items-end gap-2.5">
+           <label class="flex flex-col gap-1"><span class="path text-center">Highlights</span>
+             <input type="number" id="nHigh" value="30" class="field w-20"></label>
+           <label class="flex flex-col gap-1"><span class="path text-center">Vollauswahl</span>
+             <input type="number" id="nFull" value="550" class="field w-24"></label>
            <button class="btn" id="jSelect" ${c.scored ? '' : 'disabled'}>Auswählen</button></div>`)}
-    ${stage('5 Durchsicht', `${c.seen} von ${c.clusters} gesichtet · ${c.human} von Hand`,
+    ${stage('review', 'Durchsehen', `${c.seen} von ${c.clusters} gesichtet · ${c.human} selbst entschieden`,
         '<button class="btn" id="jGrid">Durchsehen</button>')}
-    ${stage('6 Export', 'XMP-Sidecars neben die ARWs',
+    ${stage('export', 'Exportieren', 'XMP-Sidecars neben die ARWs',
         '<button class="btn" id="jExport">Exportieren</button>')}
 
     <div class="card p-4 mt-2">
@@ -291,11 +308,11 @@ async function renderOverview() {
         <label class="flex items-center gap-2.5 py-1.5 text-[13px] cursor-pointer">
           <input type="radio" name="backend" value="${k}"
                  ${k===S.shoot.backend_choice || (S.shoot.backend_choice==='auto' && i===0) ? 'checked':''}>
-          <span class="font-mono">${k}</span>
-          <span class="text-dim">${esc(v)}</span>
-          ${S.shoot.backend_choice==='auto' && i===0 ? '<span class="text-faint">(automatisch)</span>' : ''}
+          <span>${esc(v.name)}</span>
+          <span class="text-dim">${esc(v.note)}</span>
+          ${S.shoot.backend_choice==='auto' && i===0 ? '<span class="text-faint">(automatisch gewählt)</span>' : ''}
         </label>`).join('')
-      : '<div class="muted">Kein Backend da. Weder ANTHROPIC_API_KEY gesetzt noch <span class="font-mono">claude</span> gefunden.</div>'}
+      : '<div class="muted">Kein Bewerter gefunden. Claude auf diesem Rechner anmelden oder einen API-Schlüssel hinterlegen.</div>'}
     </div>
     <div id="jobbox"></div>
     <div class="muted" id="runs"></div>
@@ -303,9 +320,10 @@ async function renderOverview() {
   $('#footer').innerHTML = '';
 
   $('#runs').innerHTML = S.shoot.runs.map(r =>
-    `${r.stage} · ${r.backend||'-'} · ${r.state} · ${r.done}/${r.items} · ` +
-    (r.backend === 'claude-cli' ? 'über Abo, keine Rechnung'
-     : r.backend === 'fastvlm' ? 'lokal, keine Rechnung'
+    `${STUFE[r.stage] || r.stage} · ${BEWERTER[r.backend] || r.backend || '–'} · ${r.state} · ` +
+    `${r.done} von ${r.items} · ` +
+    (r.backend === 'claude-cli' ? 'keine Rechnung, über das Abo'
+     : r.backend === 'fastvlm' ? 'keine Rechnung, lokal gerechnet'
      : `${(r.cost_usd||0).toFixed(3)} $`)
   ).join('<br>');
 
@@ -318,8 +336,8 @@ async function renderOverview() {
       {max_seconds: +$('#nSec').value, max_hamming: +$('#nHam').value,
        scope: $('#cLocal').checked ? 'shoot' : 'global'});
   $('#jScore').onclick = () => startJob('score', {backend: chosen()});
-  // fastvlm kann Stufe 4 nicht - dort entscheidet dann die Einstellung
-  // aus der Konfiguration, nicht die Wahl fuer Stufe 3.
+  // fastvlm kann das Auswaehlen nicht - dort entscheidet dann die Einstellung
+  // aus der Konfiguration, nicht die Wahl fuers Bewerten.
   $('#jSelect').onclick = () => startJob('select', {backend: chosen() === 'fastvlm' ? null : chosen(),
       highlights:+$('#nHigh').value, full:+$('#nFull').value});
   $('#jGrid').onclick = () => setView('grid');
@@ -330,6 +348,32 @@ async function renderOverview() {
 function startJob(stage, params) {
   api('/api/jobs', {method:'POST', body:JSON.stringify({stage, params})})
     .then(job => followJob(job.id)).catch(e => toast(e.message));
+}
+
+// Fehlerzeilen sind "img-42: keine Antwort im Ergebnis". Gezaehlt statt gelistet.
+function gruende(errors) {
+  const zaehl = new Map();
+  for (const e of errors) {
+    const grund = e.split(': ').slice(1).join(': ') || 'unbekannt';
+    zaehl.set(grund, (zaehl.get(grund) || 0) + 1);
+  }
+  return [...zaehl].sort((a,b) => b[1]-a[1]).map(([g,n]) => `${n}x ${g}`).join(', ');
+}
+
+// Der Server antwortet mit seinen eigenen Schluesseln. Hier wird daraus ein Satz.
+function ergebnisSatz(stufe, r) {
+  if (stufe === 'scan')
+    return `${r.indexed} eingelesen · ${r.clusters} Serien`;
+  if (stufe === 'cluster')
+    return `${r.clusters} Serien aus ${r.images} Bildern`;
+  if (stufe === 'score')
+    return r.state === 'eingereicht'
+      ? `${r.pending} eingereicht. Das Ergebnis kommt später.`
+      : `${r.scored} von ${r.pending} bewertet` +
+        (r.errors?.length ? ` · ${r.errors.length} ohne Bewertung: ${gruende(r.errors)}` : '');
+  if (stufe === 'select')
+    return `${r.highlights} Highlights · ${r.full} in der Vollauswahl`;
+  return Object.entries(r).map(([k,v]) => `${k}: ${v}`).join(' · ').slice(0, 180);
 }
 
 // Der Auftrag laeuft im Server, nicht in dieser Seite. Die Ansicht darf
@@ -343,26 +387,27 @@ function followJob(id) {
     refreshShoot().then(renderChrome);
     if (['fertig','fehler','abgebrochen'].includes(S.job.state)) {
       src.close(); S.jobSource = null;
-      const ergebnis = S.job.result;
+      const ergebnis = S.job.result, stufe = S.job.stage;
       S.job = null; renderChrome();
-      if (ergebnis) toast(Object.entries(ergebnis)
-        .map(([k,v]) => `${k}: ${Array.isArray(v) ? v.length : v}`).join(' · ').slice(0,180));
+      if (ergebnis) toast(ergebnisSatz(stufe, ergebnis));
       if (S.view === 'overview') renderOverview();
+      if (S.view === 'grid') renderGrid();
     }
   };
   src.onerror = () => { src.close(); S.jobSource = null; };
 }
 
 function paintJob() {
-  const box = $('#jobbox'), j = S.job;
+  const j = S.job;
+  const box = (j && $(`#job-${j.stage}`)) || $('#jobbox');
   if (!box || !j) return;
   const pct = j.total ? Math.round(100*j.done/j.total) : 0;
   box.innerHTML = `<div class="card p-4 flex flex-col gap-2.5">
     <div class="flex items-center justify-between gap-4">
-      <div class="text-[13px]">${esc(j.stage)} · ${esc(j.state)}</div>
-      <div class="path truncate">${j.done}/${j.total} ${esc(j.current||'')}</div></div>
+      <div class="text-[13px]">${esc(STUFE[j.stage] || j.stage)} · ${esc(j.state)}</div>
+      <div class="path truncate">${j.done} von ${j.total} ${esc(j.current||'')}</div></div>
     <div class="meter"><div class="h-1 bg-full" style="width:${pct}%"></div></div>
-    ${j.notes.length ? `<div class="muted">${j.notes.length} Anmerkungen: ${esc(j.notes.slice(-3).join(' · '))}</div>` : ''}
+    ${j.notes.length ? `<div class="muted">${j.notes.length} ${j.notes.length === 1 ? 'Bild' : 'Bilder'} mit Hinweis: ${esc(j.notes.slice(-3).join(' · '))}</div>` : ''}
     ${j.error ? `<div class="text-xs text-hl">${esc(j.error)}</div>` : ''}
     <div><button class="btn" onclick="fetch('/api/jobs/${j.id}',{method:'DELETE'})">Abbrechen</button></div>
   </div>`;
@@ -376,34 +421,72 @@ async function loadImages() {
   if (S.cursor >= S.images.length) S.cursor = 0;
 }
 
+// Die Gesamtnote ist gewichtet: Emotion zaehlt am meisten, Moment und
+// Bildaufbau je etwas weniger. Ohne Bewertung gibt es keine Note.
+const noteVon = img => img.emotion != null
+  ? 0.4*img.emotion + 0.3*img.moment + 0.3*img.composition : null;
+
 function tileHtml(img, i) {
   const marks = [img.tier ? `tile-${img.tier}` : '',
                  (S.marked.has(img.id) || i === S.cursor) ? 'tile-sel' : ''].join(' ');
-  const score = img.emotion != null
-    ? (0.4*img.emotion + 0.3*img.moment + 0.3*img.composition).toFixed(1) : '–';
+  const note = noteVon(img);
+  // Der Balken oben zeigt die Note als Laenge, die Farbe die Auswahlstufe.
+  // So ist ohne Lesen sichtbar, was bewertet ist und wie hoch.
+  const farbe = img.tier === 'highlight' ? 'bg-hl' : img.tier === 'full' ? 'bg-full' : 'bg-dim';
   return `<div class="tile ${marks}" data-i="${i}">
     <img loading="lazy" class="w-full h-full object-cover block" src="/api/preview/${img.id}?w=320" alt="">
+    <div class="absolute top-0 inset-x-0 h-1 bg-[rgba(12,10,9,0.55)]">
+      ${note != null ? `<div class="h-1 ${farbe}" style="width:${10*note}%"></div>` : ''}</div>
     <div class="absolute top-1.5 right-1.5 flex items-center gap-1.5">
+      ${note == null ? '<div class="badge text-faint">wartet</div>' : ''}
       ${img.cluster_size > 1 ? `<div class="badge">+${img.cluster_size-1}</div>` : ''}
       ${img.source === 'human' ? '<div class="w-2 h-2 rounded-full bg-ink ring-2 ring-[rgba(12,10,9,0.75)]"></div>' : ''}
     </div>
-    <div class="tile-bar"><span class="truncate">${esc(img.filename.slice(-14))}</span><span>${score}</span></div>
+    <div class="tile-bar"><span class="truncate">${esc(img.filename.slice(-14))}</span>
+      <span class="${note == null ? 'text-faint' : ''}">${note != null ? note.toFixed(1) : '–'}</span></div>
+  </div>`;
+}
+
+// Ein Streifen statt vier Zahlen: die Breite jedes Stuecks ist sein Anteil an
+// allen Serien. Was noch aussteht, bleibt als leerer Rest stehen.
+function fortschrittHtml() {
+  const c = S.shoot.counts;
+  const gesamt = c.clusters || c.images || 1;
+  const rest = Math.max(0, c.scored - c.highlight - c.full);
+  const seg = (n, cls) => n ? `<div class="${cls}" style="width:${100*n/gesamt}%"></div>` : '';
+  const punkt = (cls, text) => `<span class="flex items-center gap-1.5">
+      <span class="w-2 h-2 rounded-full ${cls}"></span>${text}</span>`;
+  return `<div class="card p-4 mb-4 flex flex-col gap-2.5">
+    <div class="flex items-center justify-between gap-4">
+      <div class="text-[13px]">${c.scored} von ${gesamt} Serien bewertet</div>
+      <div class="path">${c.seen} gesichtet · ${c.human} selbst entschieden</div>
+    </div>
+    <div class="flex h-1 rounded-sm overflow-hidden bg-surf2">
+      ${seg(c.highlight, 'bg-hl')}${seg(c.full, 'bg-full')}${seg(rest, 'bg-dim')}</div>
+    <div class="flex flex-wrap gap-4 muted">
+      ${punkt('bg-hl', `${c.highlight} Highlights`)}
+      ${punkt('bg-full', `${c.full} Vollauswahl`)}
+      ${punkt('bg-dim', `${rest} bewertet, nicht gewählt`)}
+      ${punkt('bg-surf2', `${Math.max(0, gesamt - c.scored)} warten`)}
+    </div>
+    <div id="jobbox"></div>
   </div>`;
 }
 
 async function renderGrid() {
   await loadImages();
-  if (!S.images.length) { keysFooter(); return leer('Noch keine Bilder. Erst scannen.'); }
+  if (!S.images.length) { keysFooter(); return leer('Noch keine Bilder. Erst einlesen.'); }
   const groups = {};
   S.images.forEach((img, i) => ((groups[img.phase || 'Hauptordner'] ||= []).push(i)));
   const filter = (f, v, label) =>
     `<div class="chip-btn ${S.filters[f]===v?'chip-on':''}" data-f="${f}" data-v="${v}">${label}</div>`;
 
   $('#main').innerHTML = `<div class="p-6">
+    ${fortschrittHtml()}
     <div class="flex flex-wrap items-center gap-2 mb-4">
       ${filter('tier','highlight','Highlights')}${filter('tier','full','Vollauswahl')}
-      ${filter('tier','out','Aus')}${filter('seen','false','nur ungesichtete')}
-      ${['ok','soft','dark','eyes','noface'].map(v => filter('verdict', v, v)).join('')}
+      ${filter('tier','out','aussortiert')}${filter('seen','false','noch nicht gesichtet')}
+      ${['ok','soft','dark','eyes','noface'].map(v => filter('verdict', v, VERDIKT[v])).join('')}
     </div>
     ${Object.entries(groups).map(([phase, idx]) => `
       <div class="flex items-center gap-3 mt-4 mb-2.5">
@@ -414,6 +497,7 @@ async function renderGrid() {
         ${idx.map(i => tileHtml(S.images[i], i)).join('')}</div>`).join('')}
   </div>`;
   keysFooter();
+  paintJob();
   $('#main').querySelectorAll('[data-f]').forEach(el => el.onclick = () => {
     S.filters[el.dataset.f] = S.filters[el.dataset.f] === el.dataset.v ? '' : el.dataset.v;
     renderGrid();
@@ -431,7 +515,8 @@ async function renderGrid() {
 
 function keysFooter() {
   $('#footer').innerHTML = [['g','Raster'],['e','Einzel'],['v','Vergleich'],['⇧P','Highlight'],
-    ['p','akzeptiert'],['x','abgelehnt'],['h','Markierung löschen'],['u','rückgängig']]
+    ['p','Vollauswahl'],['x','aussortieren'],['h','Entscheidung zurücknehmen'],
+    ['u','rückgängig'],['␣','zum Vergleich markieren']]
     .map(([k,l]) => `<span class="flex items-center gap-1.5"><kbd class="kbd">${k}</kbd>${l}</span>`).join('');
 }
 
@@ -455,11 +540,14 @@ function stripHtml(cur) {
 async function renderSingle() {
   if (!S.images.length) await loadImages();
   const img = S.images[S.cursor];
-  if (!img) { keysFooter(); return leer('Noch keine Bilder. Erst scannen.'); }
+  if (!img) { keysFooter(); return leer('Noch keine Bilder. Erst einlesen.'); }
   const full = await api(`/api/images/${img.id}`);
   const bars = v => `<div class="flex gap-0.5">${Array.from({length:10},(_,i)=>
     `<i class="grow h-1.5 rounded-px ${i < (v||0) ? 'bg-hl' : 'bg-surf2'}"></i>`).join('')}</div>`;
-  const kv = (k, v) => `<div class="kv">${k}<span class="font-mono text-ink">${v}</span></div>`;
+  const kv = (k, v) => `<div class="kv">${k}<span class="text-ink">${v}</span></div>`;
+  // Das Wort steht da, die Rohzahl haengt daran - wer sie braucht, findet sie.
+  const mess = (wort, zahl, stellen) => !wort ? '–'
+    : `<span title="gemessen: ${zahl == null ? '–' : zahl.toFixed(stellen)}">${esc(wort)}</span>`;
 
   $('#main').innerHTML = `<div class="flex grow min-h-0">
     <div class="grow min-w-0 flex flex-col bg-stage">
@@ -481,16 +569,18 @@ async function renderSingle() {
         <div>${kv('Bildaufbau', full.composition ?? '–')}${bars(full.composition)}</div>
       </div>
       <div class="flex flex-col gap-2 pt-3 border-t border-line">
-        ${kv('verdict', esc(full.verdict||'–'))}
-        ${kv('Schärfe', full.sharpness ? full.sharpness.toFixed(0) : '–')}
-        ${kv('Belichtung', full.exposure ? full.exposure.toFixed(2) : '–')}
+        ${/* Bei 'soft', 'dark' und 'eyes' stuende hier nur, was die Zeilen
+              darunter ohnehin sagen. Also nur die Faelle, die sie nicht zeigen. */
+          ['ok','nopreview'].includes(full.verdict) ? kv('Technik', VERDIKT[full.verdict]) : ''}
+        ${kv('Schärfe', mess(full.labels.sharpness, full.sharpness, 0))}
+        ${kv('Belichtung', mess(full.labels.exposure, full.exposure, 2))}
         ${kv('Gesichter', full.face_count ?? '–')}
-        ${kv('Gesichtsqualität', full.face_quality ? full.face_quality.toFixed(2) : '–')}
+        ${kv('Augen', mess(full.labels.eyes, full.face_quality, 2))}
       </div>
       <div class="flex flex-wrap gap-1.5">${(full.tags||[]).map(t=>`<div class="chip">${esc(t)}</div>`).join('')}</div>
       <div class="muted">${full.siblings.length > 1
         ? `${full.siblings.length-1} weitere aus dieser Serie. <kbd class="kbd">v</kbd> vergleicht.`
-        : 'keine Serie'}</div>
+        : 'Einzelbild, keine Serie'}</div>
     </div></div>`;
   keysFooter();
   $('#strip').querySelectorAll('[data-i]').forEach(el => el.onclick = () => {
@@ -505,7 +595,7 @@ async function renderCompare() {
   let ids = [...S.marked];
   if (ids.length < 2) {
     const img = S.images[S.cursor];
-    if (!img) { keysFooter(); return leer('Noch keine Bilder. Erst scannen.'); }
+    if (!img) { keysFooter(); return leer('Noch keine Bilder. Erst einlesen.'); }
     const full = await api(`/api/images/${img.id}`);
     ids = full.siblings.map(s => s.id).slice(0, 4);
   }
@@ -525,8 +615,11 @@ async function renderCompare() {
       </figcaption></figure>`).join('')}</div>`;
   $('#main').querySelectorAll('figure').forEach(f => f.onclick = () => {
     const idx = S.images.findIndex(i => i.id === +f.dataset.id);
-    if (idx >= 0) S.cursor = idx;
-    toast('markiert: ' + f.querySelector('.path').textContent.trim());
+    if (idx < 0) return;
+    S.cursor = idx;
+    // Der Klick waehlt aus, mehr nicht. Sichtbar statt behauptet.
+    $('#main').querySelectorAll('figure img').forEach(im => im.classList.remove('tile-sel'));
+    f.querySelector('img').classList.add('tile-sel');
   });
 }
 
@@ -534,10 +627,10 @@ async function renderCompare() {
 async function renderHighlights() {
   const items = (await api('/api/images?tier=highlight')).sort((a,b)=>(a.rank||99)-(b.rank||99));
   keysFooter();
-  if (!items.length) return leer('Noch keine Highlights. Stufe 4 in der Übersicht setzt sie.');
+  if (!items.length) return leer('Noch keine Highlights. Sie entstehen beim Auswählen in der Übersicht.');
 
   $('#main').innerHTML = `<div class="p-6">
-    <div class="muted mb-3">Ziehen sortiert um. Die Reihenfolge ist der Erzählbogen.</div>
+    <div class="muted mb-3">Ziehen sortiert um. Diese Reihenfolge steht später im Export.</div>
     <div class="grid gap-5" id="hl" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))">
       ${items.map((it,i) => `<div class="tile tile-highlight" draggable="true" data-id="${it.id}">
         <img class="w-full h-full object-cover block" src="/api/preview/${it.id}?w=320" alt="">
@@ -565,19 +658,19 @@ async function renderExport() {
     body:JSON.stringify({xmp:true, list:true, dry_run:true})});
   $('#footer').innerHTML = '';
   if (!p.written && !p.merged && !p.skipped.length && !p.without_file)
-    return leer('Noch nichts entschieden. Erst bewerten und auswählen, oder im Raster von Hand vergeben.');
+    return leer('Noch nichts entschieden. Erst bewerten und auswählen, oder im Raster selbst entscheiden.');
 
   const fall = (n, titel, detail) => `<div class="listrow">
       <div class="w-16 text-right font-mono text-lg">${n}</div>
       <div><div class="text-sm">${titel}</div><div class="muted">${esc(detail)}</div></div></div>`;
 
   $('#main').innerHTML = `<div class="p-6 flex flex-col gap-4 max-w-4xl">
-    <div class="text-[17px] font-semibold">Schritt 1 — Vorschau</div>
+    <div class="text-[17px] font-semibold">Vorschau</div>
     <div class="card">
-      ${fall(p.written, 'neue Sidecars', 'Rating und Label neben die ARW')}
-      ${fall(p.merged, 'bestehende ergänzt', 'Rating, Label und Stichwörter kommen dazu. Alles andere bleibt.')}
+      ${fall(p.written, 'neue Sidecars', 'Bewertung und Farbmarkierung neben die ARW')}
+      ${fall(p.merged, 'vorhandene Sidecars ergänzt', 'Bewertung, Farbmarkierung und Stichwörter kommen dazu. Alles andere bleibt.')}
       ${fall(p.skipped.length, 'übersprungen', p.skipped.map(s=>s.file).join(', ') || 'keine')}
-      ${fall(p.without_file, 'ohne Datei', 'Als Aus entschieden. Es wird nichts geschrieben.')}
+      ${fall(p.without_file, 'aussortiert', 'Für diese Bilder wird nichts geschrieben.')}
     </div>
     <div class="flex items-center gap-3.5">
       <button class="btn-primary h-11 px-5" id="doExport">Sidecars schreiben</button>
@@ -596,7 +689,7 @@ async function renderExport() {
   $('#doExport').onclick = async () => {
     const res = await api('/api/export', {method:'POST',
       body:JSON.stringify({xmp:true, list:false, dry_run:false})});
-    toast(`${res.written} geschrieben, ${res.merged} ergänzt, ${res.skipped.length} übersprungen`);
+    toast(`${res.written} Sidecars geschrieben, ${res.merged} ergänzt, ${res.skipped.length} übersprungen`);
   };
   $('#copyList').onclick = () =>
     navigator.clipboard.writeText(p.names || '').then(() => toast('kopiert'));
