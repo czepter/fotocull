@@ -10,6 +10,7 @@ import io
 import json
 import queue
 import sqlite3
+import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
@@ -100,6 +101,71 @@ def touch_recent(shoot: Path, name: str, count: int) -> None:
     RECENT.write_text(json.dumps(entries[:20], ensure_ascii=False, indent=1), "utf-8")
 
 
+# Fuenf Punkte in der Liste: Scan, Serien, Bewertung, Auswahl, Export.
+# Die Durchsicht ist keine Stufe, sondern das, was zwischen Auswahl und Export
+# zu tun ist - sie steht als naechster Schritt im Knopf, nicht als Punkt.
+def _next_step(c: dict) -> tuple[int, str, str]:
+    """(erledigte Stufen, Beschriftung, Ansicht) fuer eine Zeile der Liste."""
+    if not c["images"] or not c["clusters"]:
+        return 0 if not c["images"] else 1, "Scannen", "overview"
+    if not c["scored"]:
+        return 2, "Bewerten", "overview"
+    if not c["selected"]:
+        return 3, "Auswählen", "overview"
+    if c["seen"] < c["clusters"]:
+        return 4, "Durchsehen", "grid"
+    if not c["exported"]:
+        return 4, "Exportieren", "export"
+    return 5, "Öffnen", "overview"
+
+
+def _span(first: str | None, last: str | None) -> str | None:
+    """``11:04 - 22:47 · 11 h 43``. Gerechnet wird mit den Zeitstempeln, nicht
+    mit den Uhrzeiten, sonst endet jede Feier nach Mitternacht im Minus."""
+    if not first or not last:
+        return None
+    try:
+        a, b = datetime.fromisoformat(first), datetime.fromisoformat(last)
+    except ValueError:
+        return None
+    minutes = max(0, int((b - a).total_seconds() // 60))
+    dauer = f"{minutes // 60} h {minutes % 60:02d}" if minutes >= 60 else f"{minutes} min"
+    return f"{a:%H:%M} – {b:%H:%M} · {dauer}"
+
+
+def stats(shoot: Path) -> dict | None:
+    """Stand eines Shootings fuer die Liste, ohne es zu oeffnen. Gibt None
+    zurueck, wenn es keinen Index gibt oder er gerade nicht lesbar ist - die
+    Liste soll an einem abgehaengten Volume nicht haengenbleiben."""
+    if not db.db_path(shoot).exists():
+        return None
+    try:
+        con = db.connect(shoot, create=False)
+    except (sqlite3.Error, OSError):
+        return None
+    try:
+        one = lambda sql: con.execute(sql).fetchone()[0]      # noqa: E731
+        counts = {
+            "images": one("SELECT COUNT(*) FROM image"),
+            "clusters": one("SELECT COUNT(*) FROM cluster"),
+            "scored": one("SELECT COUNT(*) FROM score"),
+            "selected": one("SELECT COUNT(*) FROM decision WHERE tier IN ('highlight','full')"),
+            "seen": one("SELECT COUNT(*) FROM image WHERE seen_at IS NOT NULL"),
+            "exported": one("SELECT COUNT(*) FROM run WHERE stage = 'export'"),
+        }
+        first, last = con.execute(
+            "SELECT MIN(captured_at), MAX(captured_at) FROM image").fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+    done, cta, view = _next_step(counts)
+    return {
+        "counts": counts, "done": done, "cta": cta, "view": view,
+        "date": (first or "")[:10] or None, "span": _span(first, last),
+    }
+
+
 def inspect(path: Path) -> dict:
     """Schnelle Pruefung beim Oeffnen: habe ich den richtigen Ordner erwischt?"""
     if not path.is_dir():
@@ -128,6 +194,11 @@ class OpenBody(BaseModel):
     path: str
 
 
+class RecentBody(BaseModel):
+    path: str
+    archived: bool | None = None      # None = Eintrag aus der Liste werfen
+
+
 class DecisionBody(BaseModel):
     tier: str
     rank: int | None = None
@@ -153,8 +224,35 @@ def api_recent() -> list[dict]:
     out = []
     for entry in read_recent():
         path = Path(entry["path"])
-        out.append({**entry, "available": path.is_dir()})
+        available = path.is_dir()
+        out.append({"archived": False, **entry, "available": available,
+                    "stats": stats(path) if available else None})
     return out
+
+
+@app.patch("/api/recent")
+def api_recent_patch(body: RecentBody) -> list[dict]:
+    """Nur die Merkliste. Der Ordner auf der Platte bleibt unberuehrt."""
+    entries = read_recent()
+    if body.archived is None:
+        entries = [e for e in entries if e.get("path") != body.path]
+    else:
+        for entry in entries:
+            if entry.get("path") == body.path:
+                entry["archived"] = body.archived
+    RECENT.parent.mkdir(parents=True, exist_ok=True)
+    RECENT.write_text(json.dumps(entries, ensure_ascii=False, indent=1), "utf-8")
+    return api_recent()
+
+
+@app.post("/api/reveal")
+def api_reveal(body: OpenBody) -> dict:
+    """Ordner im Finder zeigen. Nur ein Ordner, der auch existiert."""
+    path = Path(body.path).expanduser()
+    if not path.is_dir():
+        raise HTTPException(400, "Ordner existiert nicht")
+    subprocess.run(["open", "-R", str(path)], check=False)
+    return {"ok": True}
 
 
 @app.get("/api/inspect")
@@ -212,6 +310,8 @@ def api_shoot() -> dict:
         "backends": backends.available(),
         "backend_choice": state.cfg["score"]["backend"],
         "cluster": state.cfg["cluster"],
+        "cluster_local": sorted(
+            config.read_table(state.shoot / "fotocull.toml", "cluster")),
         "job": {"id": running.id, "stage": running.stage} if running else None,
     }
 
@@ -242,6 +342,8 @@ def api_images(
                    d.tier, d.source, d.rank,
                    s.emotion, s.moment, s.composition, s.tags, s.reason,
                    t.verdict, t.sharpness, t.face_count, t.face_quality,
+                   (SELECT cluster_id FROM cluster_member WHERE image_id = i.id)
+                       AS cluster_id,
                    (SELECT COUNT(*) FROM cluster_member m
                     WHERE m.cluster_id = (SELECT cluster_id FROM cluster_member
                                           WHERE image_id = i.id)) AS cluster_size,
@@ -293,22 +395,34 @@ def api_image(image_id: int) -> dict:
     return item
 
 
+# EXIF-Lage 1..8 auf die Operationen von Pillow. Der eingebettete Preview
+# traegt kein EXIF, der Browser kann also nicht selbst drehen — das passiert hier.
+_TRANSPOSE = {
+    2: "FLIP_LEFT_RIGHT", 3: "ROTATE_180", 4: "FLIP_TOP_BOTTOM",
+    5: "TRANSPOSE", 6: "ROTATE_270", 7: "TRANSVERSE", 8: "ROTATE_90",
+}
+
+
 @app.get("/api/preview/{image_id}")
 def api_preview(image_id: int, w: int = Query(800)) -> Response:
     con = state.con()
-    row = con.execute("SELECT preview_sha1 FROM image WHERE id = ?", (image_id,)).fetchone()
+    row = con.execute("SELECT preview_sha1, orientation FROM image WHERE id = ?",
+                      (image_id,)).fetchone()
     con.close()
     if row is None or not row["preview_sha1"]:
         raise HTTPException(404, "Kein Preview")
     path = db.cache_dir(state.shoot) / f"{row['preview_sha1']}.jpg"
     if not path.exists():
         raise HTTPException(404, "Preview nicht im Cache. `scan` holt ihn nach.")
-    if w >= 1600:
+    op = _TRANSPOSE.get(row["orientation"] or 1)
+    if w >= 1600 and op is None:
         return FileResponse(path, media_type="image/jpeg")
     from PIL import Image
     with Image.open(path) as im:
         im = im.convert("RGB")
         im.thumbnail((w, w), Image.Resampling.LANCZOS)
+        if op:
+            im = im.transpose(getattr(Image.Transpose, op))
         buf = io.BytesIO()
         im.save(buf, format="JPEG", quality=82)
     return Response(buf.getvalue(), media_type="image/jpeg",
@@ -355,6 +469,15 @@ def api_export(body: ExportBody) -> dict:
     result = export.run(state.shoot, con, dry_run=body.dry_run)
     payload = result.as_dict()
     payload["dry_run"] = body.dry_run
+    if not body.dry_run:
+        # Der einzige Beleg, dass exportiert wurde: die Sidecars liegen neben den
+        # ARWs, und danach zu suchen kostet mehr als eine Zeile im Protokoll.
+        con.execute(
+            """INSERT INTO run (stage, state, items, done, started_at, ended_at)
+               VALUES ('export', 'fertig', ?, ?, ?, ?)""",
+            (len(result.written) + len(result.merged),
+             len(result.written) + len(result.merged), score.now(), score.now()))
+        con.commit()
     if body.list:
         payload["names"] = export.name_list(con)
     con.close()
@@ -368,8 +491,12 @@ def api_export(body: ExportBody) -> dict:
 CLUSTER_LIMITS = {"max_seconds": (float, 0.0, 60.0), "max_hamming": (int, 1, 32)}
 
 
-def apply_cluster_params(params: dict) -> None:
-    """Gilt fuer diese Sitzung. Dauerhaft: <shoot>/fotocull.toml."""
+def apply_cluster_params(params: dict) -> list[str]:
+    """Die Regler leben in der globalen Konfiguration. Ein Ordner erbt sie oder
+    setzt sie selbst (``scope='shoot'``); beim Zurueckschalten auf global wird
+    die oertliche Ausnahme geloescht, sonst wuerde sie den neuen Wert verdecken.
+    Gibt Warnungen fuer die UI zurueck - ein Schreibfehler stoppt keinen Job."""
+    werte = {}
     for key, (cast, low, high) in CLUSTER_LIMITS.items():
         if params.get(key) is None:
             continue
@@ -377,7 +504,23 @@ def apply_cluster_params(params: dict) -> None:
             value = cast(params[key])
         except (TypeError, ValueError):
             raise HTTPException(400, f"{key}: keine Zahl") from None
-        state.cfg["cluster"][key] = min(high, max(low, value))
+        werte[key] = min(high, max(low, value))
+    if not werte:
+        return []
+    state.cfg["cluster"].update(werte)
+    if state.shoot is None:
+        return []
+
+    lokal = state.shoot / "fotocull.toml"
+    try:
+        if params.get("scope") == "shoot":
+            config.save(lokal, "cluster", werte)
+        else:
+            config.save(config.USER_CONFIG, "cluster", werte)
+            config.save(lokal, "cluster", dict.fromkeys(werte))   # Ausnahme aufheben
+    except (OSError, ValueError) as exc:      # Werte gelten trotzdem, nur nicht dauerhaft
+        return [f"Nicht gespeichert: {exc}"]
+    return []
 
 
 def _run_job(job: Job, params: dict) -> None:
@@ -422,10 +565,10 @@ def _run_job(job: Job, params: dict) -> None:
 def api_job(body: JobBody) -> dict:
     if state.shoot is None:
         raise HTTPException(400, "Kein Shooting geoeffnet")
-    if body.stage in ("scan", "cluster"):
-        apply_cluster_params(body.params)
+    notes = apply_cluster_params(body.params) if body.stage in ("scan", "cluster") else []
     with state.lock:
         job = Job(id=state.next_job, stage=body.stage)
+        job.notes += notes
         state.jobs[job.id] = job
         state.next_job += 1
     threading.Thread(target=_run_job, args=(job, body.params), daemon=True).start()

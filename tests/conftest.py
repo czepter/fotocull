@@ -27,7 +27,8 @@ def make_jpeg(width: int = 1616, height: int = 1080, seed: int = 0,
 
 
 def build_arw(path: Path, preview: bytes, captured: str = "2026:07:12 14:22:07",
-              serial: str = "06644679", thumb: bytes | None = None) -> Path:
+              serial: str = "06644679", thumb: bytes | None = None,
+              orientation: int = 1) -> Path:
     """Ein kleines, echtes TIFF: IFD0 mit ExifIFD und SubIFD, im SubIFD der grosse
     Preview, in IFD1 ein kleiner Thumbnail. Genau die Struktur, an der sich der
     Parser bewaehren muss."""
@@ -44,7 +45,7 @@ def build_arw(path: Path, preview: bytes, captured: str = "2026:07:12 14:22:07",
         return out + struct.pack(bo + "I", next_off)
 
     # Groessen vorausberechnen
-    n0, n_exif, n_sub, n1 = 4, 2, 2, 2
+    n0, n_exif, n_sub, n1 = 5, 2, 2, 2
     off0 = 8
     off_exif = off0 + 2 + 12 * n0 + 4
     off_sub = off_exif + 2 + 12 * n_exif + 4
@@ -63,6 +64,7 @@ def build_arw(path: Path, preview: bytes, captured: str = "2026:07:12 14:22:07",
         (0x014A, 4, 1, off_sub),               # SubIFDs
         (0x8769, 4, 1, off_exif),              # ExifIFD
         (0x0201, 4, 1, off_thumb),             # kleiner Preview in IFD0
+        (0x0112, 3, 1, orientation),           # Lage, SHORT im Feld selbst
     ], off1)
     exif = ifd([
         (0x9003, 2, len(date_bytes), off_date),

@@ -44,7 +44,7 @@ const toast = (msg) => {
 };
 const leer = (text) => $('#main').innerHTML = `<div class="p-6 muted">${text}</div>`;
 
-const S = { shoot:null, view:'open', images:[], cursor:0, marked:new Set(), filters:{},
+const S = { shoot:null, view:'open', tab:'aktiv', images:[], cursor:0, marked:new Set(), filters:{},
             undo:[], job:null, jobSource:null };
 
 // ---------------------------------------------------------------- Ansichten
@@ -88,39 +88,132 @@ function renderChrome() {
 }
 
 // ---------------------------------------------------------------- 1 Öffnen
+// Fünf Punkte: Scan, Serien, Bewertung, Auswahl, Export. Was als Nächstes zu tun
+// ist, steht im Knopf daneben - der Server rechnet beides aus.
+const SPALTEN = 'minmax(0,1fr) 84px 178px 196px 150px 30px';
+
+function punkte(done) {
+  return [0,1,2,3,4].map(i => `
+    ${i ? `<span class="w-6 h-px ${i <= done ? 'bg-full' : 'bg-line'}"></span>` : ''}
+    <span class="w-2.5 h-2.5 rounded-full ${i < done
+      ? 'bg-full' : 'border border-line2'}"></span>`).join('');
+}
+
+function shootRow(r, primary) {
+  const st = r.stats;
+  const cta = !r.available ? '' : `<button class="${primary ? 'btn-primary' : 'btn'} h-8"
+      data-cta="${esc(st ? st.view : 'overview')}">${esc(st ? st.cta : 'Scannen')}</button>`;
+  return `
+    <div class="listrow ${r.available ? 'cursor-pointer hover:bg-surf2' : 'opacity-45'}"
+         style="display:grid; grid-template-columns:${SPALTEN}; gap:16px"
+         data-path="${esc(r.path)}" data-ok="${r.available}">
+      <div class="min-w-0">
+        <div class="row">
+          <div class="text-sm truncate">${esc(r.name)}</div>
+          ${r.available ? '' : '<div class="chip border-full text-full shrink-0">nicht erreichbar</div>'}
+        </div>
+        <div class="path truncate mt-0.5">${esc(r.path)}</div>
+      </div>
+      <div class="font-mono text-[13px] text-right">${r.images ?? '?'}</div>
+      <div>
+        <div class="font-mono text-xs text-dim">${esc(st?.date || '')}</div>
+        <div class="path mt-0.5 whitespace-nowrap">${esc(st?.span || 'ohne Index unbekannt')}</div>
+      </div>
+      <div>
+        <div class="flex items-center">${punkte(st ? st.done : 0)}</div>
+        <div class="text-[11px] text-dim mt-1.5">${esc(stand(st))}</div>
+      </div>
+      <div>${cta}</div>
+      <details class="relative justify-self-center" data-menu>
+        <summary class="list-none cursor-pointer px-1.5 py-1 text-dim hover:text-ink">⋮</summary>
+        <div class="absolute right-0 top-7 z-10 card w-56 p-1 flex flex-col items-stretch">
+          <button class="btn border-transparent justify-start" data-reveal>Im Finder zeigen</button>
+          <button class="btn border-transparent justify-start" data-arch="${r.archived ? 0 : 1}">
+            ${r.archived ? 'Aus dem Archiv holen' : 'Archivieren'}</button>
+          <button class="btn border-transparent justify-start" data-del>Aus der Liste entfernen</button>
+        </div>
+      </details>
+    </div>`;
+}
+
+function stand(st) {
+  if (!st) return 'noch nicht indiziert';
+  const c = st.counts;
+  if (!c.clusters) return `${c.images} indiziert`;
+  if (!c.scored) return `${c.clusters} Serien`;
+  if (!c.selected) return `${c.scored} bewertet`;
+  if (c.seen < c.clusters) return `${c.seen} von ${c.clusters} gesichtet`;
+  return `${c.selected} ausgewählt${c.exported ? ' · exportiert' : ''}`;
+}
+
 async function renderOpen() {
   const recent = await api('/api/recent');
-  $('#main').innerHTML = `<div class="w-full max-w-3xl mx-auto my-10 px-6 flex flex-col gap-6">
-    <div>
-      <div class="text-2xl font-semibold">Shooting öffnen</div>
-      <div class="mt-1 text-sm text-dim">Der Ordner mit den ARW-Dateien. Unterordner sind die Phasen.</div>
+  const aktiv = recent.filter(r => !r.archived), archiv = recent.filter(r => r.archived);
+  const liste = S.tab === 'archiv' ? archiv : aktiv;
+  // Genau ein farbiger Knopf, und nur unter den aktiven Shootings.
+  const primary = S.tab === 'archiv' ? -1 : liste.findIndex(r => r.available);
+  const tab = (id, label, n) => `<div data-tab="${id}" class="pb-2.5 text-sm cursor-pointer
+      ${S.tab === id ? 'text-ink font-medium shadow-[inset_0_-2px_0_0] shadow-hl' : 'text-dim'}"
+      >${label} <span class="text-faint">${n}</span></div>`;
+
+  $('#main').innerHTML = `<div class="w-full max-w-5xl mx-auto my-10 px-6 flex flex-col">
+    <div class="flex items-end justify-between gap-6">
+      <div>
+        <div class="text-2xl font-semibold">Shootings</div>
+        <div class="mt-1.5 text-sm text-dim">Der Ordner mit den ARW-Dateien. Unterordner werden mitgelesen.</div>
+      </div>
+      <div class="row shrink-0">
+        <input type="text" id="pathInput" class="field w-64" placeholder="/Volumes/foto/2026/08 …">
+        <button class="btn" id="btnOpen">Öffnen</button>
+        <button class="btn-primary" id="btnPick">Ordner wählen…</button>
+      </div>
     </div>
-    <div class="card">${recent.length ? recent.map(r => `
-      <div class="listrow ${r.available ? 'cursor-pointer hover:bg-surf2' : 'opacity-45'}"
-           data-path="${esc(r.path)}" data-ok="${r.available}">
-        <div class="grow min-w-0">
-          <div class="text-sm">${esc(r.name)}</div>
-          <div class="path truncate">${esc(r.path)}</div>
-        </div>
-        <div class="chip whitespace-nowrap">${r.images ?? '?'} Bilder</div>
-        ${r.available ? '' : '<div class="chip border-full text-full max-w-32">nicht erreichbar</div>'}
-      </div>`).join('') : '<div class="listrow text-faint text-sm">noch nichts geöffnet</div>'}
+
+    <div class="flex items-center gap-6 mt-6 border-b border-line">
+      ${tab('aktiv', 'Aktiv', aktiv.length)}${tab('archiv', 'Archiv', archiv.length)}
     </div>
-    <div class="flex items-center gap-3">
-      <button class="btn-primary h-11 px-5" id="btnPick">Ordner wählen…</button>
-      <span class="muted" id="pickHint"></span>
+
+    <div class="grid gap-4 px-4.5 pt-3.5 pb-2.5 text-xs text-faint"
+         style="grid-template-columns:${SPALTEN}; gap:16px">
+      <div>Shooting</div><div class="text-right">ARW</div>
+      <div>Aufnahme · Dauer</div><div>Stand</div><div></div><div></div>
     </div>
-    <div class="flex items-center gap-3">
-      <input type="text" id="pathInput" class="field grow" placeholder="/Volumes/foto/2026/08 …">
-      <button class="btn" id="btnOpen">Öffnen</button>
+
+    <div class="border border-line rounded-md bg-surf">${liste.length ? liste.map((r,i) => shootRow(r, i === primary)).join('')
+      : `<div class="listrow text-faint text-sm">${S.tab === 'archiv' ? 'nichts archiviert' : 'noch nichts geöffnet'}</div>`}
     </div>
-    <div class="text-sm text-full" id="inspect"></div>
+
+    <div class="row mt-5 muted">
+      <span class="row gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-full"></span>erledigt</span>
+      <span class="row gap-1.5"><span class="w-2.5 h-2.5 rounded-full border border-line2"></span>offen</span>
+      <span class="text-faint">Scan · Serien · Bewertung · Auswahl · Export</span>
+      <span class="grow"></span><span id="pickHint"></span>
+    </div>
+    <div class="mt-3 text-sm text-full" id="inspect"></div>
   </div>`;
   $('#footer').innerHTML = '';
+
+  $('#main').querySelectorAll('[data-tab]').forEach(el =>
+    el.onclick = () => { S.tab = el.dataset.tab; renderOpen(); });
+
   $('#main').querySelectorAll('[data-path]').forEach(el => {
+    const pfad = el.dataset.path;
+    const merken = async (archived) => {
+      await api('/api/recent', {method:'PATCH', body: JSON.stringify({path: pfad, archived})});
+      renderOpen();
+    };
+    // Das Menü sitzt in der Zeile, sein Klick darf das Shooting nicht öffnen.
+    el.querySelector('[data-menu]').onclick = e => e.stopPropagation();
+    el.querySelector('[data-arch]').onclick = () => merken(el.querySelector('[data-arch]').dataset.arch === '1');
+    el.querySelector('[data-del]').onclick = () => merken(null);
+    el.querySelector('[data-reveal]').onclick = () =>
+      api('/api/reveal', {method:'POST', body: JSON.stringify({path: pfad})}).catch(e => toast(e.message));
     if (el.dataset.ok !== 'true') return;
-    el.onclick = () => openShoot(el.dataset.path);
+    const cta = el.querySelector('[data-cta]');
+    if (cta) cta.onclick = e => { e.stopPropagation(); openShoot(pfad, cta.dataset.cta); };
+    el.onclick = () => openShoot(pfad);
   });
+
   $('#btnOpen').onclick = () => openShoot($('#pathInput').value.trim());
   $('#pathInput').onkeydown = e => { if (e.key === 'Enter') $('#btnOpen').click(); };
   // Im App-Fenster liefert der native Dialog einen echten absoluten Pfad.
@@ -136,12 +229,12 @@ async function renderOpen() {
   };
 }
 
-async function openShoot(path) {
+async function openShoot(path, view = 'overview') {
   if (!path) return;
   try {
     S.shoot = await api('/api/shoot/open', {method:'POST', body:JSON.stringify({path})});
     S.images = []; S.cursor = 0; S.marked.clear();
-    setView('overview');
+    setView(view);
   } catch (e) { $('#inspect').textContent = e.message; }
 }
 
@@ -152,6 +245,7 @@ async function renderOverview() {
   await refreshShoot();
   const c = S.shoot.counts, backendRows = Object.entries(S.shoot.backends);
   const cl = S.shoot.cluster || {max_seconds: 3, max_hamming: 8};
+  const lokal = (S.shoot.cluster_local || []).length > 0;
   const stage = (title, sub, right) => `<div class="stage-row">
       <div class="grow"><div class="text-[15px] font-medium">${title}</div>
       <div class="text-[13px] text-dim">${sub}</div></div>${right}</div>`;
@@ -162,15 +256,18 @@ async function renderOverview() {
       <div class="text-[13px] text-dim">ARW im Ordner${
         c.images < c.on_disk ? ` · ${c.images} indiziert` : ''}${
         c.clusters ? ` · ${c.clusters} Serien (${c.images - c.clusters} Wiederholungen gruppiert)` : ''}${
-        S.shoot.phases.length > 1 ? ` · ${S.shoot.phases.length} Phasen` : ''}</div>
+        S.shoot.phases.length > 1 ? ` · ${S.shoot.phases.length} Unterordner` : ''}</div>
     </div>
     ${stage('0–2 Index · Technik · Serien',
         c.images ? `${c.images} von ${c.on_disk} indiziert · ${c.technical} gemessen · ${c.clusters} Serien`
                  : `${c.on_disk} ARW warten`,
         '<button class="btn" id="jScan">Scannen</button>')}
     ${stage('2b Serien enger oder weiter fassen',
-        `Zusammen, wenn beides gilt: höchstens ${cl.max_seconds} s auseinander und pHash-Abstand unter ${cl.max_hamming}. Kleinere Werte = mehr Serien = mehr Einzelbilder.`,
+        `Zusammen, wenn beides gilt: höchstens ${cl.max_seconds} s auseinander und pHash-Abstand unter ${cl.max_hamming}. Kleinere Werte = mehr Serien = mehr Einzelbilder.<br>
+         ${lokal ? 'Eigene Werte für diesen Ordner.' : 'Geerbt aus der globalen Konfiguration.'}`,
         `<div class="flex items-center gap-2.5">
+           <label class="flex items-center gap-1.5 text-[13px] cursor-pointer" title="Aus: gilt für alle Shootings. An: nur für diesen Ordner.">
+             <input type="checkbox" id="cLocal" ${lokal ? 'checked' : ''}>nur hier</label>
            <input type="number" id="nSec" value="${cl.max_seconds}" step="0.5" min="0" max="60"
                   title="Zeitklammer in Sekunden" class="field w-20">
            <input type="number" id="nHam" value="${cl.max_hamming}" step="1" min="1" max="32"
@@ -216,7 +313,8 @@ async function renderOverview() {
   const chosen = () => document.querySelector('input[name=backend]:checked')?.value;
   $('#jScan').onclick = () => startJob('scan', {});
   $('#jCluster').onclick = () => startJob('cluster',
-      {max_seconds: +$('#nSec').value, max_hamming: +$('#nHam').value});
+      {max_seconds: +$('#nSec').value, max_hamming: +$('#nHam').value,
+       scope: $('#cLocal').checked ? 'shoot' : 'global'});
   $('#jScore').onclick = () => startJob('score', {backend: chosen()});
   $('#jSelect').onclick = () => startJob('select', {backend: chosen(),
       highlights:+$('#nHigh').value, full:+$('#nFull').value});
@@ -293,7 +391,7 @@ async function renderGrid() {
   await loadImages();
   if (!S.images.length) { keysFooter(); return leer('Noch keine Bilder. Erst scannen.'); }
   const groups = {};
-  S.images.forEach((img, i) => ((groups[img.phase || 'ohne Phase'] ||= []).push(i)));
+  S.images.forEach((img, i) => ((groups[img.phase || 'Hauptordner'] ||= []).push(i)));
   const filter = (f, v, label) =>
     `<div class="chip-btn ${S.filters[f]===v?'chip-on':''}" data-f="${f}" data-v="${v}">${label}</div>`;
 
@@ -334,6 +432,22 @@ function keysFooter() {
 }
 
 // ---------------------------------------------------------------- 4 Einzel
+// Der Filmstreifen zeigt die Nachbarn im Raster. Bilder derselben Serie sind
+// hervorgehoben, damit sichtbar ist, wovon dieses Bild eine Wiederholung ist.
+function stripHtml(cur) {
+  return `<div class="shrink-0 flex gap-1.5 px-3 py-2 overflow-x-auto border-t border-line bg-surf" id="strip">
+    ${S.images.map((it, i) => {
+      const serie = cur.cluster_id != null && it.cluster_id === cur.cluster_id;
+      return `<div class="relative w-24 h-16 shrink-0 rounded-sm overflow-hidden cursor-pointer bg-surf2
+        ${serie ? 'ring-2 ring-inset ring-hl' : 'opacity-45'} ${i === S.cursor ? 'tile-sel' : ''}"
+        data-i="${i}" title="${esc(it.filename)}">
+        <img loading="lazy" class="w-full h-full object-cover block" src="/api/preview/${it.id}?w=160" alt="">
+        ${it.tier ? `<div class="absolute bottom-0 inset-x-0 h-1 ${
+          it.tier === 'highlight' ? 'bg-hl' : it.tier === 'full' ? 'bg-full' : 'bg-line2'}"></div>` : ''}
+      </div>`;
+    }).join('')}</div>`;
+}
+
 async function renderSingle() {
   if (!S.images.length) await loadImages();
   const img = S.images[S.cursor];
@@ -344,13 +458,16 @@ async function renderSingle() {
   const kv = (k, v) => `<div class="kv">${k}<span class="font-mono text-ink">${v}</span></div>`;
 
   $('#main').innerHTML = `<div class="flex grow min-h-0">
-    <div class="grow min-w-0 flex items-center justify-center p-4 bg-stage">
-      <img class="max-w-full max-h-full object-contain" src="/api/preview/${img.id}?w=1600" alt="">
+    <div class="grow min-w-0 flex flex-col bg-stage">
+      <div class="grow min-h-0 flex items-center justify-center p-4">
+        <img class="max-w-full max-h-full object-contain" src="/api/preview/${img.id}?w=1600" alt="">
+      </div>
+      ${stripHtml(img)}
     </div>
     <div class="w-[336px] shrink-0 p-4.5 flex flex-col gap-3.5 overflow-auto border-l border-line bg-surf">
       <div>
         <div class="font-mono text-[13px]">${esc(full.filename)}</div>
-        <div class="muted">${esc(full.phase||'ohne Phase')} · ${esc((full.captured_at||'').replace('T',' '))}</div>
+        <div class="muted">${esc(full.phase||'Hauptordner')} · ${esc((full.captured_at||'').replace('T',' '))}</div>
       </div>
       <div class="p-3.5 border-l-2 border-line2 bg-surf2 text-sm leading-relaxed">
         ${esc(full.reason || 'noch nicht bewertet')}</div>
@@ -372,6 +489,10 @@ async function renderSingle() {
         : 'keine Serie'}</div>
     </div></div>`;
   keysFooter();
+  $('#strip').querySelectorAll('[data-i]').forEach(el => el.onclick = () => {
+    S.cursor = +el.dataset.i; renderSingle();
+  });
+  $(`#strip [data-i="${S.cursor}"]`)?.scrollIntoView({block:'nearest', inline:'center'});
 }
 
 // ---------------------------------------------------------------- 5 Vergleich

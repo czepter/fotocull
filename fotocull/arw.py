@@ -19,6 +19,7 @@ TAG_JPEG_LENGTH = 0x0202
 TAG_DATETIME_ORIGINAL = 0x9003
 TAG_BODY_SERIAL = 0xA431
 TAG_MODEL = 0x0110
+TAG_ORIENTATION = 0x0112
 
 # TIFF-Typgroessen, indiziert mit dem Typcode aus dem Feld.
 TYPE_SIZE = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8}
@@ -34,6 +35,7 @@ class RawInfo:
     captured_at: str | None      # ISO 8601
     camera_serial: str | None
     model: str | None
+    orientation: int | None      # EXIF 1..8, wie die Kamera das Bild gedreht sehen will
 
 
 def _read_ifd(buf: bytes, offset: int, bo: str) -> tuple[dict[int, tuple[int, int, int]], int]:
@@ -154,8 +156,15 @@ def read(path: Path, header_bytes: int = 1 << 20) -> RawInfo:
                 serial = _ascii(head, exif[TAG_BODY_SERIAL], bo)
         if TAG_MODEL in ifd0:
             model = _ascii(head, ifd0[TAG_MODEL], bo)
+        # Der eingebettete Preview traegt selbst kein EXIF. Die Lage steht nur
+        # hier im IFD0 der ARW und muss mitgenommen werden, sonst liegen
+        # Hochformate in der Oberflaeche quer.
+        orientation = _int(head, ifd0[TAG_ORIENTATION], bo) if TAG_ORIENTATION in ifd0 else None
+        if orientation not in range(1, 9):
+            orientation = None
 
-    return RawInfo(preview=preview, captured_at=captured_at, camera_serial=serial, model=model)
+    return RawInfo(preview=preview, captured_at=captured_at, camera_serial=serial,
+                   model=model, orientation=orientation)
 
 
 def serial_from_filename(name: str) -> str | None:

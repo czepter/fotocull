@@ -37,3 +37,12 @@ def test_kaputte_datei_wirft_sauber(tmp_path: Path):
 def test_serial_aus_dateiname():
     assert arw.serial_from_filename("ILCE-7M4_06644679_DSC04079.ARW") == "06644679"
     assert arw.serial_from_filename("DSC04079.ARW") is None
+
+
+def test_orientation_aus_ifd0(tmp_path: Path):
+    """Der eingebettete Preview hat kein EXIF. Ohne diese Zahl liegen
+    Hochformate in der Oberflaeche quer."""
+    hoch = build_arw(tmp_path / "hoch.ARW", make_jpeg(800, 533), orientation=6)
+    quer = build_arw(tmp_path / "quer.ARW", make_jpeg(800, 533))
+    assert arw.read(hoch).orientation == 6
+    assert arw.read(quer).orientation == 1

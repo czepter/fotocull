@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS image (
   preview_sha1  TEXT,
   width         INTEGER,
   height        INTEGER,
+  orientation   INTEGER,
   seen_at       TEXT
 );
 
@@ -111,5 +112,13 @@ def connect(shoot: Path, create: bool = True) -> sqlite3.Connection:
     con.execute("PRAGMA foreign_keys=ON")
     if create:
         con.executescript(SCHEMA)
+        _migrate(con)
         con.commit()
     return con
+
+
+def _migrate(con: sqlite3.Connection) -> None:
+    """Spalten, die spaeter dazugekommen sind, in alte Indizes nachziehen."""
+    have = {r["name"] for r in con.execute("PRAGMA table_info(image)")}
+    if "orientation" not in have:
+        con.execute("ALTER TABLE image ADD COLUMN orientation INTEGER")

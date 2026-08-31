@@ -55,6 +55,7 @@ def _index_one(shoot: Path, path: Path, cfg: dict, cache: Path) -> tuple[dict, N
         "preview_sha1": None,
         "width": None,
         "height": None,
+        "orientation": None,
     }
     try:
         info = arw.read(path)
@@ -62,6 +63,7 @@ def _index_one(shoot: Path, path: Path, cfg: dict, cache: Path) -> tuple[dict, N
         return row, Note(str(rel), f"nicht lesbar: {exc}")
 
     row["captured_at"] = info.captured_at
+    row["orientation"] = info.orientation
     row["camera_serial"] = info.camera_serial or row["camera_serial"]
     if info.preview is None:
         return row, Note(str(rel), "nopreview")
@@ -107,15 +109,18 @@ def run(
     cache = cache_dir(shoot)
     cache.mkdir(parents=True, exist_ok=True)
 
-    known: dict[str, str | None] = {
-        r["rel_path"]: r["preview_sha1"]
-        for r in con.execute("SELECT rel_path, preview_sha1 FROM image")
+    known: dict[str, sqlite3.Row] = {
+        r["rel_path"]: r
+        for r in con.execute("SELECT rel_path, preview_sha1, orientation FROM image")
     }
     todo: list[Path] = []
     for path in find_raws(shoot, cfg):
         rel = str(path.relative_to(shoot))
-        sha1 = known.get(rel, "")
-        if rel in known and sha1 and (cache / f"{sha1}.jpg").exists():
+        prev = known.get(rel)
+        sha1 = prev["preview_sha1"] if prev else None
+        # Ohne orientation neu lesen: aeltere Indizes kennen die Spalte nicht und
+        # wuerden Hochformate sonst fuer immer quer zeigen.
+        if prev and sha1 and prev["orientation"] and (cache / f"{sha1}.jpg").exists():
             continue                      # schon da, Preview auch
         todo.append(path)
 
@@ -130,13 +135,14 @@ def run(
                 notes.append(note)
             con.execute(
                 """INSERT INTO image (rel_path, filename, phase, captured_at, camera_serial,
-                                      preview_sha1, width, height)
+                                      preview_sha1, width, height, orientation)
                    VALUES (:rel_path, :filename, :phase, :captured_at, :camera_serial,
-                           :preview_sha1, :width, :height)
+                           :preview_sha1, :width, :height, :orientation)
                    ON CONFLICT(rel_path) DO UPDATE SET
                      phase=excluded.phase, captured_at=excluded.captured_at,
                      camera_serial=excluded.camera_serial, preview_sha1=excluded.preview_sha1,
-                     width=excluded.width, height=excluded.height""",
+                     width=excluded.width, height=excluded.height,
+                     orientation=excluded.orientation""",
                 row,
             )
             done += 1

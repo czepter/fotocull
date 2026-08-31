@@ -81,3 +81,68 @@ def load(shoot: Path | None = None) -> dict[str, Any]:
             with path.open("rb") as fh:
                 cfg = _merge(cfg, tomllib.load(fh))
     return cfg
+
+
+def read_table(path: Path, table: str) -> dict[str, Any]:
+    """Nur das, was wirklich in *dieser* Datei steht - ohne Vererbung. Damit
+    laesst sich unterscheiden, ob ein Ordner erbt oder selbst setzt."""
+    if not path.is_file():
+        return {}
+    with path.open("rb") as fh:
+        return tomllib.load(fh).get(table, {})
+
+
+def _render(value: Any) -> str:
+    return "true" if value is True else "false" if value is False else repr(value)
+
+
+def save(path: Path, table: str, values: dict[str, Any]) -> Path:
+    """Schreibt ``values`` in die Tabelle ``[table]`` der Datei ``path``.
+    Ein Wert ``None`` loescht den Schluessel - der Ordner erbt ihn danach wieder.
+
+    Zeilenweise statt Datei neu bauen: die Datei gehoert dem Nutzer, ihre
+    Kommentare und alles, was fotocull nicht kennt, bleiben stehen. Danach wird
+    zurueckgelesen; passt das Ergebnis nicht, kommt die alte Datei zurueck.
+    """
+    original = path.read_text("utf-8") if path.is_file() else None
+    if original is None and all(v is None for v in values.values()):
+        return path                              # nichts zu loeschen, keine Datei anlegen
+    lines = original.splitlines() if original else []
+
+    start = next((i for i, ln in enumerate(lines) if ln.strip() == f"[{table}]"), None)
+    if start is None:
+        lines += ([""] if lines and lines[-1].strip() else []) + [f"[{table}]"]
+        start, end = len(lines) - 1, len(lines)
+    else:
+        end = next((i for i in range(start + 1, len(lines))
+                    if lines[i].lstrip().startswith("[")), len(lines))
+
+    offen = dict(values)
+    out: list[str] = []
+    last = 0
+    for i, line in enumerate(lines):
+        drin = start < i < end
+        key = line.split("=", 1)[0].strip() if drin and "=" in line else None
+        if key in offen:
+            value = offen.pop(key)
+            if value is None:
+                continue                          # Zeile faellt weg: wieder geerbt
+            line = f"{key} = {_render(value)}"
+        out.append(line)
+        if i == start or (drin and line.strip()):
+            last = len(out) - 1
+    out[last + 1:last + 1] = [f"{k} = {_render(v)}" for k, v in offen.items() if v is not None]
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(out) + "\n", "utf-8")
+    try:
+        written = read_table(path, table)
+        assert all(written.get(k) == v for k, v in values.items() if v is not None)
+        assert not [k for k, v in values.items() if v is None and k in written]
+    except (tomllib.TOMLDecodeError, AssertionError):
+        if original is None:
+            path.unlink()
+        else:
+            path.write_text(original, "utf-8")
+        raise ValueError(f"fotocull.toml liess sich nicht schreiben: [{table}]") from None
+    return path

@@ -1,0 +1,13 @@
+{
+  "artboards": [
+    { "file": "Main.dc.html", "x": 0, "y": 0, "w": 1200, "h": 860 },
+    { "file": "Entscheidung.dc.html", "x": 1320, "y": 0, "w": 900, "h": 860 }
+  ],
+  "annotations": [
+    { "id": "quelle", "x": 0, "y": -150, "w": 520,
+      "text": "Entwurf der Öffnen-Liste in fotocull-Farben (uno.config.mjs).\nÜbernommen sind Muster aus Imagen: Fortschritt je Zeile, nächster Schritt als Knopf, Aktiv/Archiv-Reiter, Überlaufmenü.\nStatisches Mockup, keine klickbaren Bedienelemente." },
+    { "id": "kosten", "x": 1320, "y": -150, "w": 420,
+      "text": "Aufwand: /api/recent muss je Eintrag die Shooting-Datenbank kurz aufmachen (COUNT auf image/score/decision).\nBei 20 Einträgen unkritisch, bei nicht erreichbaren Volumes darf es nicht blockieren." }
+  ],
+  "launch": { "view": "canvas" }
+}

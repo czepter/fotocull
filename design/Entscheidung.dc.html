@@ -1,0 +1,106 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400&display=swap">
+  <style>
+    body { margin: 0; font-family: 'IBM Plex Sans', 'Helvetica Neue', Helvetica, sans-serif;
+           -webkit-font-smoothing: antialiased; }
+    a { color: #d9a441; text-decoration: none; }
+    a:hover { color: #e2685c; }
+  </style>
+</helmet>
+
+<div style="width: 900px; min-height: 860px; background: #191714; color: #ece7e0; padding: 40px 44px; box-sizing: border-box">
+
+  <div style="font-size: 22px; font-weight: 600">Was aus Imagen taugt</div>
+  <div style="margin-top: 6px; font-size: 13px; color: #9c948a">Muster übernehmen, Optik nicht. Rot/Grün-Sprache und Icon-Spalten sind deren Marke.</div>
+
+  <div style="display: flex; flex-direction: column; gap: 10px; margin-top: 26px">
+
+    <div style="border: 1px solid #35312d; border-left: 3px solid #d9a441; border-radius: 6px; background: #211f1c; padding: 15px 17px">
+      <div style="display: flex; align-items: baseline; gap: 10px">
+        <div style="font-size: 15px; font-weight: 500">Fortschritt pro Zeile</div>
+        <div style="font-size: 11px; color: #d9a441">übernehmen</div>
+      </div>
+      <div style="margin-top: 6px; font-size: 13px; color: #9c948a; line-height: 1.5">Fünf Punkte für Scan · Serien · Bewertung · Auswahl · Export. fotocull kennt den Stand längst, zeigt ihn aber erst nach dem Öffnen. Kostet einen SELECT COUNT je Ordner mit vorhandener Datenbank.</div>
+    </div>
+
+    <div style="border: 1px solid #35312d; border-left: 3px solid #d9a441; border-radius: 6px; background: #211f1c; padding: 15px 17px">
+      <div style="display: flex; align-items: baseline; gap: 10px">
+        <div style="font-size: 15px; font-weight: 500">Nächster Schritt als Knopf</div>
+        <div style="font-size: 11px; color: #d9a441">übernehmen</div>
+      </div>
+      <div style="margin-top: 6px; font-size: 13px; color: #9c948a; line-height: 1.5">Scannen · Durchsehen · Exportieren statt überall „Öffnen“. Ein Klick spart die Übersichtsseite. Genau ein farbiger Knopf in der Liste, sonst wird es Imagens Ampelwand.</div>
+    </div>
+
+    <div style="border: 1px solid #35312d; border-left: 3px solid #d9a441; border-radius: 6px; background: #211f1c; padding: 15px 17px">
+      <div style="display: flex; align-items: baseline; gap: 10px">
+        <div style="font-size: 15px; font-weight: 500">Aktiv / Archiv als Reiter mit Zahl</div>
+        <div style="font-size: 11px; color: #d9a441">übernehmen</div>
+      </div>
+      <div style="margin-top: 6px; font-size: 13px; color: #9c948a; line-height: 1.5">Ersetzt die aufklappbare Archivkarte. Die Zahl beantwortet „ist da noch was“ ohne Klick. Backend steht schon: das Flag in recent.json.</div>
+    </div>
+
+    <div style="border: 1px solid #35312d; border-left: 3px solid #d9a441; border-radius: 6px; background: #211f1c; padding: 15px 17px">
+      <div style="display: flex; align-items: baseline; gap: 10px">
+        <div style="font-size: 15px; font-weight: 500">⋮-Menü statt Dauerknöpfe</div>
+        <div style="font-size: 11px; color: #d9a441">übernehmen</div>
+      </div>
+      <div style="margin-top: 6px; font-size: 13px; color: #9c948a; line-height: 1.5">Archivieren und Entfernen sind seltene Handgriffe. Zwei sichtbare Knöpfe je Zeile ziehen bei 20 Einträgen mehr Aufmerksamkeit als der Shooting-Name. Dazu passt „Im Finder zeigen“.</div>
+    </div>
+
+    <div style="border: 1px solid #35312d; border-left: 3px solid #d9a441; border-radius: 6px; background: #211f1c; padding: 15px 17px">
+      <div style="display: flex; align-items: baseline; gap: 10px">
+        <div style="font-size: 15px; font-weight: 500">Dauer der Session</div>
+        <div style="font-size: 11px; color: #d9a441">neu, nicht aus Imagen</div>
+      </div>
+      <div style="margin-top: 6px; font-size: 13px; color: #9c948a; line-height: 1.5">Erstes bis letztes Foto: MIN und MAX von captured_at, unter dem Datum. Sagt mehr über den Auftrag als die reine Bildzahl — 829 Bilder in 2 Stunden ist eine Trauung, in 12 Stunden eine ganze Hochzeit. Differenz aus den Zeitstempeln rechnen, nicht aus den Uhrzeiten, sonst bricht jede Feier nach Mitternacht.<br>Ohne Index gibt es kein captured_at: dann bleibt die Zeile leer statt zu schätzen.</div>
+    </div>
+
+    <div style="border: 1px solid #35312d; border-left: 3px solid #443f39; border-radius: 6px; background: #211f1c; padding: 15px 17px">
+      <div style="display: flex; align-items: baseline; gap: 10px">
+        <div style="font-size: 15px; font-weight: 500">Suchfeld</div>
+        <div style="font-size: 11px; color: #9c948a">später</div>
+      </div>
+      <div style="margin-top: 6px; font-size: 13px; color: #9c948a; line-height: 1.5">Imagen zeigt 54 Projekte, fotocull merkt sich 20. Reines Filtern im Browser, drei Zeilen — aber erst sinnvoll, wenn die Liste wirklich lang wird. Platz ist im Entwurf reserviert.</div>
+    </div>
+
+    <div style="border: 1px solid #35312d; border-left: 3px solid #443f39; border-radius: 6px; background: #211f1c; padding: 15px 17px">
+      <div style="display: flex; align-items: baseline; gap: 10px">
+        <div style="font-size: 15px; font-weight: 500">Aufnahmedatum als Spalte</div>
+        <div style="font-size: 11px; color: #9c948a">später</div>
+      </div>
+      <div style="margin-top: 6px; font-size: 13px; color: #9c948a; line-height: 1.5">Sortiert besser als „zuletzt geöffnet“, weil Shootings nach Termin heißen. Frühestes captured_at aus der Datenbank; ohne Index gibt es keins, dann bleibt die Zelle leer.</div>
+    </div>
+
+    <div style="border: 1px solid #35312d; border-left: 3px solid #6f675e; border-radius: 6px; background: #1d1b19; padding: 15px 17px">
+      <div style="display: flex; align-items: baseline; gap: 10px">
+        <div style="font-size: 15px; font-weight: 500; color: #9c948a">Cloud · Übertragung · Social · Profil</div>
+        <div style="font-size: 11px; color: #6f675e">nicht</div>
+      </div>
+      <div style="margin-top: 6px; font-size: 13px; color: #6f675e; line-height: 1.5">Vier Spalten für Dienste, die fotocull nicht hat und nicht will. Lokal, ohne Konto — das ist der Punkt.</div>
+    </div>
+
+    <div style="border: 1px solid #35312d; border-left: 3px solid #6f675e; border-radius: 6px; background: #1d1b19; padding: 15px 17px">
+      <div style="display: flex; align-items: baseline; gap: 10px">
+        <div style="font-size: 15px; font-weight: 500; color: #9c948a">Verschachtelte Unterprojekte</div>
+        <div style="font-size: 11px; color: #6f675e">nicht</div>
+      </div>
+      <div style="margin-top: 6px; font-size: 13px; color: #6f675e; line-height: 1.5">Imagen braucht sie, weil eine Auswahl dort ein eigenes Projekt wird. In fotocull sind Unterordner Unterordner — sie leben im Shooting, nicht daneben.</div>
+    </div>
+
+  </div>
+</div>
+</x-dc>
+
+<script data-dc-script>
+class Component extends DCLogic {}
+</script>
+</body>
+</html>
