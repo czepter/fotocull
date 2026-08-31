@@ -12,6 +12,8 @@
 </style>
 
 <body class="flex flex-col h-screen overflow-hidden bg-bg text-ink">
+<div id="tabbar" class="hidden items-center gap-1 h-10 px-3 shrink-0 border-b border-line bg-surf"></div>
+
 <header class="flex items-center justify-between gap-4 h-14 px-6 shrink-0 border-b border-line bg-surf">
   <div class="min-w-0">
     <div class="text-sm font-semibold truncate" id="shootName">fotocull</div>
@@ -21,12 +23,6 @@
   <div class="flex items-center gap-3 shrink-0">
     <span class="path whitespace-nowrap" id="counters"></span>
     <button class="btn hidden" id="btnOverview">Übersicht</button>
-    <button class="btn w-9 px-0 hidden" id="btnHome" title="Zur Shooting-Liste" aria-label="Shootings">
-      <svg viewBox="0 0 20 20" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.5"
-           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M3 8.5 10 3l7 5.5V16a1 1 0 0 1-1 1h-3.5v-5h-5v5H4a1 1 0 0 1-1-1z"/>
-      </svg>
-    </button>
   </div>
 </header>
 
@@ -35,8 +31,12 @@
 
 <script>
 const $ = (s, r=document) => r.querySelector(s);
-const api = async (path, opts={}) => {
-  const res = await fetch(path, {headers:{'content-type':'application/json'}, ...opts});
+// Jede Anfrage nennt ihr Shooting. Ohne diesen Parameter wuesste der Server bei
+// mehreren offenen Tabs nicht, welche Datenbank gemeint ist.
+const mitShoot = (url, shoot = S.active) => !shoot ? url
+  : url + (url.includes('?') ? '&' : '?') + 'shoot=' + encodeURIComponent(shoot);
+const api = async (path, opts={}, shoot = S.active) => {
+  const res = await fetch(mitShoot(path, shoot), {headers:{'content-type':'application/json'}, ...opts});
   if (!res.ok) throw new Error((await res.json().catch(()=>({detail:res.statusText}))).detail);
   return res.status === 204 ? null : res.json();
 };
@@ -59,7 +59,28 @@ const BEWERTER = {'api-batch':'Cloud, gesammelt', api:'Cloud, sofort',
                   'claude-cli':'Claude-Abo', fastvlm:'auf diesem Mac'};
 
 const S = { shoot:null, view:'open', tab:'aktiv', images:[], cursor:0, marked:new Set(), filters:{},
-            undo:[], job:null, jobSource:null };
+            undo:[], job:null, jobSource:null,
+            tabs:[], active:null, halde:{} };
+
+// ---------------------------------------------------------------- Tabs
+// Mehrere Shootings gleichzeitig: S ist immer der sichtbare Tab, alles andere
+// liegt in S.halde unter seinem Pfad. Beim Wechsel wird getauscht, nicht neu
+// geladen - Cursor, Filter und Merkliste bleiben so, wie sie waren.
+const TABFELDER = ['shoot','view','images','cursor','marked','filters','undo','job','jobSource'];
+const neuerTab = () => ({shoot:null, view:'overview', images:[], cursor:0,
+                         marked:new Set(), filters:{}, undo:[], job:null, jobSource:null});
+
+function sichern() {
+  if (!S.active) return;
+  const z = S.halde[S.active] ||= neuerTab();
+  for (const k of TABFELDER) z[k] = S[k];
+}
+
+function laden(path) {
+  const z = S.halde[path] ||= neuerTab();
+  for (const k of TABFELDER) S[k] = z[k];
+  S.active = path;
+}
 
 // ---------------------------------------------------------------- Ansichten
 let pending = Promise.resolve();
@@ -76,12 +97,84 @@ function setView(v) {
   return pending;
 }
 
+// Ein Symbol statt eines Wortes: die Leiste ist eng, und der Weg zur Liste ist
+// derselbe wie im Browser das Haus.
+const HAUS = `<svg viewBox="0 0 20 20" class="w-4 h-4" fill="none" stroke="currentColor"
+  stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M3 8.5 10 3l7 5.5V16a1 1 0 0 1-1 1h-3.5v-5h-5v5H4a1 1 0 0 1-1-1z"/></svg>`;
+const KREUZ = `<svg viewBox="0 0 10 10" class="w-2.5 h-2.5" fill="none" stroke="currentColor"
+  stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M1 1l8 8M9 1l-8 8"/></svg>`;
+
+// Rechts im Tab steht, was gerade wichtig ist: der laufende Auftrag, sonst der
+// Stand. Ein Tab ohne beides bleibt still.
+function tabHinweis(path) {
+  const z = S.halde[path];
+  const j = z?.job;
+  if (j) return `<span class="font-mono text-[11px] text-full whitespace-nowrap">${
+    esc(STUFE[j.stage] || j.stage)} ${j.done}/${j.total}</span>`;
+  const c = z?.shoot?.counts;
+  if (!c?.clusters) return '';
+  return `<span class="font-mono text-[11px] text-faint whitespace-nowrap">${c.seen}/${c.clusters}</span>`;
+}
+
+function renderTabs() {
+  const leiste = $('#tabbar');
+  leiste.classList.toggle('hidden', !S.tabs.length);
+  leiste.classList.toggle('flex', S.tabs.length > 0);
+  if (!S.tabs.length) return;
+  leiste.innerHTML = `
+    <button class="btn w-8 h-8 px-0 shrink-0 ${S.view === 'open' ? 'bg-surf2' : ''}"
+            id="tabHome" title="Alle Shootings" aria-label="Alle Shootings">${HAUS}</button>
+    <span class="w-px h-5 bg-line mx-1.5 shrink-0"></span>
+    <div class="flex items-center gap-1 min-w-0 overflow-x-auto">${S.tabs.map(t => {
+      const aktiv = t.path === S.active;
+      const laeuft = S.halde[t.path]?.job;
+      return `<div data-tab-path="${esc(t.path)}" title="${esc(t.path)}"
+           class="group flex items-center gap-2 h-8 pl-3 pr-2 rounded-sm cursor-pointer shrink-0
+                  ${aktiv ? 'bg-bg text-ink shadow-[inset_0_2px_0_0] shadow-hl'
+                          : 'text-dim hover:bg-surf2'}">
+        ${laeuft ? '<span class="w-1.5 h-1.5 rounded-full bg-full shrink-0"></span>' : ''}
+        <span class="text-[13px] ${aktiv ? 'font-medium' : ''} whitespace-nowrap">${esc(t.name)}</span>
+        ${tabHinweis(t.path)}
+        <span data-close class="flex items-center justify-center w-4 h-4 rounded-sm shrink-0
+              text-line2 hover:text-dim hover:bg-surf2">${KREUZ}</span>
+      </div>`;
+    }).join('')}</div>`;
+
+  $('#tabHome').onclick = () => setView('open');
+  leiste.querySelectorAll('[data-tab-path]').forEach(el => {
+    el.onclick = () => wechsle(el.dataset.tabPath);
+    el.querySelector('[data-close]').onclick = e => { e.stopPropagation(); schliesse(el.dataset.tabPath); };
+  });
+}
+
+async function wechsle(path) {
+  if (path === S.active && S.view !== 'open') return;
+  sichern();
+  laden(path);
+  await setView(S.view === 'open' ? 'overview' : S.view);
+}
+
+async function schliesse(path) {
+  try {
+    S.tabs = await api('/api/shoot/close', {method:'POST', body:JSON.stringify({path})}, null);
+  } catch (e) { return toast(e.message); }
+  S.halde[path]?.jobSource?.close();
+  delete S.halde[path];
+  if (path !== S.active) return renderTabs();
+  S.active = null;
+  const naechster = S.tabs[0];
+  if (!naechster) { S.shoot = null; return setView('open'); }
+  laden(naechster.path);
+  await setView(S.view === 'open' ? 'overview' : S.view);
+}
+
 function renderChrome() {
+  renderTabs();
   const s = S.shoot;
   $('#shootName').textContent = s?.open ? s.name : 'fotocull';
   $('#shootPath').textContent = s?.open ? s.path : 'kein Shooting geöffnet';
   $('#btnOverview').classList.toggle('hidden', !s?.open);
-  $('#btnHome').classList.toggle('hidden', !s?.open);
 
   const views = [['grid','Raster','g'],['single','Einzel','e'],['compare','Vergleich','v'],
                  ['highlights','Highlights','H'],['export','Export','']];
@@ -254,11 +347,16 @@ async function waehleOrdner(hinweis) {
 
 async function openShoot(path, view = 'overview') {
   if (!path) return;
+  let shoot;
   try {
-    S.shoot = await api('/api/shoot/open', {method:'POST', body:JSON.stringify({path})});
-    S.images = []; S.cursor = 0; S.marked.clear();
-    setView(view);
-  } catch (e) { $('#inspect').textContent = e.message; }
+    shoot = await api('/api/shoot/open', {method:'POST', body:JSON.stringify({path})}, null);
+  } catch (e) { return void ($('#inspect').textContent = e.message); }
+  sichern();
+  laden(shoot.path);
+  S.shoot = shoot;
+  S.images = []; S.cursor = 0; S.marked = new Set();
+  S.tabs = await api('/api/shoots', {}, null);
+  setView(view);
 }
 
 // ---------------------------------------------------------------- 2 Übersicht
@@ -387,8 +485,9 @@ async function renderOverview() {
 
 // ---------------------------------------------------------------- Aufträge
 function startJob(stage, params) {
+  const tab = S.active;
   api('/api/jobs', {method:'POST', body:JSON.stringify({stage, params})})
-    .then(job => followJob(job.id)).catch(e => toast(e.message));
+    .then(job => followJob(job.id, tab)).catch(e => toast(e.message));
 }
 
 // Fehlerzeilen sind "img-42: keine Antwort im Ergebnis". Gezaehlt statt gelistet.
@@ -419,24 +518,32 @@ function ergebnisSatz(stufe, r) {
 
 // Der Auftrag laeuft im Server, nicht in dieser Seite. Die Ansicht darf
 // gewechselt werden, ohne dass er verloren geht oder unsichtbar wird.
-function followJob(id) {
-  if (S.jobSource) return;
-  const src = S.jobSource = new EventSource(`/api/jobs/${id}/events`);
+function followJob(id, tab = S.active) {
+  const z = S.halde[tab] ||= neuerTab();
+  if (z.jobSource) return;
+  const src = z.jobSource = new EventSource(`/api/jobs/${id}/events`);
+  // Der Auftrag laeuft weiter, auch wenn sein Tab nicht sichtbar ist. Gemalt
+  // wird nur, was gerade vorn liegt; der Rest steht in der Tableiste.
   src.onmessage = ev => {
-    S.job = JSON.parse(ev.data); S.job.id = id;
-    paintJob();
-    refreshShoot().then(renderChrome);
-    if (['fertig','fehler','abgebrochen'].includes(S.job.state)) {
-      src.close(); S.jobSource = null;
-      const ergebnis = S.job.result, stufe = S.job.stage;
-      S.job = null; renderChrome();
-      if (ergebnis) toast(ergebnisSatz(stufe, ergebnis));
+    const job = JSON.parse(ev.data); job.id = id;
+    z.job = job;
+    const vorn = tab === S.active;
+    if (vorn) { S.job = job; paintJob(); refreshShoot().then(renderChrome); }
+    else renderTabs();
+    if (['fertig','fehler','abgebrochen'].includes(job.state)) {
+      src.close(); z.jobSource = null; z.job = null;
+      if (vorn) S.job = null;
+      renderChrome();
+      if (job.result) toast(`${S.tabs.length > 1 ? esc(kurz(tab)) + ': ' : ''}${ergebnisSatz(job.stage, job.result)}`);
+      if (!vorn) return;
       if (S.view === 'overview') renderOverview();
       if (S.view === 'grid') renderGrid();
     }
   };
-  src.onerror = () => { src.close(); S.jobSource = null; };
+  src.onerror = () => { src.close(); z.jobSource = null; };
 }
+
+const kurz = path => S.tabs.find(t => t.path === path)?.name || path;
 
 function paintJob() {
   const j = S.job;
@@ -475,7 +582,7 @@ function tileHtml(img, i) {
   // So ist ohne Lesen sichtbar, was bewertet ist und wie hoch.
   const farbe = img.tier === 'highlight' ? 'bg-hl' : img.tier === 'full' ? 'bg-full' : 'bg-dim';
   return `<div class="tile ${marks}" data-i="${i}">
-    <img loading="lazy" class="w-full h-full object-cover block" src="/api/preview/${img.id}?w=320" alt="">
+    <img loading="lazy" class="w-full h-full object-cover block" src="${mitShoot(`/api/preview/${img.id}?w=320`)}" alt="">
     <div class="absolute top-0 inset-x-0 h-1 bg-[rgba(12,10,9,0.55)]">
       ${note != null ? `<div class="h-1 ${farbe}" style="width:${10*note}%"></div>` : ''}</div>
     <div class="absolute top-1.5 right-1.5 flex items-center gap-1.5">
@@ -575,7 +682,7 @@ function stripHtml(cur) {
       return `<div class="relative w-24 h-16 shrink-0 rounded-sm overflow-hidden cursor-pointer bg-surf2
         ${serie ? 'ring-2 ring-inset ring-hl' : 'opacity-45'} ${i === S.cursor ? 'tile-sel' : ''}"
         data-i="${i}" title="${esc(it.filename)}">
-        <img loading="lazy" class="w-full h-full object-cover block" src="/api/preview/${it.id}?w=160" alt="">
+        <img loading="lazy" class="w-full h-full object-cover block" src="${mitShoot(`/api/preview/${it.id}?w=160`)}" alt="">
         ${it.tier ? `<div class="absolute bottom-0 inset-x-0 h-1 ${
           it.tier === 'highlight' ? 'bg-hl' : it.tier === 'full' ? 'bg-full' : 'bg-line2'}"></div>` : ''}
       </div>`;
@@ -597,7 +704,7 @@ async function renderSingle() {
   $('#main').innerHTML = `<div class="flex grow min-h-0">
     <div class="grow min-w-0 flex flex-col bg-stage">
       <div class="grow min-h-0 flex items-center justify-center p-4">
-        <img class="max-w-full max-h-full object-contain" src="/api/preview/${img.id}?w=1600" alt="">
+        <img class="max-w-full max-h-full object-contain" src="${mitShoot(`/api/preview/${img.id}?w=1600`)}" alt="">
       </div>
       ${stripHtml(img)}
     </div>
@@ -651,7 +758,7 @@ async function renderCompare() {
   const items = await Promise.all(ids.map(id => api(`/api/images/${id}`)));
   $('#main').innerHTML = `<div class="grid grid-cols-2 gap-4 p-6">
     ${items.map(it => `<figure class="m-0 flex flex-col gap-1.5" data-id="${it.id}">
-      <img class="w-full h-[300px] object-contain rounded-sm bg-stage" src="/api/preview/${it.id}?w=900" alt="">
+      <img class="w-full h-[300px] object-contain rounded-sm bg-stage" src="${mitShoot(`/api/preview/${it.id}?w=900`)}" alt="">
       <figcaption class="flex items-center justify-between gap-3">
         <span class="path truncate">${esc(it.filename)}</span>
         <span class="muted whitespace-nowrap">${esc((it.captured_at||'').slice(11))} · ${it.tier||'–'}</span>
@@ -676,7 +783,7 @@ async function renderHighlights() {
     <div class="muted mb-3">Ziehen sortiert um. Diese Reihenfolge steht später im Export.</div>
     <div class="grid gap-5" id="hl" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))">
       ${items.map((it,i) => `<div class="tile tile-highlight" draggable="true" data-id="${it.id}">
-        <img class="w-full h-full object-cover block" src="/api/preview/${it.id}?w=320" alt="">
+        <img class="w-full h-full object-cover block" src="${mitShoot(`/api/preview/${it.id}?w=320`)}" alt="">
         <div class="absolute top-1.5 left-1.5"><div class="badge bg-hl text-ink0">${it.rank ?? i+1}</div></div>
         <div class="tile-bar"><span>${esc((it.captured_at||'').slice(11,16))}</span>
           <span class="truncate">${esc(it.phase||'')}</span></div>
@@ -783,11 +890,17 @@ document.addEventListener('keydown', async (e) => {
 });
 
 $('#btnOverview').onclick = () => setView('overview');
-$('#btnHome').onclick = () => setView('open');
 
 (async () => {
+  S.tabs = await api('/api/shoots', {}, null);
+  for (const t of S.tabs) {                 // laufende Auftraege ueberleben den Reload
+    S.halde[t.path] = neuerTab();
+    if (t.job) { S.halde[t.path].job = t.job; followJob(t.job.id, t.path); }
+  }
+  if (!S.tabs.length) return void setView('open');
+  laden(S.tabs[0].path);
+  renderTabs();                             // steht schon, bevor die Zahlen da sind
   S.shoot = await api('/api/shoot');
-  if (S.shoot.job) followJob(S.shoot.job.id);
-  setView(S.shoot.open ? 'overview' : 'open');
+  setView('overview');
 })();
 </script>

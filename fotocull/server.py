@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -39,30 +39,97 @@ def migrate_recent() -> None:
         shutil.move(str(ALT_RECENT), RECENT)
 
 
+# Die Stufen heissen in der Oberflaeche anders als im Code. Der Server braucht
+# die Namen nur fuer Fehlermeldungen, die der Nutzer liest.
+STUFEN = {"scan": "Einlesen", "cluster": "Serien", "score": "Bewerten",
+          "collect": "Einsammeln", "select": "Auswählen", "export": "Exportieren"}
+
+
 # ------------------------------------------------------------------ Zustand
+
+class Shoot:
+    """Ein offenes Shooting. Alles, was frueher global war, haengt hier dran -
+    mehrere davon leben gleichzeitig, eines je Tab im Fenster."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.cfg: dict = config.load(path)
+        self.on_disk: int | None = None      # ARWs im Ordner, unabhaengig vom Index
+
+    @property
+    def key(self) -> str:
+        return str(self.path)
+
+    def con(self, create: bool = True) -> sqlite3.Connection:
+        return db.connect(self.path, create=create)
+
 
 class State:
     def __init__(self) -> None:
-        self.shoot: Path | None = None
-        self.cfg: dict = config.load()
-        self.on_disk: int | None = None      # ARWs im Ordner, unabhaengig vom Index
+        # Reihenfolge = Reihenfolge der Tabs. dict haelt sie seit 3.7.
+        self.shoots: dict[str, Shoot] = {}
         self.jobs: dict[int, "Job"] = {}
         self.next_job = 1
         self.lock = threading.Lock()
 
-    def con(self, create: bool = True) -> sqlite3.Connection:
-        if self.shoot is None:
-            raise HTTPException(400, "Kein Shooting geöffnet")
-        return db.connect(self.shoot, create=create)
+    def open(self, path: Path) -> Shoot:
+        found = self.shoots.get(str(path))
+        if found is None:
+            found = self.shoots[str(path)] = Shoot(path)
+        return found
+
+    def job_of(self, shoot: Shoot) -> "Job | None":
+        return next((j for j in self.jobs.values()
+                     if j.shoot == shoot.key and j.state == "läuft"), None)
 
 
 state = State()
+
+
+def current(shoot: str | None = Query(None)) -> Shoot:
+    """Jede Anfrage nennt ihr Shooting. Ohne Angabe geht es nur, solange genau
+    eines offen ist - das ist der Weg fuer CLI-Start und Tests."""
+    if shoot:
+        found = state.shoots.get(str(Path(shoot).expanduser().resolve()))
+        if found is None:
+            raise HTTPException(400, "Dieses Shooting ist nicht offen")
+        return found
+    if len(state.shoots) == 1:
+        return next(iter(state.shoots.values()))
+    raise HTTPException(400, "Kein Shooting geöffnet")
+
+
+# Die offenen Tabs ueberleben den Neustart. Nur die Pfade, nichts weiter.
+OPEN = db.STATE / "open.json"
+
+
+def read_open() -> list[str]:
+    try:
+        return json.loads(OPEN.read_text("utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def restore(shoot: Path | None) -> None:
+    """Das Shooting vom Aufruf steht vorn, danach die Tabs von zuletzt.
+    Ordner auf einem nicht gemounteten Volume werden uebersprungen."""
+    if shoot:
+        state.open(shoot.resolve()).con().close()
+    for path in read_open():
+        if Path(path).is_dir():
+            state.open(Path(path))
+
+
+def write_open() -> None:
+    OPEN.parent.mkdir(parents=True, exist_ok=True)
+    OPEN.write_text(json.dumps(list(state.shoots), ensure_ascii=False, indent=1), "utf-8")
 
 
 @dataclass
 class Job:
     id: int
     stage: str
+    shoot: str = ""
     state: str = "läuft"
     done: int = 0
     total: int = 0
@@ -75,7 +142,7 @@ class Job:
 
     def emit(self) -> None:
         payload = {
-            "id": self.id, "stage": self.stage, "state": self.state,
+            "id": self.id, "stage": self.stage, "shoot": self.shoot, "state": self.state,
             "done": self.done, "total": self.total, "current": self.current,
             "notes": self.notes[-20:], "result": self.result, "error": self.error,
         }
@@ -280,41 +347,65 @@ def api_open(body: OpenBody) -> dict:
     found = inspect(path)
     if not found["ok"]:
         raise HTTPException(400, found["reason"])
-    state.shoot = path
-    state.cfg = config.load(path)
-    state.on_disk = found["images"]
-    con = db.connect(path)
-    con.close()
+    shoot = state.open(path)
+    shoot.on_disk = found["images"]
+    shoot.con().close()
     touch_recent(path, path.name, found["images"])
-    return api_shoot()
+    write_open()
+    return api_shoot(shoot)
+
+
+@app.post("/api/shoot/close")
+def api_close(body: OpenBody) -> list[dict]:
+    """Nur aus dem Fenster nehmen. Die Datenbank im Ordner bleibt, wie sie ist."""
+    shoot = state.shoots.get(str(Path(body.path).expanduser().resolve()))
+    if shoot is None:
+        return api_shoots()
+    running = state.job_of(shoot)
+    if running:
+        raise HTTPException(400, f"{STUFEN.get(running.stage, running.stage)} läuft noch")
+    del state.shoots[shoot.key]
+    write_open()
+    return api_shoots()
+
+
+@app.get("/api/shoots")
+def api_shoots() -> list[dict]:
+    """Die Tableiste: welche Shootings offen sind und wo etwas laeuft."""
+    out = []
+    for shoot in state.shoots.values():
+        job = state.job_of(shoot)
+        out.append({
+            "path": shoot.key, "name": shoot.path.name,
+            "available": shoot.path.is_dir(),
+            "job": {"id": job.id, "stage": job.stage, "done": job.done,
+                    "total": job.total} if job else None,
+        })
+    return out
 
 
 @app.post("/api/shoot/adopt")
-def api_adopt(body: AdoptBody) -> dict:
+def api_adopt(body: AdoptBody, shoot: Shoot = Depends(current)) -> dict:
     """Einen verwaisten Zustand an das offene Shooting haengen."""
-    if state.shoot is None:
-        raise HTTPException(400, "Kein Shooting offen")
     try:
-        voriger = db.adopt(state.shoot, body.id)
+        voriger = db.adopt(shoot.path, body.id)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     if voriger:      # der alte Pfad steht sonst als "nicht erreichbar" in der Liste
         entries = [e for e in read_recent() if e.get("path") != voriger]
         RECENT.parent.mkdir(parents=True, exist_ok=True)
         RECENT.write_text(json.dumps(entries, ensure_ascii=False, indent=1), "utf-8")
-    return api_shoot()
+    return api_shoot(shoot)
 
 
 @app.get("/api/shoot")
-def api_shoot() -> dict:
-    if state.shoot is None:
-        return {"open": False, "backends": backends.available()}
-    if state.on_disk is None:
+def api_shoot(shoot: Shoot = Depends(current)) -> dict:
+    if shoot.on_disk is None:
         # Beim Start mit Pfadargument gab es kein Oeffnen, also jetzt einmal zaehlen.
-        state.on_disk = len(index.find_raws(state.shoot, state.cfg))
-    con = state.con()
+        shoot.on_disk = len(index.find_raws(shoot.path, shoot.cfg))
+    con = shoot.con()
     counts = {
-        "on_disk": state.on_disk,
+        "on_disk": shoot.on_disk,
         "images": con.execute("SELECT COUNT(*) FROM image").fetchone()[0],
         "technical": con.execute("SELECT COUNT(*) FROM technical").fetchone()[0],
         "clusters": con.execute("SELECT COUNT(*) FROM cluster").fetchone()[0],
@@ -332,19 +423,19 @@ def api_shoot() -> dict:
     runs = [dict(r) for r in con.execute(
         "SELECT * FROM run ORDER BY id DESC LIMIT 10")]
     con.close()
-    running = next((j for j in state.jobs.values() if j.state == "läuft"), None)
+    running = state.job_of(shoot)
     # Leerer Index und ein verwaister Zustand, der zu den Dateien hier passt:
     # das ist ein verschobener Ordner, kein neues Shooting.
-    orphans = db.match(state.shoot) if not counts["images"] else []
+    orphans = db.match(shoot.path) if not counts["images"] else []
     return {
-        "open": True, "name": state.shoot.name, "path": str(state.shoot),
+        "open": True, "name": shoot.path.name, "path": shoot.key,
         "counts": counts, "phases": phases, "runs": runs, "orphans": orphans,
-        "offline": state.cfg.get("offline", False),
+        "offline": shoot.cfg.get("offline", False),
         "backends": backends.available(),
-        "backend_choice": state.cfg["score"]["backend"],
-        "cluster": state.cfg["cluster"],
+        "backend_choice": shoot.cfg["score"]["backend"],
+        "cluster": shoot.cfg["cluster"],
         "cluster_local": sorted(
-            config.read_table(state.shoot / "fotocull.toml", "cluster")),
+            config.read_table(shoot.path / "fotocull.toml", "cluster")),
         "job": {"id": running.id, "stage": running.stage} if running else None,
     }
 
@@ -354,10 +445,11 @@ def api_images(
     phase: str | None = None, tier: str | None = None, tag: str | None = None,
     verdict: str | None = None, seen: bool | None = None,
     sort: str = "time", limit: int = 2000, offset: int = 0,
+    shoot: Shoot = Depends(current),
 ) -> list[dict]:
     """Liefert alles, was eine Kachel braucht. Ein Nachladen pro Kachel waere bei
     1000 Kacheln eine Kaskade von 1000 Anfragen."""
-    con = state.con()
+    con = shoot.con()
     where, args = ["1=1"], []
     if phase:
         where.append("IFNULL(i.phase,'Hauptordner') = ?"); args.append(phase)
@@ -399,8 +491,8 @@ def api_images(
 
 
 @app.get("/api/images/{image_id}")
-def api_image(image_id: int) -> dict:
-    con = state.con()
+def api_image(image_id: int, shoot: Shoot = Depends(current)) -> dict:
+    con = shoot.con()
     row = con.execute(
         """SELECT i.*, d.tier, d.source, d.rank, s.emotion, s.moment, s.composition,
                   s.tags, t.*
@@ -425,7 +517,7 @@ def api_image(image_id: int) -> dict:
     item = dict(row)
     item["tags"] = json.loads(item.get("tags") or "[]")
     item["siblings"] = siblings
-    item["labels"] = technical.labels_of(item, state.cfg)
+    item["labels"] = technical.labels_of(item, shoot.cfg)
     return item
 
 
@@ -438,14 +530,15 @@ _TRANSPOSE = {
 
 
 @app.get("/api/preview/{image_id}")
-def api_preview(image_id: int, w: int = Query(800)) -> Response:
-    con = state.con()
+def api_preview(image_id: int, w: int = Query(800),
+                shoot: Shoot = Depends(current)) -> Response:
+    con = shoot.con()
     row = con.execute("SELECT preview_sha1, orientation FROM image WHERE id = ?",
                       (image_id,)).fetchone()
     con.close()
     if row is None or not row["preview_sha1"]:
         raise HTTPException(404, "Kein Preview")
-    path = db.cache_dir(state.shoot) / f"{row['preview_sha1']}.jpg"
+    path = db.cache_dir(shoot.path) / f"{row['preview_sha1']}.jpg"
     if not path.exists():
         raise HTTPException(404, "Preview nicht im Cache. `scan` holt ihn nach.")
     op = _TRANSPOSE.get(row["orientation"] or 1)
@@ -464,10 +557,11 @@ def api_preview(image_id: int, w: int = Query(800)) -> Response:
 
 
 @app.put("/api/images/{image_id}/decision")
-def api_decision(image_id: int, body: DecisionBody) -> dict:
+def api_decision(image_id: int, body: DecisionBody,
+                 shoot: Shoot = Depends(current)) -> dict:
     if body.tier not in ("highlight", "full", "out", "clear"):
         raise HTTPException(400, "tier muss highlight, full, out oder clear sein")
-    con = state.con()
+    con = shoot.con()
     if body.tier == "clear":
         # Markierung loeschen: zurueck auf die Entscheidung des Modells.
         con.execute("UPDATE decision SET source='model' WHERE image_id=?", (image_id,))
@@ -487,8 +581,8 @@ def api_decision(image_id: int, body: DecisionBody) -> dict:
 
 
 @app.put("/api/highlights/order")
-def api_order(body: OrderBody) -> dict:
-    con = state.con()
+def api_order(body: OrderBody, shoot: Shoot = Depends(current)) -> dict:
+    con = shoot.con()
     for rank, image_id in enumerate(body.ids, start=1):
         con.execute("UPDATE decision SET rank=?, source='human' WHERE image_id=?",
                     (rank, image_id))
@@ -498,9 +592,9 @@ def api_order(body: OrderBody) -> dict:
 
 
 @app.post("/api/export")
-def api_export(body: ExportBody) -> dict:
-    con = state.con()
-    result = export.run(state.shoot, con, dry_run=body.dry_run)
+def api_export(body: ExportBody, shoot: Shoot = Depends(current)) -> dict:
+    con = shoot.con()
+    result = export.run(shoot.path, con, dry_run=body.dry_run)
     payload = result.as_dict()
     payload["dry_run"] = body.dry_run
     if not body.dry_run:
@@ -525,7 +619,7 @@ def api_export(body: ExportBody) -> dict:
 CLUSTER_LIMITS = {"max_seconds": (float, 0.0, 60.0), "max_hamming": (int, 1, 32)}
 
 
-def apply_cluster_params(params: dict) -> list[str]:
+def apply_cluster_params(shoot: "Shoot | None", params: dict) -> list[str]:
     """Die Regler leben in der globalen Konfiguration. Ein Ordner erbt sie oder
     setzt sie selbst (``scope='shoot'``); beim Zurueckschalten auf global wird
     die oertliche Ausnahme geloescht, sonst wuerde sie den neuen Wert verdecken.
@@ -541,11 +635,11 @@ def apply_cluster_params(params: dict) -> list[str]:
         werte[key] = min(high, max(low, value))
     if not werte:
         return []
-    state.cfg["cluster"].update(werte)
-    if state.shoot is None:
+    if shoot is None:
         return []
+    shoot.cfg["cluster"].update(werte)
 
-    lokal = state.shoot / "fotocull.toml"
+    lokal = shoot.path / "fotocull.toml"
     try:
         if params.get("scope") == "shoot":
             config.save(lokal, "cluster", werte)
@@ -557,15 +651,14 @@ def apply_cluster_params(params: dict) -> list[str]:
     return []
 
 
-def _run_job(job: Job, params: dict) -> None:
-    shoot = state.shoot
-    cfg = state.cfg
-    con = db.connect(shoot)
+def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
+    cfg = shoot.cfg
+    con = shoot.con()
     try:
         if job.stage == "scan":
-            total, notes = index.run(shoot, con, cfg, job.progress)
+            total, notes = index.run(shoot.path, con, cfg, job.progress)
             job.notes += [f"{n.rel_path}: {n.reason}" for n in notes]
-            measured, tnotes = technical.run(shoot, con, cfg, job.progress)
+            measured, tnotes = technical.run(shoot.path, con, cfg, job.progress)
             job.notes += tnotes
             images, groups = cluster.run(con, cfg)
             job.result = {"indexed": total, "measured": measured,
@@ -574,11 +667,11 @@ def _run_job(job: Job, params: dict) -> None:
             images, groups = cluster.run(con, cfg)
             job.result = {"images": images, "clusters": groups}
         elif job.stage == "score":
-            job.result = score.run(shoot, con, cfg, params.get("backend"), job.progress)
+            job.result = score.run(shoot.path, con, cfg, params.get("backend"), job.progress)
         elif job.stage == "collect":
-            job.result = score.collect_batch(shoot, con, cfg, int(params["run_id"]))
+            job.result = score.collect_batch(shoot.path, con, cfg, int(params["run_id"]))
         elif job.stage == "select":
-            job.result = select.run(shoot, con, cfg,
+            job.result = select.run(shoot.path, con, cfg,
                                     int(params.get("highlights", 30)),
                                     int(params.get("full", 550)),
                                     params.get("backend"))
@@ -596,17 +689,17 @@ def _run_job(job: Job, params: dict) -> None:
 
 
 @app.post("/api/jobs")
-def api_job(body: JobBody) -> dict:
-    if state.shoot is None:
-        raise HTTPException(400, "Kein Shooting geöffnet")
-    notes = apply_cluster_params(body.params) if body.stage in ("scan", "cluster") else []
+def api_job(body: JobBody, shoot: Shoot = Depends(current)) -> dict:
+    if state.job_of(shoot):
+        raise HTTPException(400, "In diesem Shooting läuft schon etwas")
+    notes = apply_cluster_params(shoot, body.params) if body.stage in ("scan", "cluster") else []
     with state.lock:
-        job = Job(id=state.next_job, stage=body.stage)
+        job = Job(id=state.next_job, stage=body.stage, shoot=shoot.key)
         job.notes += notes
         state.jobs[job.id] = job
         state.next_job += 1
-    threading.Thread(target=_run_job, args=(job, body.params), daemon=True).start()
-    return {"id": job.id, "stage": job.stage}
+    threading.Thread(target=_run_job, args=(job, shoot, body.params), daemon=True).start()
+    return {"id": job.id, "stage": job.stage, "shoot": job.shoot}
 
 
 @app.get("/api/jobs/{job_id}/events")
@@ -655,8 +748,5 @@ def serve(shoot: Path | None, port: int, open_browser: bool = False) -> None:
     import uvicorn
 
     migrate_recent()
-    if shoot:
-        state.shoot = shoot.resolve()
-        state.cfg = config.load(state.shoot)
-        db.connect(state.shoot).close()
+    restore(shoot)
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

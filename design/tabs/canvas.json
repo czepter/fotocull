@@ -1,0 +1,20 @@
+{
+  "artboards": [
+    { "file": "Main.dc.html", "title": "Variante A · Tabzeile über der Kopfleiste", "x": 0, "y": 0, "w": 1440, "h": 900 },
+    { "file": "VarianteB.dc.html", "title": "Variante B · Tabs in der Kopfleiste", "x": 1560, "y": 0, "w": 1440, "h": 900 },
+    { "file": "VarianteC.dc.html", "title": "Variante C · Seitenleiste", "x": 3120, "y": 0, "w": 1440, "h": 900 }
+  ],
+  "annotations": [
+    { "id": "rahmen", "x": 0, "y": -230, "w": 520,
+      "text": "Mehrere Shootings in einem Fenster.\nDrei Wege, wie die offenen Shootings sichtbar werden. Farben, Schriften und Bedienelemente aus uno.config.mjs, 1:1 aus der App übernommen.\nStatische Entwürfe, nichts ist klickbar." },
+    { "id": "a-fall", "x": 560, "y": -230, "w": 420,
+      "text": "A · Eigene Tabzeile, 40 px, über der bestehenden Kopfleiste.\nDafür: Kopfleiste bleibt wie sie ist, Platz für Zähler je Tab, viele Shootings passen rein.\nDagegen: 40 px weniger Bildfläche, zwei Leisten übereinander." },
+    { "id": "b-fall", "x": 1560, "y": -230, "w": 420,
+      "text": "B · Tabs ersetzen den Namen links in der Kopfleiste.\nDafür: kein Pixel Höhe verloren, eine Leiste.\nDagegen: ab vier Shootings wird es eng, Tabs schrumpfen oder wandern in ein +N-Menü, der Pfad braucht eine eigene dünne Zeile." },
+    { "id": "c-fall", "x": 3120, "y": -230, "w": 440,
+      "text": "C · Seitenleiste, 232 px, dauerhaft links.\nDafür: kein Schließen nötig, Zustand je Shooting sichtbar (Job, Fortschritt), skaliert auf viele Einträge.\nDagegen: 232 px weniger Breite im Raster und im Vergleich — dort, wo es am meisten weh tut." },
+    { "id": "gemeinsam", "x": 1560, "y": 960, "w": 700,
+      "text": "In allen drei Varianten gleich:\n· Home-Icon führt zur Shootings-Liste, das ist keine Ansicht mehr, sondern der Weg zurück.\n· Läuft in einem nicht sichtbaren Shooting ein Job, zeigt der Eintrag einen gelben Punkt und den Fortschritt.\n· Die Fußleiste zeigt den laufenden Job über alle Shootings hinweg, nicht nur den des sichtbaren.\n· Serverseitig heißt das: state.shoot wird zu einem Verzeichnis pro Pfad, jeder Aufruf nennt sein Shooting." }
+  ],
+  "launch": { "view": "canvas" }
+}

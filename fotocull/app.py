@@ -42,9 +42,7 @@ def run(shoot: Path | None = None, port: int | None = None) -> None:
     server.migrate_recent()
     cfg = config.load(shoot)
     port = port or cfg["ui"]["port"]
-    if shoot:
-        server.state.shoot = shoot.resolve()
-        server.state.cfg = cfg
+    server.restore(shoot)
 
     def serve() -> None:
         import uvicorn

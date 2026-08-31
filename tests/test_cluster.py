@@ -39,16 +39,18 @@ def test_regler_werden_begrenzt_und_gecastet(monkeypatch, tmp_path):
     from fotocull import config, server
 
     monkeypatch.setattr(config, "USER_CONFIG", tmp_path / "global.toml")
-    server.state.shoot, server.state.cfg = None, load()
-    server.apply_cluster_params({"max_seconds": "1.5", "max_hamming": 99})
-    assert server.state.cfg["cluster"] == {**load()["cluster"],
-                                           "max_seconds": 1.5, "max_hamming": 32}
+    shoot = tmp_path / "shoot"
+    shoot.mkdir()
+    offen = server.state.open(shoot)
+    server.apply_cluster_params(offen, {"max_seconds": "1.5", "max_hamming": 99})
+    assert offen.cfg["cluster"] == {**load()["cluster"],
+                                    "max_seconds": 1.5, "max_hamming": 32}
 
-    server.apply_cluster_params({})                      # nichts gesetzt: bleibt
-    assert server.state.cfg["cluster"]["max_seconds"] == 1.5
+    server.apply_cluster_params(offen, {})               # nichts gesetzt: bleibt
+    assert offen.cfg["cluster"]["max_seconds"] == 1.5
 
     try:
-        server.apply_cluster_params({"max_hamming": "acht"})
+        server.apply_cluster_params(None, {"max_hamming": "acht"})
     except HTTPException as exc:
         assert exc.status_code == 400
     else:
@@ -61,9 +63,9 @@ def test_regler_landen_global_und_der_ordner_erbt(monkeypatch, tmp_path):
     global_toml, shoot = tmp_path / "global.toml", tmp_path / "shoot"
     shoot.mkdir()
     monkeypatch.setattr(config, "USER_CONFIG", global_toml)
-    server.state.shoot, server.state.cfg = shoot, load()
+    offen = server.state.open(shoot)
 
-    server.apply_cluster_params({"max_seconds": 1.5, "max_hamming": 6})
+    server.apply_cluster_params(offen, {"max_seconds": 1.5, "max_hamming": 6})
     assert config.read_table(global_toml, "cluster") == {"max_seconds": 1.5,
                                                          "max_hamming": 6}
     assert not (shoot / "fotocull.toml").exists()        # erbt, keine Ausnahme
@@ -80,13 +82,13 @@ def test_ordner_setzt_selbst_und_kehrt_zur_vererbung_zurueck(monkeypatch, tmp_pa
     shoot.mkdir()
     (shoot / "fotocull.toml").write_text("# Sportshooting\n[index]\nthreads = 4\n", "utf-8")
     monkeypatch.setattr(config, "USER_CONFIG", global_toml)
-    server.state.shoot, server.state.cfg = shoot, load()
+    offen = server.state.open(shoot)
 
-    server.apply_cluster_params({"max_seconds": 0.5, "max_hamming": 4, "scope": "shoot"})
+    server.apply_cluster_params(offen, {"max_seconds": 0.5, "max_hamming": 4, "scope": "shoot"})
     assert config.read_table(shoot / "fotocull.toml", "cluster")["max_seconds"] == 0.5
     assert config.read_table(global_toml, "cluster") == {}
 
-    server.apply_cluster_params({"max_seconds": 2.0, "max_hamming": 9})
+    server.apply_cluster_params(offen, {"max_seconds": 2.0, "max_hamming": 9})
     assert config.read_table(shoot / "fotocull.toml", "cluster") == {}
     assert config.read_table(global_toml, "cluster")["max_seconds"] == 2.0
     cfg = config.load(shoot)

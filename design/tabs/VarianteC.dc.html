@@ -1,0 +1,158 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400&display=swap">
+  <style>
+    body { margin: 0; font-family: 'IBM Plex Sans', 'Helvetica Neue', Helvetica, sans-serif;
+           -webkit-font-smoothing: antialiased; }
+    a { color: #d9a441; text-decoration: none; }
+    a:hover { color: #e2685c; }
+    .mono { font-family: 'IBM Plex Mono', ui-monospace, Menlo, monospace; }
+  </style>
+</helmet>
+
+<div style="width: 1440px; height: 900px; background: #191714; color: #ece7e0; display: flex; box-sizing: border-box">
+
+  <!-- Seitenleiste mit den offenen Shootings -->
+  <div style="width: 232px; flex-shrink: 0; display: flex; flex-direction: column; background: #1b1917; border-right: 1px solid #35312d">
+
+    <div style="height: 56px; flex-shrink: 0; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid #35312d">
+      <div style="display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 4px; background: #2a2724">
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="#ece7e0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5 10 3l7 5.5V16a1 1 0 0 1-1 1h-3.5v-5h-5v5H4a1 1 0 0 1-1-1z"/></svg>
+      </div>
+      <span style="font-size: 13px; font-weight: 600">Alle Shootings</span>
+    </div>
+
+    <div style="padding: 14px 12px 8px; font-size: 11px; color: #6f675e; letter-spacing: 0.04em">OFFEN</div>
+
+    <div style="display: flex; flex-direction: column; gap: 2px; padding: 0 8px">
+
+      <div style="display: flex; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 4px; background: #2a2724; box-shadow: inset 2px 0 0 0 #e2685c">
+        <div style="min-width: 0; flex-grow: 1">
+          <div style="font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">01 Trauung</div>
+          <div class="mono" style="margin-top: 3px; font-size: 10px; color: #6f675e">42/485 gesichtet</div>
+        </div>
+        <svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="#9c948a" stroke-width="1.6" stroke-linecap="round"><path d="M1 1l8 8M9 1l-8 8"/></svg>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 4px">
+        <span style="width: 7px; height: 7px; border-radius: 50%; background: #d9a441; flex-shrink: 0"></span>
+        <div style="min-width: 0; flex-grow: 1">
+          <div style="font-size: 13px; color: #9c948a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">02 Feier</div>
+          <div class="mono" style="margin-top: 3px; font-size: 10px; color: #d9a441">bewertet 213/612</div>
+        </div>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 4px">
+        <div style="min-width: 0; flex-grow: 1">
+          <div style="font-size: 13px; color: #9c948a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Portraits Anna</div>
+          <div class="mono" style="margin-top: 3px; font-size: 10px; color: #6f675e">exportiert</div>
+        </div>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 9px; padding: 9px 10px; border-radius: 4px">
+        <div style="min-width: 0; flex-grow: 1">
+          <div style="font-size: 13px; color: #9c948a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Standesamt Mai</div>
+          <div class="mono" style="margin-top: 3px; font-size: 10px; color: #6f675e">312 Serien</div>
+        </div>
+      </div>
+
+    </div>
+
+    <div style="padding: 16px 12px 8px; font-size: 11px; color: #6f675e; letter-spacing: 0.04em">ZULETZT</div>
+    <div style="display: flex; flex-direction: column; gap: 2px; padding: 0 8px">
+      <div style="padding: 8px 10px; font-size: 13px; color: #6f675e; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">03 Party</div>
+      <div style="padding: 8px 10px; font-size: 13px; color: #6f675e; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">Hochzeit Lena + Tim</div>
+    </div>
+
+    <span style="flex-grow: 1"></span>
+
+    <div style="padding: 12px 14px; border-top: 1px solid #35312d">
+      <div style="display: flex; align-items: center; justify-content: center; height: 32px; border: 1px solid #443f39; border-radius: 4px; font-size: 13px; color: #9c948a">Ordner öffnen…</div>
+    </div>
+  </div>
+
+  <!-- Arbeitsfläche -->
+  <div style="flex-grow: 1; display: flex; flex-direction: column; min-width: 0">
+
+    <div style="height: 56px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 24px; background: #211f1c; border-bottom: 1px solid #35312d">
+      <div style="min-width: 0">
+        <div style="font-size: 14px; font-weight: 600">01 Trauung</div>
+        <div class="mono" style="font-size: 11px; color: #6f675e; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">/Volumes/share/fotos/50mmfreunde/2026/08 Viola + Chris Hochzeit/01 Trauung</div>
+      </div>
+      <div style="display: flex; align-items: center; gap: 8px">
+        <div style="display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border-radius: 4px; background: #e2685c; color: #1b1310; font-size: 13px; font-weight: 500">Raster <span class="mono" style="font-size: 11px; opacity: 0.6">g</span></div>
+        <div style="display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border: 1px solid #443f39; border-radius: 4px; font-size: 13px">Einzel <span class="mono" style="font-size: 11px; color: #9c948a">e</span></div>
+        <div style="display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border: 1px solid #443f39; border-radius: 4px; font-size: 13px">Vergleich <span class="mono" style="font-size: 11px; color: #9c948a">v</span></div>
+        <div style="display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; border: 1px solid #443f39; border-radius: 4px; font-size: 13px">Highlights <span class="mono" style="font-size: 11px; color: #9c948a">H</span></div>
+        <div style="display: inline-flex; align-items: center; height: 36px; padding: 0 14px; border: 1px solid #443f39; border-radius: 4px; font-size: 13px">Export</div>
+      </div>
+      <div style="display: flex; align-items: center; gap: 12px; flex-shrink: 0">
+        <span class="mono" style="font-size: 11px; color: #6f675e">H 15 · V 87 · 42/485</span>
+        <div style="display: inline-flex; align-items: center; height: 36px; padding: 0 14px; border: 1px solid #443f39; border-radius: 4px; font-size: 13px">Übersicht</div>
+      </div>
+    </div>
+
+    <div style="flex-grow: 1; padding: 28px 24px; display: flex; flex-direction: column; gap: 12px; overflow: hidden">
+
+      <div style="display: flex; align-items: baseline; gap: 12px; margin-bottom: 6px">
+        <span style="font-size: 30px; font-weight: 300">829</span>
+        <span style="font-size: 13px; color: #9c948a">ARW im Ordner · 485 Serien</span>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 16px; padding: 14px 18px; border: 1px solid #35312d; border-radius: 6px; background: #211f1c">
+        <div style="flex-grow: 1">
+          <div style="font-size: 14px">Bewerten</div>
+          <div style="margin-top: 4px; font-size: 12px; color: #9c948a">485 bewertet</div>
+        </div>
+        <div style="display: inline-flex; align-items: center; height: 36px; padding: 0 14px; border: 1px solid #443f39; border-radius: 4px; font-size: 13px">Bewerten</div>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 16px; padding: 14px 18px; border: 1px solid #35312d; border-radius: 6px; background: #211f1c">
+        <div style="flex-grow: 1">
+          <div style="font-size: 14px">Auswählen</div>
+          <div style="margin-top: 4px; font-size: 12px; color: #9c948a">15 Highlights · 87 in der Vollauswahl</div>
+        </div>
+        <div style="display: inline-flex; align-items: center; height: 36px; padding: 0 14px; border: 1px solid #443f39; border-radius: 4px; font-size: 13px">Auswählen</div>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 16px; padding: 14px 18px; border: 1px solid #35312d; border-radius: 6px; background: #211f1c">
+        <div style="flex-grow: 1">
+          <div style="font-size: 14px">Durchsehen</div>
+          <div style="margin-top: 4px; font-size: 12px; color: #9c948a">42 von 485 gesichtet · 0 selbst entschieden</div>
+        </div>
+        <div style="display: inline-flex; align-items: center; height: 36px; padding: 0 14px; border: 1px solid #443f39; border-radius: 4px; font-size: 13px">Durchsehen</div>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 16px; padding: 14px 18px; border: 1px solid #35312d; border-radius: 6px; background: #211f1c">
+        <div style="flex-grow: 1">
+          <div style="font-size: 14px">Exportieren</div>
+          <div style="margin-top: 4px; font-size: 12px; color: #9c948a">XMP-Sidecars neben die ARWs</div>
+        </div>
+        <div style="display: inline-flex; align-items: center; height: 36px; padding: 0 14px; border: 1px solid #443f39; border-radius: 4px; font-size: 13px">Exportieren</div>
+      </div>
+
+    </div>
+
+    <div style="height: 44px; flex-shrink: 0; display: flex; align-items: center; gap: 16px; padding: 0 24px; background: #211f1c; border-top: 1px solid #35312d">
+      <span style="font-size: 12px; color: #9c948a">02 Feier · Bewerten</span>
+      <div style="width: 180px; height: 4px; border-radius: 2px; background: #2a2724; overflow: hidden">
+        <div style="width: 35%; height: 4px; background: #d9a441"></div>
+      </div>
+      <span class="mono" style="font-size: 11px; color: #6f675e">213 von 612</span>
+      <span style="flex-grow: 1"></span>
+      <span style="font-size: 12px; color: #6f675e">4 Shootings offen</span>
+    </div>
+
+  </div>
+
+</div>
+</x-dc>
+</body>
+</html>

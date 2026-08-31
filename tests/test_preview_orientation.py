@@ -24,7 +24,8 @@ def test_preview_wird_nach_orientation_gedreht(tmp_path, monkeypatch):
     ids = {r["filename"]: r["id"] for r in con.execute("SELECT id, filename FROM image")}
     con.close()
 
-    server.state.shoot, server.state.cfg = shoot, cfg
+    server.state.shoots.clear()
+    server.state.open(shoot).cfg = cfg
     client = TestClient(server.app)
     groesse = lambda name: Image.open(io.BytesIO(
         client.get(f"/api/preview/{ids[name]}?w=400").content)).size
