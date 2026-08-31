@@ -63,7 +63,6 @@ CREATE TABLE IF NOT EXISTS score (
   moment        INTEGER,
   composition   INTEGER,
   tags          TEXT,
-  reason        TEXT,
   scored_at     TEXT
 );
 

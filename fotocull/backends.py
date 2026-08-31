@@ -48,7 +48,6 @@ Bewerte jedes Bild in drei Achsen, jeweils 0 bis 10:
 - composition: Bildaufbau, Licht, Hintergrund, Ablenkungen.
 
 tags: nur aus dieser Liste, keine anderen: {tags}
-reason: genau ein Satz auf Deutsch. Er erscheint in der Oberflaeche und muss erklaeren, warum das Bild vorgeschlagen wird.
 
 Du entscheidest nicht ueber Aufnahme oder Ausschluss und bekommst keine technischen Messwerte. Bewerte nur, was du siehst.
 """
@@ -60,7 +59,7 @@ Waehle genau {n} Bilder, die den Tag chronologisch erzaehlen. Bedingungen:
 - keine Szene doppelt: derselbe Moment aus zwei Kameras oder zwei Minuten spaeter ist dieselbe Szene
 - die Reihenfolge ist Teil des Ergebnisses und folgt der Uhrzeit
 {fixed}
-Antworte NUR mit JSON: {{"picks": [{{"id": "<custom_id>", "reason": "ein Satz Deutsch"}}]}} in der gewaehlten Reihenfolge.
+Antworte NUR mit JSON: {{"picks": [{{"id": "<custom_id>"}}]}} in der gewaehlten Reihenfolge.
 """
 
 
@@ -184,8 +183,6 @@ def normalise(raw: object, tags: Sequence[str] = TAGS) -> dict | None:
         if isinstance(tag, str) and tag in tags and tag not in seen:
             seen.append(tag)
     out["tags"] = seen[:6]
-    reason = raw.get("reason")
-    out["reason"] = reason.strip() if isinstance(reason, str) else ""
     return out
 
 
@@ -288,7 +285,7 @@ class ClaudeCliBackend:
                     + "\n".join(lines)
                     + '\n\nAntworte NUR mit einem JSON-Array, ein Objekt je Bild:\n'
                       '[{"file": "01.jpg", "emotion": 0, "moment": 0, "composition": 0, '
-                      '"tags": [], "reason": ""}]'
+                      '"tags": []}]'
                 )
                 text, envelope = self._call(
                     prompt, tmpdir, SCORE_INSTRUCTIONS.format(tags=", ".join(TAGS))
@@ -484,13 +481,12 @@ LOCAL_MODELS = Path.home() / "Library" / "Caches" / "fotocull" / "models"
 LOCAL_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["emotion", "moment", "composition", "tags", "reason"],
+    "required": ["emotion", "moment", "composition", "tags"],
     "properties": {
         "emotion": {"type": "integer", "minimum": 0, "maximum": 10},
         "moment": {"type": "integer", "minimum": 0, "maximum": 10},
         "composition": {"type": "integer", "minimum": 0, "maximum": 10},
         "tags": {"type": "array", "maxItems": 3, "items": {"enum": TAGS}},
-        "reason": {"type": "string", "maxLength": 90},
     },
 }
 
@@ -503,8 +499,7 @@ LOCAL_INSTRUCTIONS = """You cull raw wedding photos for a first selection.
 emotion 0-10: visible feeling. No face 0, neutral face 2, slight smile 4, broad smile 6, open laughter or tears 9.
 moment 0-10: is a story beat happening? Detail shot 2, posed portrait 4, people interacting 6, kiss or ring or cake or first dance 9.
 composition 0-10: framing, light, background. Cluttered background or cut-off subject 3, ordinary snapshot 5, clean background and good light 7, striking 9. Use the whole range.
-tags: only what is clearly visible in this photo, one to three. Do not guess.
-reason: schreibe einen kurzen deutschen Satz ueber dieses Foto."""
+tags: only what is clearly visible in this photo, one to three. Do not guess."""
 
 _local_cache: dict[str, tuple] = {}
 

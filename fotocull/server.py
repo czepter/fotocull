@@ -373,7 +373,7 @@ def api_images(
     rows = con.execute(
         f"""SELECT i.id, i.filename, i.phase, i.captured_at, i.preview_sha1, i.seen_at,
                    d.tier, d.source, d.rank,
-                   s.emotion, s.moment, s.composition, s.tags, s.reason,
+                   s.emotion, s.moment, s.composition, s.tags,
                    t.verdict, t.sharpness, t.face_count, t.face_quality,
                    (SELECT cluster_id FROM cluster_member WHERE image_id = i.id)
                        AS cluster_id,
@@ -403,7 +403,7 @@ def api_image(image_id: int) -> dict:
     con = state.con()
     row = con.execute(
         """SELECT i.*, d.tier, d.source, d.rank, s.emotion, s.moment, s.composition,
-                  s.tags, s.reason, t.*
+                  s.tags, t.*
            FROM image i
            LEFT JOIN decision d ON d.image_id = i.id
            LEFT JOIN score s ON s.image_id = i.id

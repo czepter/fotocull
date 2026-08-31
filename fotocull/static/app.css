@@ -143,7 +143,6 @@
 .border{border-width:1px;}
 .border-b{border-bottom-width:1px;}
 .border-l{border-left-width:1px;}
-.border-l-2{border-left-width:2px;}
 .border-t{border-top-width:1px;}
 .border-full{--un-border-opacity:1;border-color:rgb(217 164 65 / var(--un-border-opacity));}
 .border-line{--un-border-opacity:1;border-color:rgb(53 49 45 / var(--un-border-opacity));}
@@ -169,7 +168,6 @@
 .object-cover{object-fit:cover;}
 .object-contain{object-fit:contain;}
 .p-1{padding:0.25rem;}
-.p-3\.5{padding:0.875rem;}
 .p-4{padding:1rem;}
 .p-4\.5{padding:1.125rem;}
 .p-6{padding:1.5rem;}

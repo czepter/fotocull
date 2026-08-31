@@ -23,7 +23,7 @@ TIER_HIGHLIGHT, TIER_FULL, TIER_OUT = "highlight", "full", "out"
 def candidates(con: sqlite3.Connection) -> list[dict]:
     rows = con.execute(
         """SELECT i.id, i.filename, i.phase, i.captured_at, i.preview_sha1,
-                  s.emotion, s.moment, s.composition, s.tags, s.reason,
+                  s.emotion, s.moment, s.composition, s.tags,
                   t.sharpness, t.face_quality, t.verdict,
                   d.tier AS human_tier, d.source AS decision_source, d.rank AS human_rank
            FROM cluster c
@@ -98,25 +98,25 @@ def _table(rows: list[dict]) -> str:
         lines.append(
             f"img-{row['id']} | {row['captured_at'] or '?'} | {row['phase'] or 'ohne Phase'} | "
             f"e{row.get('emotion') or 0} m{row.get('moment') or 0} k{row.get('composition') or 0} | "
-            f"{tags} | {row.get('reason') or ''}"
+            f"{tags}"
         )
     return "\n".join(lines)
 
 
 def write_decisions(con: sqlite3.Connection, full_ids: list[int],
-                    highlights: list[tuple[int, str]], all_ids: list[int]) -> None:
+                    highlights: list[int], all_ids: list[int]) -> None:
     """Menschliche Entscheidungen bleiben unangetastet - ein erneuter Lauf der
     Stufen 3-4 fasst sie nicht an (Design, Abschnitt 5)."""
     stamp = now()
     human = {
         r["image_id"] for r in con.execute("SELECT image_id FROM decision WHERE source = 'human'")
     }
-    highlight_ids = {i for i, _ in highlights}
+    highlight_ids = set(highlights)
     for image_id in all_ids:
         if image_id in human:
             continue
         if image_id in highlight_ids:
-            tier, rank = TIER_HIGHLIGHT, [i for i, _ in highlights].index(image_id) + 1
+            tier, rank = TIER_HIGHLIGHT, highlights.index(image_id) + 1
         elif image_id in set(full_ids):
             tier, rank = TIER_FULL, None
         else:
@@ -145,14 +145,13 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, highlights: int, full: 
     fixed_rows = [r for r in rows if r.get("decision_source") == "human"
                   and r.get("human_tier") == TIER_HIGHLIGHT]
     remaining = highlights - len(fixed_rows)
-    picks: list[tuple[int, str]] = [
-        (r["id"], r.get("reason") or "von Hand gesetzt")
-        for r in sorted(fixed_rows, key=lambda r: r.get("human_rank") or 0)
+    picks: list[int] = [
+        r["id"] for r in sorted(fixed_rows, key=lambda r: r.get("human_rank") or 0)
     ]
     stats = backends.RunStats(backend="none", model="-")
 
     if remaining > 0:
-        pool = [r for r in ranked if r["id"] not in {p[0] for p in picks}][:cfg["select"]["candidates"]]
+        pool = [r for r in ranked if r["id"] not in set(picks)][:cfg["select"]["candidates"]]
         backend = backends.make(cfg, "select", backend_name)
         fixed = ""
         if fixed_rows:
@@ -172,11 +171,11 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, highlights: int, full: 
         by_id = {f"img-{r['id']}": r for r in pool}
         for pick in chosen:
             row = by_id.get(str(pick.get("id")))
-            if row is not None and row["id"] not in {p[0] for p in picks}:
-                picks.append((row["id"], str(pick.get("reason") or "")))
+            if row is not None and row["id"] not in picks:
+                picks.append(row["id"])
 
     # Highlights gehoeren immer auch in die Galerie.
-    for image_id, _ in picks:
+    for image_id in picks:
         if image_id not in full_ids:
             full_ids.append(image_id)
 

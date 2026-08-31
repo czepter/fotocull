@@ -22,8 +22,8 @@ def test_json_aus_geschwaetziger_antwort():
 
 def test_schema_verstoss_wird_verworfen():
     assert backends.normalise({"emotion": 9, "moment": 4, "composition": 7,
-                               "tags": ["ring", "erfunden"], "reason": " ok "}) == {
-        "emotion": 9, "moment": 4, "composition": 7, "tags": ["ring"], "reason": "ok"}
+                               "tags": ["ring", "erfunden"]}) == {
+        "emotion": 9, "moment": 4, "composition": 7, "tags": ["ring"]}
     assert backends.normalise({"emotion": "viel"}) is None
     assert backends.normalise(["kein Objekt"]) is None
     assert backends.normalise({"emotion": 99, "moment": -3, "composition": 5})["emotion"] == 10
@@ -64,9 +64,9 @@ def _items(tmp_path: Path, n: int) -> list[backends.ScoreItem]:
 def test_cli_ordnet_ueber_den_dateinamen_zu_nicht_ueber_die_position(tmp_path, monkeypatch):
     """Antworten in umgekehrter Reihenfolge muessen korrekt landen."""
     answer = json.dumps([
-        {"file": "03.jpg", "emotion": 3, "moment": 3, "composition": 3, "tags": [], "reason": "c"},
-        {"file": "01.jpg", "emotion": 1, "moment": 1, "composition": 1, "tags": [], "reason": "a"},
-        {"file": "02.jpg", "emotion": 2, "moment": 2, "composition": 2, "tags": [], "reason": "b"},
+        {"file": "03.jpg", "emotion": 3, "moment": 3, "composition": 3, "tags": []},
+        {"file": "01.jpg", "emotion": 1, "moment": 1, "composition": 1, "tags": []},
+        {"file": "02.jpg", "emotion": 2, "moment": 2, "composition": 2, "tags": []},
     ])
     binary = _fake_claude(tmp_path, answer)
 
@@ -78,14 +78,14 @@ def test_cli_ordnet_ueber_den_dateinamen_zu_nicht_ueber_die_position(tmp_path, m
 
     got: dict[str, dict] = {}
     backend.score(_items(tmp_path, 3), lambda r: got.__setitem__(r.custom_id, r.data))
-    assert got["img-1"]["reason"] == "a"
-    assert got["img-2"]["reason"] == "b"
-    assert got["img-3"]["reason"] == "c"
+    assert got["img-1"]["emotion"] == 1
+    assert got["img-2"]["emotion"] == 2
+    assert got["img-3"]["emotion"] == 3
 
 
 def test_cli_meldet_fehlende_antwort_statt_sie_zu_erfinden(tmp_path, monkeypatch):
     answer = json.dumps([{"file": "01.jpg", "emotion": 1, "moment": 1,
-                          "composition": 1, "tags": [], "reason": "a"}])
+                          "composition": 1, "tags": []}])
     binary = _fake_claude(tmp_path, answer)
     cfg = load()
     cfg["score"]["claude_binary"] = str(binary)
@@ -143,7 +143,7 @@ def test_claude_wird_auch_ohne_pfad_in_der_umgebung_gefunden(tmp_path, monkeypat
 def test_doppelte_tags_fliegen_raus():
     """Ein kleines Modell wiederholt denselben Tag, bis die Liste voll ist."""
     data = backends.normalise({"emotion": 5, "moment": 5, "composition": 5,
-                               "tags": ["speech", "speech", "candid"], "reason": "x"})
+                               "tags": ["speech", "speech", "candid"]})
     assert data["tags"] == ["speech", "candid"]
 
 

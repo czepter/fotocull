@@ -59,9 +59,9 @@ def test_auswahl_und_export_schreiben_nur_was_sie_sollen(shoot: Path, monkeypatc
     # Bewertung faelschen, damit Stufe 4 ohne Netz laeuft.
     for n, row in enumerate(con.execute("SELECT representative FROM cluster")):
         con.execute(
-            """INSERT INTO score (image_id, model, emotion, moment, composition, tags, reason, scored_at)
-               VALUES (?, 'test', ?, ?, ?, ?, ?, '2026-08-30')""",
-            (row[0], 9 - n, 8 - n, 7, json.dumps(["ring"]), f"Grund {n}"))
+            """INSERT INTO score (image_id, model, emotion, moment, composition, tags, scored_at)
+               VALUES (?, 'test', ?, ?, ?, ?, '2026-08-30')""",
+            (row[0], 9 - n, 8 - n, 7, json.dumps(["ring"])))
     con.commit()
 
     result = select.run(shoot, con, cfg, highlights=0, full=2)
@@ -111,8 +111,8 @@ def test_menschliche_entscheidung_ueberlebt_einen_zweiten_lauf(shoot: Path, monk
     reps = [r[0] for r in con.execute("SELECT representative FROM cluster ORDER BY representative")]
     for n, image_id in enumerate(reps):
         con.execute(
-            """INSERT INTO score (image_id, model, emotion, moment, composition, tags, reason, scored_at)
-               VALUES (?, 'test', ?, 5, 5, '[]', '', '2026-08-30')""", (image_id, 9 - n))
+            """INSERT INTO score (image_id, model, emotion, moment, composition, tags, scored_at)
+               VALUES (?, 'test', ?, 5, 5, '[]', '2026-08-30')""", (image_id, 9 - n))
 
     # Der Mensch wirft das bestbewertete Bild raus.
     con.execute(
