@@ -37,6 +37,9 @@ def run(shoot: Path | None = None, port: int | None = None) -> None:
             "benutzen und die Oberflaeche im Browser oeffnen."
         ) from exc
 
+    # Diese Huelle startet uvicorn selbst, nicht ueber server.serve(). Der
+    # Umzug der Merkliste haengt also hier mit dran, sonst laeuft er nie.
+    server.migrate_recent()
     cfg = config.load(shoot)
     port = port or cfg["ui"]["port"]
     if shoot:
