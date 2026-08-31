@@ -1,10 +1,23 @@
-"""SQLite-Zustand, der mit dem Shooting wandert (Design, Abschnitt 5)."""
+"""SQLite-Zustand, gebuendelt unter ``~/.fotocull`` (Design, Abschnitt 5).
+
+Frueher lag der Index als ``<shoot>/.fotocull/index.sqlite`` im Shooting-Ordner.
+Das ist gescheitert, sobald der Ordner auf einem Netzlaufwerk liegt: macOS
+verweigert Prozessen ohne die Freigabe fuer Netzwerkbaende jeden Zugriff, und
+dann war nicht nur das Bild unerreichbar, sondern auch alles, was fotocull
+darueber schon wusste. Jetzt liegt der Zustand im Heimatverzeichnis, benannt
+nach dem Hash des Shooting-Pfads. Preis dafuer: wer den Ordner verschiebt,
+verliert die Zuordnung. Deshalb steht der Pfad in ``shoot.txt`` daneben.
+"""
 
 from __future__ import annotations
 
 import hashlib
+import re
+import shutil
 import sqlite3
 from pathlib import Path
+
+STATE = Path.home() / ".fotocull"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS image (
@@ -88,24 +101,136 @@ CREATE INDEX IF NOT EXISTS cluster_member_image ON cluster_member(image_id);
 
 
 def shoot_id(shoot: Path) -> str:
-    """Hash des absoluten Shooting-Pfads, benennt das Preview-Verzeichnis."""
+    """Hash des absoluten Shooting-Pfads, benennt das Zustandsverzeichnis."""
     return hashlib.sha1(str(shoot.resolve()).encode("utf-8")).hexdigest()[:16]
 
 
+def state_dir(shoot: Path) -> Path:
+    return STATE / shoot_id(shoot)
+
+
 def db_path(shoot: Path) -> Path:
-    return shoot / ".fotocull" / "index.sqlite"
+    return state_dir(shoot) / "index.sqlite"
 
 
 def cache_dir(shoot: Path) -> Path:
-    return Path.home() / "Library" / "Caches" / "fotocull" / shoot_id(shoot)
+    return state_dir(shoot) / "previews"
+
+
+def relocate(shoot: Path) -> None:
+    """Alten Zustand einmalig einsammeln: Index aus dem Shooting-Ordner,
+    Previews aus dem Cache-Verzeichnis. Laeuft ins Leere, wenn beides schon
+    umgezogen ist oder der Shooting-Ordner gerade nicht lesbar ist."""
+    ziel = state_dir(shoot)
+    alt_index = shoot / ".fotocull"
+    try:
+        umziehen = (alt_index / "index.sqlite").is_file() and not db_path(shoot).exists()
+    except OSError:                      # Netzlaufwerk nicht erreichbar
+        umziehen = False
+    if umziehen:
+        ziel.mkdir(parents=True, exist_ok=True)
+        # -wal und -shm gehoeren dazu: ohne sie fehlen die letzten Schreibvorgaenge.
+        for datei in sorted(alt_index.glob("index.sqlite*")):
+            shutil.move(str(datei), ziel / datei.name)
+
+    alt_cache = Path.home() / "Library" / "Caches" / "fotocull" / shoot_id(shoot)
+    if alt_cache.is_dir() and not cache_dir(shoot).exists():
+        ziel.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(alt_cache), cache_dir(shoot))
+
+
+
+def _lies(pfad: Path) -> tuple[list[str], int]:
+    """rel_paths und Bewertungszahl aus einem fremden Index, nur lesend."""
+    con = sqlite3.connect(f"file:{pfad}?mode=ro", uri=True)
+    try:
+        rels = [r[0] for r in con.execute("SELECT rel_path FROM image ORDER BY id")]
+        scored = con.execute("SELECT COUNT(*) FROM score").fetchone()[0]
+    finally:
+        con.close()
+    return rels, scored
+
+
+def orphans() -> list[dict]:
+    """Zustaende, deren Shooting-Ordner nicht mehr da ist.
+
+    "Nicht mehr da" heisst auch "gerade nicht eingebunden" - ein Ordner auf
+    einem abgemeldeten Netzlaufwerk sieht genauso aus wie ein verschobener.
+    Deshalb ist das hier nur eine Vorauswahl; welcher Zustand wirklich passt,
+    entscheidet ``match`` am Dateibestand.
+    """
+    out = []
+    if not STATE.is_dir():
+        return out
+    for ordner in sorted(STATE.iterdir()):
+        index = ordner / "index.sqlite"
+        if not index.is_file():
+            continue
+        marke = ordner / "shoot.txt"
+        alt = marke.read_text("utf-8").strip() if marke.is_file() else ""
+        if alt and Path(alt).is_dir():
+            continue
+        try:
+            rels, scored = _lies(index)
+        except sqlite3.Error:
+            continue
+        out.append({"id": ordner.name, "shoot": alt, "images": len(rels),
+                    "scored": scored, "rels": rels})
+    return out
+
+
+def match(shoot: Path, probe: int = 25) -> list[dict]:
+    """Verwaiste Zustaende, die zu diesem Ordner gehoeren koennten.
+
+    Der Abgleich laeuft ueber die Dateien, nicht ueber den Namen: aus dem alten
+    Index werden gleichmaessig verteilte ``rel_path`` gezogen und unter dem
+    neuen Ordner gesucht. Ein umbenannter Ordner mit denselben ARWs trifft
+    damit voll, ein fremdes Shooting mit gleichem Namen gar nicht.
+    """
+    gefunden = []
+    for kandidat in orphans():
+        rels = kandidat.pop("rels")
+        if not rels:
+            continue
+        schritt = max(1, len(rels) // probe)
+        stichprobe = rels[::schritt][:probe]
+        treffer = sum(1 for rel in stichprobe if (shoot / rel).exists())
+        if treffer * 2 <= len(stichprobe):       # weniger als die Haelfte: kein Kandidat
+            continue
+        gefunden.append({**kandidat, "hits": treffer, "probed": len(stichprobe)})
+    gefunden.sort(key=lambda k: (k["hits"] / k["probed"], k["images"]), reverse=True)
+    return gefunden
+
+
+def adopt(shoot: Path, quelle: str) -> str:
+    """Einen verwaisten Zustand auf ``shoot`` umhaengen. Gibt den alten Pfad
+    zurueck. Die Previews wandern mit, sie liegen im selben Ordner."""
+    if not re.fullmatch(r"[0-9a-f]{16}", quelle):
+        raise ValueError(f"Keine Zustands-Kennung: {quelle!r}")
+    alt = STATE / quelle
+    if not (alt / "index.sqlite").is_file():
+        raise ValueError(f"Kein Index unter {alt}")
+    ziel = state_dir(shoot)
+    if ziel.exists():
+        raise ValueError(f"{shoot} hat schon einen Zustand - erst den entfernen")
+    marke = alt / "shoot.txt"
+    voriger = marke.read_text("utf-8").strip() if marke.is_file() else ""
+    alt.rename(ziel)
+    (ziel / "shoot.txt").write_text(f"{shoot}\n", "utf-8")
+    return voriger
 
 
 def connect(shoot: Path, create: bool = True) -> sqlite3.Connection:
+    relocate(shoot)
     path = db_path(shoot)
     if create:
         path.parent.mkdir(parents=True, exist_ok=True)
+        # Der Ordnername ist ein Hash. Ohne diese Datei weiss niemand, wozu er gehoert.
+        (path.parent / "shoot.txt").write_text(f"{shoot}\n", "utf-8")
     elif not path.exists():
-        raise FileNotFoundError(f"Kein Index in {shoot} — erst `fotocull scan` laufen lassen")
+        raise FileNotFoundError(
+            f"Kein Index für {shoot} unter {path.parent} — erst `fotocull scan` laufen lassen"
+        )
     con = sqlite3.connect(path, timeout=30)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")

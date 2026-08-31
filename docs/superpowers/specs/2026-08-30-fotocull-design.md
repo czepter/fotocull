@@ -101,19 +101,37 @@ sondern Voraussetzung.
 
 Zwei Orte, nach Lebensdauer getrennt:
 
-**Zustand — wandert mit dem Shooting.**
-`<shoot>/.fotocull/index.sqlite`, etwa 1–2 MB. Enthält Index, alle
-Messwerte, alle Modellbewertungen, alle menschlichen Entscheidungen. Liegt
-auf dem NAS neben den Bildern, weil hier die teuer erkauften Ergebnisse
-stehen: wird das Shooting verschoben oder archiviert, sind die
-Bewertungen noch da und müssen nicht für Geld neu erzeugt werden.
+**Zustand — im Heimatverzeichnis.**
+`~/.fotocull/<shoot-id>/index.sqlite`, etwa 1–2 MB. Enthält Index, alle
+Messwerte, alle Modellbewertungen, alle menschlichen Entscheidungen.
+`<shoot-id>` ist ein Hash des absoluten Shooting-Pfads; daneben liegt
+`shoot.txt` mit dem Pfad im Klartext, weil ein Hash allein niemandem sagt,
+wozu er gehört.
+
+Ursprünglich lag der Index als `<shoot>/.fotocull/index.sqlite` neben den
+Bildern, damit die teuer erkauften Bewertungen ein Verschieben oder
+Archivieren überleben. Diese Entscheidung ist gekippt: liegt das Shooting
+auf einem SMB-Laufwerk, verweigert macOS jedem Prozess ohne die Freigabe
+für Netzwerkbände den Zugriff — und dann war nicht nur das Bild
+unerreichbar, sondern auch alles, was fotocull darüber schon wusste. Der
+neue Preis dafür: wer den Shooting-Ordner verschiebt, ändert den Hash und
+damit die Zuordnung. Dagegen steht `fotocull relink <shoot>` — es sucht
+unter `~/.fotocull` nach Zuständen, deren Ordner verschwunden ist, und
+gleicht deren `rel_path`-Einträge gegen die Dateien im neuen Ordner ab.
+Passt die Stichprobe, hängt `--von <kennung>` den Zustand um; die
+Oberfläche bietet dasselbe beim Öffnen als Knopf an. Übernommen wird nie
+von selbst: Bewertungen aus einem fremden Shooting wäre man teuer wieder
+los.
 
 **Previews — wegwerfbar.**
-`~/Library/Caches/fotocull/<shoot-id>/<sha1>.jpg`, ~960 MB pro Hochzeit.
+`~/.fotocull/<shoot-id>/previews/<sha1>.jpg`, ~960 MB pro Hochzeit.
 Lokale SSD, weil die UI hier zufällig zugreift und SMB-Latenz das Blättern
 zäh machen würde. Löschbar; ein erneuter Lauf von Stufe 0 stellt sie in
-einer Minute wieder her. `<shoot-id>` ist ein Hash des absoluten
-Shooting-Pfads.
+einer Minute wieder her.
+
+Beim Öffnen eines Shootings zieht `db.relocate()` einen vorhandenen alten
+Index aus `<shoot>/.fotocull/` und alte Previews aus
+`~/Library/Caches/fotocull/` einmalig an den neuen Ort.
 
 ### Schema
 

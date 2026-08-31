@@ -11,3 +11,4 @@ packaging/fotocull.iconset/
 /dist/
 node_modules/
 design/fotocull-shootingliste.html
+.design/*.dc.html

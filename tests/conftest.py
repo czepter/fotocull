@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
+from fotocull import db
+
 
 def make_jpeg(width: int = 1616, height: int = 1080, seed: int = 0,
               faces: int = 0) -> bytes:
@@ -84,6 +86,13 @@ def build_arw(path: Path, preview: bytes, captured: str = "2026:07:12 14:22:07",
     blob += date_bytes + serial_bytes + preview + thumb
     path.write_bytes(blob)
     return path
+
+
+@pytest.fixture(autouse=True)
+def state_im_tmp(tmp_path: Path, monkeypatch) -> None:
+    """Kein Test fasst ``~/.fotocull`` an. Ohne das legt jeder Lauf einen
+    Index fuer sein tmp-Shooting im echten Heimatverzeichnis an."""
+    monkeypatch.setattr(db, "STATE", tmp_path / "state")
 
 
 @pytest.fixture

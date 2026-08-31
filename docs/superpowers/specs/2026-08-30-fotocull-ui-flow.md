@@ -75,11 +75,11 @@ Browser aufsucht: ein Fenster, ein Icon im Dock, kein Terminal.
 
 **Was das löst — und was nicht.** Das Zurückschreiben der XMP-Sidecars
 neben die ARWs war nie das Problem: das tut der Python-Prozess, der schon
-heute die Datenbank in `<shoot>/.fotocull/` anlegt, und kein
+heute die Datenbank unter `~/.fotocull/<shoot-id>/` anlegt, und kein
 Browser-Sandbox steht dazwischen. Was der Browser tatsächlich nicht kann,
 ist der Weg *hinein*: ein `<input webkitdirectory>` liefert Datei-Handles,
 aber keinen absoluten Pfad — und genau den braucht die Pipeline, um
-`.fotocull/` anzulegen und die `<shoot-id>` zu bilden. Die Desktop-Hülle
+die `<shoot-id>` zu bilden und die Bilder zu lesen. Die Desktop-Hülle
 liefert drei Dinge:
 
 1. **Nativer Ordnerdialog** (`NSOpenPanel`) mit echtem Pfad, inklusive
@@ -132,7 +132,7 @@ Ergebnis entscheidet, ob geöffnet wird oder eine Meldung erscheint:
 
 | Befund | Anzeige | Öffnet |
 |---|---|---|
-| `.fotocull/index.sqlite` vorhanden | „2923 Bilder indiziert, bewertet, Auswahl steht" | ja |
+| `~/.fotocull/<shoot-id>/index.sqlite` vorhanden | „2923 Bilder indiziert, bewertet, Auswahl steht" | ja |
 | ARWs, aber keine Datenbank | „2923 ARW gefunden, noch nichts gelaufen" | ja |
 | ARWs nur in Unterordnern | zusätzlich die erkannten Phasen: `01 Trauung`, `02 Mittag`, … | ja |
 | keine ARW | „Keine ARW in diesem Ordner oder darunter" | nein, Dialog bleibt offen |

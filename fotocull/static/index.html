@@ -136,6 +136,8 @@ function shootRow(r, primary) {
         <summary class="list-none cursor-pointer px-1.5 py-1 text-dim hover:text-ink">⋮</summary>
         <div class="absolute right-0 top-7 z-10 card w-56 p-1 flex flex-col items-stretch">
           <button class="btn border-transparent justify-start" data-reveal>Im Finder zeigen</button>
+          ${r.available ? '' : `<button class="btn border-transparent justify-start" data-find>
+            Ordner suchen…</button>`}
           <button class="btn border-transparent justify-start" data-arch="${r.archived ? 0 : 1}">
             ${r.archived ? 'Aus dem Archiv holen' : 'Archivieren'}</button>
           <button class="btn border-transparent justify-start" data-del>Aus der Liste entfernen</button>
@@ -216,6 +218,10 @@ async function renderOpen() {
     el.querySelector('[data-del]').onclick = () => merken(null);
     el.querySelector('[data-reveal]').onclick = () =>
       api('/api/reveal', {method:'POST', body: JSON.stringify({path: pfad})}).catch(e => toast(e.message));
+    // Umgezogenes Shooting: den neuen Ordner zeigen, den Rest macht der
+    // Kandidaten-Abgleich in der Übersicht.
+    const suchen = el.querySelector('[data-find]');
+    if (suchen) suchen.onclick = () => waehleOrdner('Neuen Ort eintippen und öffnen.');
     if (el.dataset.ok !== 'true') return;
     const cta = el.querySelector('[data-cta]');
     if (cta) cta.onclick = e => { e.stopPropagation(); openShoot(pfad, cta.dataset.cta); };
@@ -224,17 +230,19 @@ async function renderOpen() {
 
   $('#btnOpen').onclick = () => openShoot($('#pathInput').value.trim());
   $('#pathInput').onkeydown = e => { if (e.key === 'Enter') $('#btnOpen').click(); };
-  // Im App-Fenster liefert der native Dialog einen echten absoluten Pfad.
-  // Im Browser gibt es den nicht, dort bleibt das Textfeld der Weg.
-  $('#btnPick').onclick = async () => {
-    const pick = window.pywebview?.api?.choose_folder;
-    if (!pick) {
-      $('#pickHint').textContent = 'Pfad hier eintippen.';
-      return $('#pathInput').focus();
-    }
-    const path = await pick();
-    if (path) openShoot(path);
-  };
+  $('#btnPick').onclick = () => waehleOrdner('Pfad hier eintippen.');
+}
+
+// Im App-Fenster liefert der native Dialog einen echten absoluten Pfad.
+// Im Browser gibt es den nicht, dort bleibt das Textfeld der Weg.
+async function waehleOrdner(hinweis) {
+  const pick = window.pywebview?.api?.choose_folder;
+  if (!pick) {
+    $('#pickHint').textContent = hinweis;
+    return $('#pathInput').focus();
+  }
+  const path = await pick();
+  if (path) openShoot(path);
 }
 
 async function openShoot(path, view = 'overview') {
@@ -249,6 +257,26 @@ async function openShoot(path, view = 'overview') {
 // ---------------------------------------------------------------- 2 Übersicht
 async function refreshShoot() { S.shoot = await api('/api/shoot'); }
 
+// Ein Shooting ohne Index, dessen Dateien aber in einem verwaisten Zustand
+// stehen: der Ordner ist umgezogen. Anbieten statt heimlich uebernehmen -
+// Bewertungen aus dem falschen Shooting waeren teuer wieder loszuwerden.
+function fundstelle(orphans) {
+  if (!orphans?.length) return '';
+  const zeile = k => `<div class="row justify-between gap-4 py-1.5">
+      <div class="min-w-0">
+        <div class="text-[13px]">${k.images} Bilder · ${k.scored} bewertet ·
+          ${k.hits} von ${k.probed} Dateien wiedergefunden</div>
+        <div class="path truncate">vorher: ${esc(k.shoot || 'unbekannt')}</div>
+      </div>
+      <button class="btn shrink-0" data-adopt="${esc(k.id)}">Übernehmen</button>
+    </div>`;
+  return `<div class="card p-4 mb-2 flex flex-col gap-1">
+    <div class="text-[15px] font-medium">Dieser Ordner war schon einmal eingelesen</div>
+    <div class="text-[13px] text-dim">Der Zustand liegt noch unter dem alten Pfad.
+      Übernehmen spart das Einlesen und Bewerten.</div>
+    ${orphans.map(zeile).join('')}</div>`;
+}
+
 async function renderOverview() {
   await refreshShoot();
   const c = S.shoot.counts, backendRows = Object.entries(S.shoot.backends);
@@ -262,6 +290,7 @@ async function renderOverview() {
       <div id="job-${key}"></div>`;
 
   $('#main').innerHTML = `<div class="p-6 flex flex-col gap-2.5">
+    ${fundstelle(S.shoot.orphans)}
     <div class="flex items-baseline gap-4 mb-2">
       <div class="font-mono text-2xl">${c.on_disk}</div>
       <div class="text-[13px] text-dim">ARW im Ordner${
@@ -331,6 +360,11 @@ async function renderOverview() {
   paintJob();
 
   const chosen = () => document.querySelector('input[name=backend]:checked')?.value;
+  $('#main').querySelectorAll('[data-adopt]').forEach(el => el.onclick = () =>
+    api('/api/shoot/adopt', {method:'POST', body: JSON.stringify({id: el.dataset.adopt})})
+      .then(shoot => { S.shoot = shoot; renderOverview(); renderChrome();
+                       toast(`${shoot.counts.images} Bilder übernommen`); })
+      .catch(e => toast(e.message)));
   $('#jScan').onclick = () => startJob('scan', {});
   $('#jCluster').onclick = () => startJob('cluster',
       {max_seconds: +$('#nSec').value, max_hamming: +$('#nHam').value,

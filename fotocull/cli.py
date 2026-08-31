@@ -89,6 +89,29 @@ def cmd_export(args) -> int:
     return 0
 
 
+def cmd_relink(args) -> int:
+    """Verschobenes Shooting wieder mit seinem Zustand verbinden."""
+    if args.von:
+        voriger = db.adopt(args.shoot, args.von)
+        print(f"{args.von} hängt jetzt an {args.shoot}"
+              + (f"\n  vorher: {voriger}" if voriger else ""))
+        return 0
+
+    kandidaten = db.match(args.shoot)
+    if not kandidaten:
+        print(f"Kein verwaister Zustand passt zu {args.shoot}.")
+        print("Verwaist heißt: sein Ordner ist weg. Ein Netzlaufwerk, das nur "
+              "gerade nicht eingebunden ist, zählt auch dazu.", file=sys.stderr)
+        return 1
+    print(f"Passt zu {args.shoot}:")
+    for k in kandidaten:
+        print(f"  {k['id']}  {k['hits']}/{k['probed']} Dateien gefunden  "
+              f"{k['images']} Bilder, {k['scored']} bewertet")
+        print(f"      vorher: {k['shoot'] or 'unbekannt'}")
+    print(f"\nÜbernehmen:\n  fotocull relink '{args.shoot}' --von {kandidaten[0]['id']}")
+    return 0
+
+
 def cmd_status(args) -> int:
     con = db.connect(args.shoot, create=False)
     counts = {
@@ -136,6 +159,10 @@ def main(argv: list[str] | None = None) -> int:
         return p
 
     add("scan", cmd_scan, "einlesen, auf Schärfe prüfen, Serien bilden")
+
+    p = add("relink", cmd_relink, "verschobenes Shooting wieder zuordnen")
+    p.add_argument("--von", metavar="KENNUNG",
+                   help="Zustand mit dieser Kennung übernehmen, ohne Rückfrage")
 
     p = add("score", cmd_score, "bewerten")
     p.add_argument("--backend", choices=["api-batch", "api", "claude-cli", "fastvlm"],

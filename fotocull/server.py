@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import queue
+import shutil
 import sqlite3
 import subprocess
 import threading
@@ -26,7 +27,16 @@ from pydantic import BaseModel
 from . import backends, cluster, config, db, export, index, score, select, technical
 
 STATIC = Path(__file__).parent / "static"
-RECENT = Path.home() / "Library" / "Application Support" / "fotocull" / "recent.json"
+RECENT = db.STATE / "recent.json"
+ALT_RECENT = Path.home() / "Library" / "Application Support" / "fotocull" / "recent.json"
+
+
+def migrate_recent() -> None:
+    """Die Liste der offenen Shootings wandert mit unter ``~/.fotocull``.
+    Nur beim Start, damit Tests ihr eigenes RECENT setzen koennen."""
+    if not RECENT.exists() and ALT_RECENT.is_file():
+        RECENT.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(ALT_RECENT), RECENT)
 
 
 # ------------------------------------------------------------------ Zustand
@@ -194,6 +204,10 @@ class OpenBody(BaseModel):
     path: str
 
 
+class AdoptBody(BaseModel):
+    id: str
+
+
 class RecentBody(BaseModel):
     path: str
     archived: bool | None = None      # None = Eintrag aus der Liste werfen
@@ -275,6 +289,22 @@ def api_open(body: OpenBody) -> dict:
     return api_shoot()
 
 
+@app.post("/api/shoot/adopt")
+def api_adopt(body: AdoptBody) -> dict:
+    """Einen verwaisten Zustand an das offene Shooting haengen."""
+    if state.shoot is None:
+        raise HTTPException(400, "Kein Shooting offen")
+    try:
+        voriger = db.adopt(state.shoot, body.id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if voriger:      # der alte Pfad steht sonst als "nicht erreichbar" in der Liste
+        entries = [e for e in read_recent() if e.get("path") != voriger]
+        RECENT.parent.mkdir(parents=True, exist_ok=True)
+        RECENT.write_text(json.dumps(entries, ensure_ascii=False, indent=1), "utf-8")
+    return api_shoot()
+
+
 @app.get("/api/shoot")
 def api_shoot() -> dict:
     if state.shoot is None:
@@ -303,9 +333,12 @@ def api_shoot() -> dict:
         "SELECT * FROM run ORDER BY id DESC LIMIT 10")]
     con.close()
     running = next((j for j in state.jobs.values() if j.state == "läuft"), None)
+    # Leerer Index und ein verwaister Zustand, der zu den Dateien hier passt:
+    # das ist ein verschobener Ordner, kein neues Shooting.
+    orphans = db.match(state.shoot) if not counts["images"] else []
     return {
         "open": True, "name": state.shoot.name, "path": str(state.shoot),
-        "counts": counts, "phases": phases, "runs": runs,
+        "counts": counts, "phases": phases, "runs": runs, "orphans": orphans,
         "offline": state.cfg.get("offline", False),
         "backends": backends.available(),
         "backend_choice": state.cfg["score"]["backend"],
@@ -621,6 +654,7 @@ def api_root() -> FileResponse:
 def serve(shoot: Path | None, port: int, open_browser: bool = False) -> None:
     import uvicorn
 
+    migrate_recent()
     if shoot:
         state.shoot = shoot.resolve()
         state.cfg = config.load(state.shoot)
