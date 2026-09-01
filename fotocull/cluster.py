@@ -109,3 +109,22 @@ def run(con: sqlite3.Connection, cfg: dict) -> tuple[int, int]:
         )
     con.commit()
     return len(rows), len(groups)
+
+
+def singles(con: sqlite3.Connection) -> int:
+    """Ein Cluster je Bild - der Schnellweg fuer fertig sortierte Reportagen.
+
+    Wer aussortiert abliefert, hat die Doubletten schon weg; Serien zu suchen
+    kostet dann nur Zeit. Die Stufen dahinter fragen aber nach Clustern
+    (``score.PICKED``), also bekommt jedes Bild seinen eigenen. Damit bleiben
+    Bewertung, Auswahl, Durchsicht und Export unveraendert.
+    """
+    ids = [r[0] for r in con.execute("SELECT id FROM image ORDER BY id")]
+    con.execute("DELETE FROM cluster_member")
+    con.execute("DELETE FROM cluster")
+    for image_id in ids:
+        cur = con.execute("INSERT INTO cluster (representative) VALUES (?)", (image_id,))
+        con.execute("INSERT INTO cluster_member (cluster_id, image_id) VALUES (?, ?)",
+                    (cur.lastrowid, image_id))
+    con.commit()
+    return len(ids)

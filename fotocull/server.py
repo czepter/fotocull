@@ -44,7 +44,8 @@ def migrate_recent() -> None:
 # die Namen nur fuer Fehlermeldungen, die der Nutzer liest.
 STUFEN = {"scan": "Einlesen", "cluster": "Serien", "shortlist": "Vorauswahl",
           "score": "Bewerten",
-          "collect": "Einsammeln", "select": "Auswählen", "export": "Exportieren"}
+          "collect": "Einsammeln", "select": "Auswählen", "export": "Exportieren",
+          "quick": "Schnellauswahl"}
 
 
 # ------------------------------------------------------------------ Zustand
@@ -172,8 +173,13 @@ def read_recent() -> list[dict]:
 
 def touch_recent(shoot: Path, name: str, count: int) -> None:
     RECENT.parent.mkdir(parents=True, exist_ok=True)
-    entries = [e for e in read_recent() if e.get("path") != str(shoot)]
+    alle = read_recent()
+    # Was am Eintrag haengt, bleibt haengen: der gemerkte Weg (mode) geht sonst
+    # beim naechsten Oeffnen verloren.
+    vorher = next((e for e in alle if e.get("path") == str(shoot)), {})
+    entries = [e for e in alle if e.get("path") != str(shoot)]
     entries.insert(0, {
+        **{k: v for k, v in vorher.items() if k in ("mode", "archived")},
         "path": str(shoot), "name": name, "images": count,
         "opened_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     })
@@ -280,6 +286,24 @@ def verschachtelt(shoot: Path) -> list[dict]:
     return sorted(out, key=lambda e: e["path"])
 
 
+def disk_phases(shoot: Path, cfg: dict) -> list[dict]:
+    """Was in welchem Unterordner liegt, direkt von der Platte gezaehlt.
+
+    Der Schnellweg zeigt die Verteilung, bevor irgendetwas eingelesen ist -
+    aus der Datenbank kaeme sie erst danach.
+    """
+    zahl: dict[str, int] = {}
+    for raw in index.find_raws(shoot, cfg):
+        phase = index.phase_of(raw.relative_to(shoot), cfg) or "Hauptordner"
+        zahl[phase] = zahl.get(phase, 0) + 1
+    return [{"phase": p, "count": n} for p, n in sorted(zahl.items())]
+
+
+def read_mode(shoot: Path) -> str | None:
+    return next((e.get("mode") for e in read_recent()
+                 if e.get("path") == str(shoot)), None)
+
+
 def inspect(path: Path) -> dict:
     """Schnelle Pruefung beim Oeffnen: habe ich den richtigen Ordner erwischt?"""
     if not path.is_dir():
@@ -361,6 +385,29 @@ def api_recent_patch(body: RecentBody) -> list[dict]:
     RECENT.parent.mkdir(parents=True, exist_ok=True)
     RECENT.write_text(json.dumps(entries, ensure_ascii=False, indent=1), "utf-8")
     return api_recent()
+
+
+class ModeBody(BaseModel):
+    path: str
+    mode: str | None = None           # None = nicht mehr merken
+
+
+@app.post("/api/shoot/mode")
+def api_mode(body: ModeBody) -> dict:
+    """Welchen Weg dieser Ordner beim Oeffnen nimmt. Steht in der Merkliste,
+    nicht im Shooting-Ordner - es ist eine Gewohnheit, keine Einstellung."""
+    if body.mode not in (None, "quick", "full"):
+        raise HTTPException(400, "Unbekannter Weg")
+    entries = read_recent()
+    for entry in entries:
+        if entry.get("path") == body.path:
+            if body.mode is None:
+                entry.pop("mode", None)
+            else:
+                entry["mode"] = body.mode
+    RECENT.parent.mkdir(parents=True, exist_ok=True)
+    RECENT.write_text(json.dumps(entries, ensure_ascii=False, indent=1), "utf-8")
+    return {"mode": body.mode}
 
 
 @app.post("/api/reveal")
@@ -540,9 +587,12 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
         "full": con.execute("SELECT COUNT(*) FROM decision WHERE tier='full'").fetchone()[0],
     }
     phases = [
-        {"phase": r["phase"] or "Hauptordner", "count": r["n"]}
+        {"phase": r["phase"] or "Hauptordner", "count": r["n"], "chosen": r["gewaehlt"]}
         for r in con.execute(
-            "SELECT phase, COUNT(*) n FROM image GROUP BY phase ORDER BY phase")
+            """SELECT i.phase, COUNT(*) n,
+                      SUM(CASE WHEN d.tier IN ('full','highlight') THEN 1 ELSE 0 END) gewaehlt
+               FROM image i LEFT JOIN decision d ON d.image_id = i.id
+               GROUP BY i.phase ORDER BY i.phase""")
     ]
     runs = [dict(r) for r in con.execute(
         "SELECT * FROM run ORDER BY id DESC LIMIT 10")]
@@ -556,6 +606,8 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
         "open": True, "name": shoot.path.name, "path": shoot.key,
         "counts": counts, "phases": phases, "runs": runs, "orphans": orphans,
         "nested": nested,
+        "disk_phases": disk_phases(shoot.path, shoot.cfg),
+        "mode": read_mode(shoot.path),
         "offline": shoot.cfg.get("offline", False),
         "backends": backends.available(),
         "backend_choice": shoot.cfg["score"]["backend"],
@@ -860,6 +912,29 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
             images, groups = cluster.run(con, cfg)
             job.result = {"indexed": total, "measured": measured,
                           "images": images, "clusters": groups}
+        elif job.stage == "quick":
+            # Der Schnellweg fuer fertig sortierte Reportagen: kein Clustern,
+            # keine Vorauswahl, keine Schaerfemessung. Was der Fotograf schon
+            # aussortiert hat, muss fotocull nicht noch einmal aussortieren.
+            total, notes = index.run(shoot.path, con, cfg, job.progress)
+            job.notes += [f"{n.rel_path}: {n.reason}" for n in notes]
+            bilder = cluster.singles(con)
+            scored = score.run(shoot.path, con, cfg, params.get("backend"), job.progress)
+            if scored.get("state") == "eingereicht":
+                # Gesammelte Cloud-Bewertung: das Ergebnis kommt spaeter. Ohne
+                # Bewertungen waere die Auswahl leer, also hier Schluss.
+                job.result = {"indexed": total, "images": bilder,
+                              "pending": scored["pending"], "state": "eingereicht"}
+                job.state = "fertig"
+                return
+            gewaehlt = select.run(shoot.path, con, cfg, 0,
+                                  int(params.get("target", 0)),
+                                  params.get("backend"),
+                                  params.get("targets") or None)
+            job.result = {"indexed": total, "images": bilder,
+                          "scored": scored.get("scored", 0),
+                          "errors": scored.get("errors", []),
+                          "full": gewaehlt["full"]}
         elif job.stage == "cluster":
             images, groups = cluster.run(con, cfg)
             job.result = {"images": images, "clusters": groups}

@@ -122,6 +122,24 @@ def full_selection(rows: list[dict], target: int, cfg: dict) -> list[int]:
     return chosen[:target]
 
 
+def per_phase_selection(rows: list[dict], targets: dict[str, int],
+                        cfg: dict) -> list[int]:
+    """Eine Zielzahl je Unterordner statt einer fuer das ganze Shooting.
+
+    Der Schnellweg fragt den Fotografen nach einer Gesamtzahl und verteilt sie
+    vorher sichtbar auf die Unterordner. Jede Phase waehlt danach fuer sich -
+    mit derselben Rollenquote wie sonst, nur eben innerhalb ihres Kontingents.
+    """
+    by_phase: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        by_phase[row["phase"] or "Hauptordner"].append(row)
+
+    chosen: list[int] = []
+    for phase, members in by_phase.items():
+        chosen += full_selection(members, int(targets.get(phase, 0)), cfg)
+    return chosen
+
+
 def sequence(rows: list[dict], chosen: list[int]) -> list[int]:
     """Bringt die Auswahl in Reportage-Reihenfolge: Phasen in ihrer zeitlichen
     Folge, innerhalb einer Phase Establisher zuerst und Klammer zuletzt.
@@ -185,13 +203,15 @@ def write_decisions(con: sqlite3.Connection, full_ids: list[int],
 
 
 def run(shoot: Path, con: sqlite3.Connection, cfg: dict, highlights: int, full: int,
-        backend_name: str | None = None) -> dict:
+        backend_name: str | None = None,
+        targets: dict[str, int] | None = None) -> dict:
     rows = candidates(con)
     if not rows:
         raise ValueError("Keine Repraesentanten - erst `fotocull scan` laufen lassen")
 
     ranked = rank_all(rows, cfg)
-    full_ids = full_selection(rows, full, cfg)
+    full_ids = (per_phase_selection(rows, targets, cfg) if targets
+                else full_selection(rows, full, cfg))
 
     fixed_rows = [r for r in rows if r.get("decision_source") == "human"
                   and r.get("human_tier") == TIER_HIGHLIGHT]

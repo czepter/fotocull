@@ -62,7 +62,8 @@ const ROLLE = {establisher:'Establisher', anchor:'Anker', detail:'Detail',
                bracket:'Klammer'};
 const STUFE = {scan:'Einlesen', cluster:'Serien', shortlist:'Vorauswahl',
                score:'Bewerten', collect:'Einsammeln',
-               select:'Auswählen', export:'Exportieren'};
+               select:'Auswählen', export:'Exportieren',
+               quick:'Schnellauswahl'};
 const BEWERTER = {'api-batch':'Cloud, gesammelt', api:'Cloud, sofort',
                   'claude-cli':'Claude-Abo', fastvlm:'auf diesem Mac'};
 
@@ -74,9 +75,12 @@ const S = { shoot:null, view:'open', tab:'aktiv', images:[], cursor:0, marked:ne
 // Mehrere Shootings gleichzeitig: S ist immer der sichtbare Tab, alles andere
 // liegt in S.halde unter seinem Pfad. Beim Wechsel wird getauscht, nicht neu
 // geladen - Cursor, Filter und Merkliste bleiben so, wie sie waren.
-const TABFELDER = ['shoot','view','images','cursor','marked','filters','undo','job','jobSource'];
+const TABFELDER = ['shoot','view','images','cursor','marked','filters','undo','job','jobSource',
+                   'ziel','verteilung','struktur','ziele','quickEdit'];
 const neuerTab = () => ({shoot:null, view:'overview', images:[], cursor:0,
-                         marked:new Set(), filters:{}, undo:[], job:null, jobSource:null});
+                         marked:new Set(), filters:{}, undo:[], job:null, jobSource:null,
+                         ziel:null, verteilung:null, struktur:null, ziele:null,
+                         quickEdit:false});
 
 function sichern() {
   if (!S.active) return;
@@ -101,7 +105,7 @@ function setView(v) {
     if (S.view !== v) return;
     return ({open:renderOpen, overview:renderOverview, grid:renderGrid, single:renderSingle,
       compare:renderCompare, highlights:renderHighlights, export:renderExport,
-      settings:renderSettings}[v])();
+      settings:renderSettings, weiche:renderWeiche, quick:renderQuick}[v])();
   }).then(renderChrome).catch(e => toast(e.message));
   return pending;
 }
@@ -192,8 +196,12 @@ function renderChrome() {
   $('#btnOverview').classList.toggle('hidden', !s?.open);
   $('#btnSettings').classList.toggle('bg-surf2', S.view === 'settings');
 
-  const views = [['grid','Raster','g'],['single','Einzel','e'],['compare','Vergleich','v'],
-                 ['highlights','Highlights','H'],['export','Export','']];
+  // Im Schnellweg steht statt der fuenf Ansichten der Umschalter: von hier
+  // fuehrt der einzige Weg zurueck in die Stufenliste.
+  const views = S.view === 'quick' || S.view === 'weiche'
+    ? [['quick','Schnellauswahl',''],['overview','Voller Weg','']]
+    : [['grid','Raster','g'],['single','Einzel','e'],['compare','Vergleich','v'],
+       ['highlights','Highlights','H'],['export','Export','']];
   $('#viewSwitch').innerHTML = !s?.open ? '' : views.map(([v,label,key]) =>
     `<button data-view="${v}" class="${S.view===v?'btn-primary':'btn'}">${label}
        ${key ? `<span class="font-mono text-[11px] opacity-60">${key}</span>` : ''}</button>`).join('');
@@ -377,7 +385,17 @@ async function openShoot(path, view = 'overview') {
   S.shoot = shoot;
   S.images = []; S.cursor = 0; S.marked = new Set();
   S.tabs = await api('/api/shoots', {}, null);
-  setView(view);
+  setView(view === 'overview' ? erstAnsicht(shoot) : view);
+}
+
+// Welche Ansicht ein frisch geoeffnetes Shooting bekommt. Die Weiche nur, wo
+// sie eine Frage ist: mehrere Unterordner, noch nichts eingelesen, kein
+// gemerkter Weg. Alles andere geht wie bisher in die Stufenliste.
+function erstAnsicht(shoot) {
+  if (shoot.mode === 'quick') return 'quick';
+  if (shoot.mode === 'full') return 'overview';
+  return !shoot.counts.images && (shoot.disk_phases || []).length > 1
+    ? 'weiche' : 'overview';
 }
 
 // ---------------------------------------------------------------- Einstellungen
@@ -682,6 +700,217 @@ async function renderOverview() {
   $('#jExport').onclick = () => setView('export');
 }
 
+// ------------------------------------------------------- 2b Schnellauswahl
+// Fuer Reportagen, die schon aussortiert abgegeben werden: keine Serien, keine
+// Gruppenvorauswahl, nur eine Zielzahl. Die Struktur der Reportage - die
+// Unterordner - bleibt dabei erhalten, weil sonst das laengste Kapitel die
+// kurzen auffrisst.
+
+// Zielzahl auf die Unterordner verteilen. Groesster Rest, damit die Summe
+// stimmt; kein Unterordner bekommt mehr Plaetze, als er Bilder hat.
+function verteile(phases, ziel, modus) {
+  const gesamt = phases.reduce((s, p) => s + p.count, 0) || 1;
+  const roh = phases.map(p => modus === 'gleich' ? ziel / phases.length
+                                                 : ziel * p.count / gesamt);
+  const aus = roh.map((x, i) => Math.min(Math.floor(x), phases[i].count));
+  let rest = ziel - aus.reduce((s, n) => s + n, 0);
+  const reihe = roh.map((x, i) => [x - Math.floor(x), i])
+                   .sort((a, b) => b[0] - a[0]).map(([, i]) => i);
+  while (rest > 0) {
+    const offen = reihe.filter(i => aus[i] < phases[i].count);
+    if (!offen.length) break;                  // alles voll, weniger geht nicht
+    for (const i of offen) { if (rest <= 0) break; aus[i]++; rest--; }
+  }
+  return Object.fromEntries(phases.map((p, i) => [p.phase, aus[i]]));
+}
+
+function quickPhasen() {
+  const p = S.shoot.disk_phases || [];
+  return p.length ? p : [{phase: 'Hauptordner', count: S.shoot.counts.on_disk}];
+}
+
+async function renderWeiche() {
+  const phasen = quickPhasen();
+  const summe = phasen.reduce((s, p) => s + p.count, 0);
+  const karte = (titel, chip, zeile, knopf, primaer) => `
+    <div class="card p-6 ${primaer ? 'border-hl' : ''}">
+      <div class="flex items-baseline justify-between gap-3">
+        <div class="text-[17px] font-semibold">${titel}</div>${chip}</div>
+      <div class="muted mt-2.5">${zeile}</div>
+      <div class="mt-6">${knopf}</div>
+    </div>`;
+
+  $('#main').innerHTML = `<div class="grow flex flex-col items-center justify-center p-12">
+    <div class="w-full max-w-[900px]">
+      <div class="text-[26px] font-semibold">Wie auswählen?</div>
+      <div class="muted mt-2">${summe} Bilder in ${phasen.length} Unterordnern.</div>
+      <div class="grid grid-cols-2 gap-5 mt-7">
+        ${karte('Schnellauswahl', '<div class="chip chip-on">empfohlen</div>',
+                'Einlesen, Bewerten, Auswählen.',
+                '<button class="btn-primary" id="wQuick">Zielzahl eingeben</button>', true)}
+        ${karte('Voller Weg', '',
+                'Einlesen, Serien, Vorauswahl, Bewerten, Auswählen, Export.',
+                '<button class="btn" id="wFull">Zur Übersicht</button>', false)}
+      </div>
+      <label class="flex items-center gap-2.5 mt-7 text-[13px] text-dim cursor-pointer">
+        <input type="checkbox" id="wMerken">Für diesen Ordner merken</label>
+    </div></div>`;
+  $('#footer').innerHTML = '';
+
+  const geh = async (mode) => {
+    if ($('#wMerken').checked)
+      await api('/api/shoot/mode', {method:'POST',
+        body: JSON.stringify({path: S.shoot.path, mode})}, null).catch(e => toast(e.message));
+    setView(mode === 'quick' ? 'quick' : 'overview');
+  };
+  $('#wQuick').onclick = () => geh('quick');
+  $('#wFull').onclick = () => geh('full');
+}
+
+async function renderQuick() {
+  await refreshShoot();
+  const phasen = quickPhasen();
+  const summe = phasen.reduce((s, p) => s + p.count, 0);
+  const fertig = S.shoot.counts.full > 0 && !S.quickEdit;
+  if (fertig) return renderQuickErgebnis();
+
+  S.ziel ??= Math.min(240, summe);
+  S.verteilung ??= 'menge';
+  S.struktur ??= true;
+  S.ziele = S.struktur ? verteile(phasen, S.ziel, S.verteilung) : {};
+
+  // Runde Zahlen, aber nur solche, die in dieses Shooting passen.
+  const vorschlaege = [100, 150, 240, 400].filter(n => n < summe);
+
+  const zeile = (p) => {
+    const anteil = Math.round(100 * p.count / (summe || 1));
+    return `<div class="listrow" style="display:grid;
+              grid-template-columns:minmax(0,1fr) 96px 120px 96px; gap:16px">
+      <div class="text-sm truncate">${esc(p.phase)}</div>
+      <div class="font-mono text-[13px] text-right">${p.count}</div>
+      <div class="flex items-center gap-2 justify-end">
+        <span class="block w-14 meter"><span class="block h-1 bg-full" style="width:${anteil}%"></span></span>
+        <span class="font-mono text-xs text-dim">${anteil} %</span></div>
+      <input type="number" min="0" max="${p.count}" data-phase="${esc(p.phase)}"
+             class="field h-[30px] w-[68px] ml-auto text-right" value="${S.ziele[p.phase] ?? 0}">
+    </div>`;
+  };
+
+  $('#main').innerHTML = `<div class="p-6 grid gap-8" style="grid-template-columns: 380px minmax(0,1fr)">
+    <div class="flex flex-col gap-5">
+      <div class="card p-5">
+        <div class="text-[13px] font-semibold">Zielfotos</div>
+        <div class="flex items-end gap-3 mt-3.5">
+          <input type="number" id="qZiel" min="1" max="${summe}" value="${S.ziel}"
+                 class="field w-[118px] h-[52px] text-2xl text-right">
+          <span class="path pb-2.5">von ${summe}</span></div>
+        ${vorschlaege.length ? `<div class="flex gap-2 mt-3.5" id="qChips">${
+          vorschlaege.map(n =>
+            `<button class="chip ${n === S.ziel ? 'chip-on' : ''}" data-ziel="${n}">${n}</button>`).join('')}
+        </div>` : ''}
+      </div>
+
+      <div class="card p-5">
+        <label class="flex items-center justify-between gap-4 cursor-pointer">
+          <span class="text-[13px] font-semibold">Reportagestruktur berücksichtigen</span>
+          <input type="checkbox" id="qStruktur" ${S.struktur ? 'checked' : ''}></label>
+        <div class="flex gap-2 mt-4 ${S.struktur ? '' : 'opacity-40'}" id="qModus">
+          <button class="chip ${S.verteilung === 'menge' ? 'chip-on' : ''}" data-modus="menge">nach Bildmenge</button>
+          <button class="chip ${S.verteilung === 'gleich' ? 'chip-on' : ''}" data-modus="gleich">gleich viele</button>
+        </div>
+      </div>
+
+      <div class="card p-5 flex flex-col gap-3.5">
+        <div class="kv"><span class="path">Bewerter</span>
+          <span class="text-[13px] text-ink">${esc(BEWERTER[S.shoot.backend_choice] || 'automatisch gewählt')}</span></div>
+        <div class="kv"><span class="path">Bilder ans Modell</span>
+          <span class="font-mono text-[13px] text-ink">${summe}</span></div>
+      </div>
+    </div>
+
+    <div class="flex flex-col gap-5">
+      <div class="card ${S.struktur ? '' : 'opacity-40'}">
+        <div style="display:grid; grid-template-columns:minmax(0,1fr) 96px 120px 96px; gap:16px"
+             class="px-5 py-3.5 border-b border-line">
+          <div class="path">Unterordner</div>
+          <div class="path text-right">Bilder</div>
+          <div class="path text-right">Anteil</div>
+          <div class="path text-right">Zielfotos</div>
+        </div>
+        ${phasen.map(zeile).join('')}
+        <div style="display:grid; grid-template-columns:minmax(0,1fr) 96px 120px 96px; gap:16px"
+             class="px-5 py-3.5 border-t border-line bg-surf">
+          <div class="text-[13px] text-dim">${phasen.length} Unterordner</div>
+          <div class="font-mono text-[13px] text-right text-dim">${summe}</div>
+          <div class="font-mono text-[13px] text-right text-dim">100 %</div>
+          <div class="font-mono text-[13px] text-right text-full" id="qSumme">${
+            Object.values(S.ziele).reduce((s, n) => s + n, 0) || S.ziel}</div>
+        </div>
+      </div>
+      <div id="job-quick"></div>
+      <div class="flex justify-end">
+        <button class="btn-primary h-10 px-6" id="qStart">Auswahl rechnen</button></div>
+    </div>
+  </div>`;
+  $('#footer').innerHTML = '';
+
+  const neu = (ziel) => { S.ziel = Math.max(1, Math.min(summe, ziel || 1));
+                          S.ziele = null; renderQuick(); };
+  $('#qZiel').onchange = e => neu(+e.target.value);
+  $('#qChips')?.querySelectorAll('[data-ziel]').forEach(b => b.onclick = () => neu(+b.dataset.ziel));
+  $('#qModus').querySelectorAll('[data-modus]').forEach(b => b.onclick = () => {
+    if (!S.struktur) return;
+    S.verteilung = b.dataset.modus; S.ziele = null; renderQuick(); });
+  $('#qStruktur').onchange = e => { S.struktur = e.target.checked; S.ziele = null; renderQuick(); };
+  // Von Hand ueberschreiben: die Summe folgt der Tabelle, nicht umgekehrt.
+  $('#main').querySelectorAll('[data-phase]').forEach(f => f.onchange = () => {
+    S.ziele[f.dataset.phase] = Math.max(0, Math.min(+f.max, +f.value || 0));
+    f.value = S.ziele[f.dataset.phase];
+    $('#qSumme').textContent = Object.values(S.ziele).reduce((s, n) => s + n, 0);
+  });
+  $('#qStart').onclick = () => {
+    S.quickEdit = false;
+    startJob('quick', S.struktur ? {target: S.ziel, targets: S.ziele} : {target: S.ziel});
+  };
+  paintJob();
+}
+
+async function renderQuickErgebnis() {
+  const c = S.shoot.counts;
+  const phasen = S.shoot.phases;
+  $('#main').innerHTML = `<div class="p-6">
+    <div class="flex items-end justify-between gap-6">
+      <div class="text-2xl font-semibold">${c.full} von ${c.images} ausgewählt</div>
+      <div class="flex items-center gap-2.5">
+        <button class="btn" id="qAendern">Zielzahl ändern</button>
+        <button class="btn" id="qExport">Exportieren</button>
+        <button class="btn-primary" id="qGrid">Durchsehen</button></div>
+    </div>
+    <div class="card mt-5 max-w-[900px]">
+      <div style="display:grid; grid-template-columns:minmax(0,1fr) 140px 140px; gap:16px"
+           class="px-5 py-3.5 border-b border-line">
+        <div class="path">Unterordner</div>
+        <div class="path text-right">Bilder</div>
+        <div class="path text-right">Gewählt</div>
+      </div>
+      ${phasen.map(p => `<div class="listrow"
+           style="display:grid; grid-template-columns:minmax(0,1fr) 140px 140px; gap:16px">
+        <div class="text-sm truncate">${esc(p.phase)}</div>
+        <div class="font-mono text-[13px] text-right text-dim">${p.count}</div>
+        <div class="font-mono text-[13px] text-right">${p.chosen}</div></div>`).join('')}
+      <div style="display:grid; grid-template-columns:minmax(0,1fr) 140px 140px; gap:16px"
+           class="px-5 py-3.5 border-t border-line bg-surf">
+        <div class="text-[13px] text-dim">${phasen.length} Unterordner</div>
+        <div class="font-mono text-[13px] text-right text-dim">${c.images}</div>
+        <div class="font-mono text-[13px] text-right text-full">${c.full}</div>
+      </div>
+    </div></div>`;
+  $('#footer').innerHTML = '';
+  $('#qAendern').onclick = () => { S.quickEdit = true; renderQuick(); };
+  $('#qExport').onclick = () => setView('export');
+  $('#qGrid').onclick = () => setView('grid');
+}
+
 // ---------------------------------------------------------------- Aufträge
 function startJob(stage, params) {
   const tab = S.active;
@@ -716,6 +945,11 @@ function ergebnisSatz(stufe, r) {
       (r.errors?.length ? ` · ${r.errors.length} Serien ohne Antwort: ${gruende(r.errors)}` : '');
   if (stufe === 'select')
     return `${r.highlights} Highlights · ${r.full} in der Vollauswahl`;
+  if (stufe === 'quick')
+    return r.state === 'eingereicht'
+      ? `${r.pending} eingereicht. Das Ergebnis kommt später.`
+      : `${r.full} von ${r.images} ausgewählt` +
+        (r.errors?.length ? ` · ${r.errors.length} ohne Bewertung: ${gruende(r.errors)}` : '');
   return Object.entries(r).map(([k,v]) => `${k}: ${v}`).join(' · ').slice(0, 180);
 }
 
@@ -740,6 +974,7 @@ function followJob(id, tab = S.active) {
       if (job.result) toast(`${S.tabs.length > 1 ? esc(kurz(tab)) + ': ' : ''}${ergebnisSatz(job.stage, job.result)}`);
       if (!vorn) return;
       if (S.view === 'overview') renderOverview();
+      if (S.view === 'quick') renderQuick();
       if (S.view === 'grid') renderGrid();
     }
   };
@@ -1126,6 +1361,6 @@ $('#btnSettings').onclick = () => setView(S.view === 'settings'
   laden(S.tabs[0].path);
   renderTabs();                             // steht schon, bevor die Zahlen da sind
   S.shoot = await api('/api/shoot');
-  setView('overview');
+  setView(erstAnsicht(S.shoot));
 })();
 </script>
