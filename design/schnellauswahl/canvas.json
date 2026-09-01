@@ -1,0 +1,68 @@
+{
+  "artboards": [
+    {
+      "file": "Weiche.dc.html",
+      "title": "1 · Weiche beim Öffnen",
+      "x": 0,
+      "y": 0,
+      "w": 1440,
+      "h": 900
+    },
+    {
+      "file": "Main.dc.html",
+      "title": "2 · Zielzahl und Verteilung",
+      "x": 1560,
+      "y": 0,
+      "w": 1440,
+      "h": 900
+    },
+    {
+      "file": "Ergebnis.dc.html",
+      "title": "3 · Nach dem Rechnen",
+      "x": 3120,
+      "y": 0,
+      "w": 1440,
+      "h": 700
+    }
+  ],
+  "annotations": [
+    {
+      "id": "rahmen",
+      "x": 0,
+      "y": -250,
+      "w": 520,
+      "text": "Schnellauswahl für fertig sortierte Reportagen.\nEin eigener Modus statt sechs Stufen: Zielzahl eingeben, Reportagestruktur wahlweise berücksichtigen, rechnen lassen. Serien und Gruppenvorauswahl entfallen.\nFarben, Schriften und Bauteile aus .design/_base.css, 1:1 aus der App.\nStatische Entwürfe, nichts ist klickbar."
+    },
+    {
+      "id": "erkennung",
+      "x": 560,
+      "y": -250,
+      "w": 440,
+      "text": "1 · Die Weiche kommt nur, wenn sie etwas zu sagen hat.\nVorschlag für den Test: mehrere Unterordner UND wenige Aufnahmen im Sekundenabstand, beides aus dem Zeitstempel, vor dem Clustern zu haben.\nPasst der Test nicht, öffnet fotocull wie bisher die Übersicht. Der Umschalter oben bleibt in beiden Wegen sichtbar."
+    },
+    {
+      "id": "zielzahl",
+      "x": 1560,
+      "y": -250,
+      "w": 460,
+      "text": "2 · Eine Zahl, sonst nichts. Highlights kommen im Schnellweg nicht vor: sie kosten einen zweiten Modellaufruf und sind eine andere Frage als „wie viele Bilder liefere ich aus“.\nDie Tabelle ist die Antwort auf „Reportagestruktur berücksichtigen“: Anteil je Unterordner, jede Zielzahl überschreibbar. Schalter aus = reine Rangliste über alle Bilder.\n„gleich viele“ statt „nach Bildmenge“ für Reportagen, deren Kapitel unterschiedlich lang fotografiert, aber gleich wichtig sind."
+    },
+    {
+      "id": "umsetzung",
+      "x": 2060,
+      "y": -250,
+      "w": 480,
+      "text": "Serverseitig ist das wenig Neues:\n· phase = erstes Pfadsegment, gibt es schon (index.phase_of).\n· select.full_selection(rows, target, cfg) rechnet die Phasenquote bereits, die Tabelle zeigt diese Rechnung vorab an.\n· Neu wäre eine Job-Stufe scan → score → select am Stück, plus Zielzahlen je Phase als Parameter.\n· Ohne Vorauswahl geht jedes Bild einzeln ans Modell. Bei 824 aussortierten Bildern gewollt, bei 3000 Rohbildern teuer. Darum die Weiche vorn."
+    },
+    {
+      "id": "ergebnis",
+      "x": 3120,
+      "y": -250,
+      "w": 460,
+      "text": "3 · Nach dem Rechnen. Der Lauf selbst braucht keinen Entwurf, die Fortschrittskarte und der Zähler in der Tableiste gibt es schon.\nOffen: soll „Zielzahl ändern“ neu rechnen (billig, Scores liegen vor) oder neu bewerten (teuer)? Vorschlag: neu rechnen."
+    }
+  ],
+  "launch": {
+    "view": "canvas"
+  }
+}
