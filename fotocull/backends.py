@@ -64,6 +64,8 @@ Im Zweifel anchor - die Rolle beschreibt, was das Bild erzaehlt, nicht wie gut e
 
 tags: nur aus dieser Liste, keine anderen: {tags}
 
+minors: true oder false. true, sobald ein Kind oder eine jugendliche Person im Bild erkennbar ist - auch im Hintergrund, auch angeschnitten, auch von hinten. Das ist eine Beobachtung, keine Bewertung. Im Zweifel true: ein Fotograf kann damit Bilder aus der Auswahl halten, und ein falsches true kostet ihn ein Bild, ein falsches false zeigt ein Kind in einer Auswahl, die keins zeigen soll.
+
 Du entscheidest nicht ueber Aufnahme oder Ausschluss und bekommst keine technischen Messwerte. Bewerte nur, was du siehst.
 """
 
@@ -248,7 +250,24 @@ def normalise(raw: object, tags: Sequence[str] = TAGS) -> dict | None:
         if isinstance(tag, str) and tag in tags and tag not in seen:
             seen.append(tag)
     out["tags"] = seen[:6]
+    out["minors"] = _bool_or_none(raw.get("minors"))
     return out
+
+
+def _bool_or_none(wert: object) -> bool | None:
+    """``None``, wenn das Modell nichts gesagt hat.
+
+    Der Unterschied traegt: eine Bewertung von vor dieser Achse - oder von einem
+    Modell, das das Feld verschluckt - darf nicht als "keine Kinder im Bild"
+    gelesen werden. Die Auswahl faellt dann auf den Tag zurueck, statt stumm
+    durchzulassen."""
+    if isinstance(wert, bool):
+        return wert
+    if isinstance(wert, (int, float)):
+        return bool(wert)
+    if isinstance(wert, str):
+        return wert.strip().lower() in ("true", "ja", "yes", "1")
+    return None
 
 
 # --------------------------------------------------------------------- CLI
@@ -350,7 +369,7 @@ class ClaudeCliBackend:
                     + "\n".join(lines)
                     + '\n\nAntworte NUR mit einem JSON-Array, ein Objekt je Bild:\n'
                       '[{"file": "01.jpg", "emotion": 0, "moment": 0, "composition": 0, '
-                      '"role": "anchor", "tags": []}]'
+                      '"role": "anchor", "tags": [], "minors": false}]'
                 )
                 text, envelope = self._call(prompt, tmpdir, score_system())
 
@@ -587,13 +606,14 @@ LOCAL_MODELS = Path.home() / "Library" / "Caches" / "fotocull" / "models"
 LOCAL_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["emotion", "moment", "composition", "role", "tags"],
+    "required": ["emotion", "moment", "composition", "role", "tags", "minors"],
     "properties": {
         "emotion": {"type": "integer", "minimum": 0, "maximum": 10},
         "moment": {"type": "integer", "minimum": 0, "maximum": 10},
         "composition": {"type": "integer", "minimum": 0, "maximum": 10},
         "role": {"type": "string", "enum": ROLES},
         "tags": {"type": "array", "maxItems": 3, "items": {"enum": TAGS}},
+        "minors": {"type": "boolean"},
     },
 }
 
@@ -607,7 +627,8 @@ emotion 0-10: visible feeling. No face 0, neutral face 2, slight smile 4, broad 
 moment 0-10: is a story beat happening? Detail shot 2, posed portrait 4, people interacting 6, kiss or ring or cake or first dance 9.
 composition 0-10: framing, light, background. Cluttered background or cut-off subject 3, ordinary snapshot 5, clean background and good light 7, striking 9. Use the whole range.
 role: what this photo does in the story. establisher = wide shot of a place, building, room, arrival. anchor = the moment itself, kiss, rings, hug, tears, cake. detail = close-up without action, decoration, shoes, flowers, hands. bracket = a recurring motif that ties a scene together. When unsure, anchor.
-tags: only what is clearly visible in this photo, one to three. Do not guess."""
+tags: only what is clearly visible in this photo, one to three. Do not guess.
+minors: true if a child or a teenager is visible anywhere in the photo, including in the background or only partly in frame. When unsure, true."""
 
 _local_cache: dict[str, tuple] = {}
 

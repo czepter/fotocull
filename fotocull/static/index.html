@@ -76,11 +76,11 @@ const S = { shoot:null, view:'open', tab:'aktiv', images:[], cursor:0, marked:ne
 // liegt in S.halde unter seinem Pfad. Beim Wechsel wird getauscht, nicht neu
 // geladen - Cursor, Filter und Merkliste bleiben so, wie sie waren.
 const TABFELDER = ['shoot','view','images','cursor','marked','filters','undo','job','jobSource',
-                   'ziel','verteilung','struktur','ziele','quickEdit'];
+                   'ziel','verteilung','struktur','ziele','quickEdit','ohneKinder'];
 const neuerTab = () => ({shoot:null, view:'overview', images:[], cursor:0,
                          marked:new Set(), filters:{}, undo:[], job:null, jobSource:null,
                          ziel:null, verteilung:null, struktur:null, ziele:null,
-                         quickEdit:false});
+                         quickEdit:false, ohneKinder:false});
 
 function sichern() {
   if (!S.active) return;
@@ -820,6 +820,15 @@ async function renderQuick() {
         </div>
       </div>
 
+      <div class="card p-5">
+        <label class="flex items-center justify-between gap-4 cursor-pointer">
+          <span class="text-[13px] font-semibold">Kinder und Jugendliche ausschließen</span>
+          <input type="checkbox" id="qMinors" ${S.ohneKinder ? 'checked' : ''}></label>
+        <div class="muted mt-2.5">Bilder, auf denen das Modell ein Kind oder eine
+          jugendliche Person erkennt, kommen nicht in die Auswahl. Bewertet werden sie
+          trotzdem, und in der Durchsicht bleiben sie sichtbar.</div>
+      </div>
+
       <div class="card p-5 flex flex-col gap-3.5">
         <div class="kv"><span class="path">Bewerter</span>
           <span class="text-[13px] text-ink">${esc(BEWERTER[S.shoot.backend_choice] || 'automatisch gewählt')}</span></div>
@@ -862,6 +871,9 @@ async function renderQuick() {
     if (!S.struktur) return;
     S.verteilung = b.dataset.modus; S.ziele = null; renderQuick(); });
   $('#qStruktur').onchange = e => { S.struktur = e.target.checked; S.ziele = null; renderQuick(); };
+  // Kein Neuzeichnen: der Filter aendert die Verteilung nicht, er greift erst
+  // in der Auswahl. Wie viele Bilder er trifft, weiss erst das Modell.
+  $('#qMinors').onchange = e => { S.ohneKinder = e.target.checked; };
   // Von Hand ueberschreiben: die Summe folgt der Tabelle, nicht umgekehrt.
   $('#main').querySelectorAll('[data-phase]').forEach(f => f.onchange = () => {
     S.ziele[f.dataset.phase] = Math.max(0, Math.min(+f.max, +f.value || 0));
@@ -870,7 +882,8 @@ async function renderQuick() {
   });
   $('#qStart').onclick = () => {
     S.quickEdit = false;
-    startJob('quick', S.struktur ? {target: S.ziel, targets: S.ziele} : {target: S.ziel});
+    startJob('quick', {target: S.ziel, exclude_minors: S.ohneKinder,
+                      ...(S.struktur ? {targets: S.ziele} : {})});
   };
   paintJob();
 }
@@ -949,6 +962,7 @@ function ergebnisSatz(stufe, r) {
     return r.state === 'eingereicht'
       ? `${r.pending} eingereicht. Das Ergebnis kommt später.`
       : `${r.full} von ${r.images} ausgewählt` +
+        (r.excluded ? ` · ${r.excluded} mit Kindern ausgeschlossen` : '') +
         (r.errors?.length ? ` · ${r.errors.length} ohne Bewertung: ${gruende(r.errors)}` : '');
   return Object.entries(r).map(([k,v]) => `${k}: ${v}`).join(' · ').slice(0, 180);
 }

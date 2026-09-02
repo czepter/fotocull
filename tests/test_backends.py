@@ -24,7 +24,7 @@ def test_schema_verstoss_wird_verworfen():
     assert backends.normalise({"emotion": 9, "moment": 4, "composition": 7,
                                "role": "detail", "tags": ["ring", "erfunden"]}) == {
         "emotion": 9, "moment": 4, "composition": 7, "role": "detail",
-        "tags": ["ring"]}
+        "tags": ["ring"], "minors": None}
     # Eine erfundene oder fehlende Rolle kostet die Bewertung nicht.
     assert backends.normalise({"emotion": 9, "moment": 4, "composition": 7,
                                "role": "stimmungsbild"})["role"] == "anchor"
@@ -32,6 +32,18 @@ def test_schema_verstoss_wird_verworfen():
     assert backends.normalise({"emotion": "viel"}) is None
     assert backends.normalise(["kein Objekt"]) is None
     assert backends.normalise({"emotion": 99, "moment": -3, "composition": 5})["emotion"] == 10
+
+
+def test_minors_bleibt_offen_wenn_das_modell_schweigt():
+    """Der Filter darf ein fehlendes Feld nicht als "keine Kinder" lesen -
+    sonst laesst eine alte Bewertung stumm alles durch."""
+    achsen = {"emotion": 5, "moment": 5, "composition": 5}
+    assert backends.normalise(achsen)["minors"] is None
+    assert backends.normalise({**achsen, "minors": True})["minors"] is True
+    assert backends.normalise({**achsen, "minors": False})["minors"] is False
+    # Kleine Modelle schreiben den Wert gern als Wort.
+    assert backends.normalise({**achsen, "minors": "true"})["minors"] is True
+    assert backends.normalise({**achsen, "minors": "nein"})["minors"] is False
 
 
 @pytest.fixture(autouse=True)

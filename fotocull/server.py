@@ -930,10 +930,12 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
             gewaehlt = select.run(shoot.path, con, cfg, 0,
                                   int(params.get("target", 0)),
                                   params.get("backend"),
-                                  params.get("targets") or None)
+                                  params.get("targets") or None,
+                                  bool(params.get("exclude_minors")))
             job.result = {"indexed": total, "images": bilder,
                           "scored": scored.get("scored", 0),
                           "errors": scored.get("errors", []),
+                          "excluded": gewaehlt["excluded"],
                           "full": gewaehlt["full"]}
         elif job.stage == "cluster":
             images, groups = cluster.run(con, cfg)

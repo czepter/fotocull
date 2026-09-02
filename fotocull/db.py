@@ -68,6 +68,8 @@ CREATE TABLE IF NOT EXISTS score (
   composition   INTEGER,
   role          TEXT,
   tags          TEXT,
+  -- Kinder oder Jugendliche im Bild. NULL = das Modell hat nichts gesagt.
+  minors        INTEGER,
   scored_at     TEXT
 );
 
@@ -394,3 +396,7 @@ def _migrate(con: sqlite3.Connection) -> None:
         # Bleibt leer, bis das Shooting neu bewertet wird - Stufe 4 liest ein
         # fehlendes Feld als 'anchor' und waehlt dann wie vor der Rollenachse.
         con.execute("ALTER TABLE score ADD COLUMN role TEXT")
+    if have and "minors" not in have:
+        # Bleibt ebenfalls leer. Der Filter faellt fuer diese Bewertungen auf
+        # den Tag 'child' zurueck, statt sie stumm durchzulassen.
+        con.execute("ALTER TABLE score ADD COLUMN minors INTEGER")

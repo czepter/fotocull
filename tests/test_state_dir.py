@@ -177,3 +177,32 @@ def test_unter_shooting_wird_uebernommen(tmp_path, monkeypatch):
 
     with pytest.raises(ValueError):
         db.merge(unter, ober)                     # nur von unten nach oben
+
+
+def test_alte_bewertungstabelle_bekommt_die_neuen_spalten(tmp_path, monkeypatch):
+    """Ein Shooting von vor der Rollen- und der Filterachse muss weiterlaufen.
+    Ohne die Wanderung bricht jeder Zugriff auf score mit "no such column"."""
+    monkeypatch.setattr(db, "STATE", tmp_path / "state")
+    shoot = tmp_path / "shoot"
+    shoot.mkdir()
+
+    con = db.connect(shoot)
+    con.execute("INSERT INTO image (id, rel_path, filename) VALUES (1, 'a.ARW', 'a.ARW')")
+    con.execute("""INSERT INTO score (image_id, model, emotion, moment, composition,
+                                      tags, scored_at)
+                   VALUES (1, 'alt', 8, 7, 6, '["child"]', '2026-01-01')""")
+    con.commit()
+    for spalte in ("role", "minors"):                 # Stand vor den zwei Achsen
+        con.execute(f"ALTER TABLE score DROP COLUMN {spalte}")
+    con.commit()
+    con.close()
+
+    con = db.connect(shoot)
+    spalten = {r["name"] for r in con.execute("PRAGMA table_info(score)")}
+    assert {"role", "minors"} <= spalten
+    zeile = con.execute("SELECT emotion, role, minors, tags FROM score").fetchone()
+    # Leer, nicht falsch: die Auswahl liest daraus "unbekannt" und faellt fuer
+    # den Kinderfilter auf den Tag zurueck.
+    assert (zeile["emotion"], zeile["role"], zeile["minors"]) == (8, None, None)
+    assert zeile["tags"] == '["child"]'
+    con.close()

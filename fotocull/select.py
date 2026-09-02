@@ -31,10 +31,27 @@ def role_of(row: dict) -> str:
     return row.get("role") or "anchor"
 
 
+def shows_minors(row: dict) -> bool:
+    """Sind Kinder oder Jugendliche im Bild?
+
+    Das Modell beantwortet das seit der Filterachse direkt. Aeltere Bewertungen
+    haben das Feld nicht; fuer die bleibt der Tag ``child`` - ungenauer, weil
+    das Modell nur bis zu drei Tags vergibt und ein Kind im Gruppenbild dabei
+    untergehen kann. Ein Shooting, dessen Bewertung von vorher stammt, sollte
+    fuer den Filter neu bewertet werden.
+    """
+    if row.get("minors") is not None:
+        return bool(row["minors"])
+    try:
+        return "child" in json.loads(row.get("tags") or "[]")
+    except (TypeError, ValueError):
+        return False
+
+
 def candidates(con: sqlite3.Connection) -> list[dict]:
     rows = con.execute(
         f"""SELECT i.id, i.filename, i.phase, i.captured_at, i.preview_sha1,
-                  s.emotion, s.moment, s.composition, s.role, s.tags,
+                  s.emotion, s.moment, s.composition, s.role, s.tags, s.minors,
                   t.sharpness, t.face_quality, t.verdict,
                   d.tier AS human_tier, d.source AS decision_source, d.rank AS human_rank
            FROM ({PICKED}) k
@@ -65,7 +82,7 @@ def total_score(row: dict, cfg: dict, max_sharp: float) -> float:
 
 
 def rank_all(rows: list[dict], cfg: dict) -> list[dict]:
-    max_sharp = max((r.get("sharpness") or 0.0) for r in rows) or 1.0
+    max_sharp = max((r.get("sharpness") or 0.0 for r in rows), default=0.0) or 1.0
     for row in rows:
         row["total"] = total_score(row, cfg, max_sharp)
     return sorted(rows, key=lambda r: r["total"], reverse=True)
@@ -204,16 +221,21 @@ def write_decisions(con: sqlite3.Connection, full_ids: list[int],
 
 def run(shoot: Path, con: sqlite3.Connection, cfg: dict, highlights: int, full: int,
         backend_name: str | None = None,
-        targets: dict[str, int] | None = None) -> dict:
+        targets: dict[str, int] | None = None,
+        exclude_minors: bool = False) -> dict:
     rows = candidates(con)
     if not rows:
         raise ValueError("Keine Repraesentanten - erst `fotocull scan` laufen lassen")
 
-    ranked = rank_all(rows, cfg)
-    full_ids = (per_phase_selection(rows, targets, cfg) if targets
-                else full_selection(rows, full, cfg))
+    # Ausgeschlossene Bilder fallen nur aus der Wahl, nicht aus dem Shooting:
+    # sie bleiben in ``rows`` und bekommen unten die Stufe 'out'. In der
+    # Durchsicht sind sie damit weiter sichtbar, im Export nicht.
+    pool = [r for r in rows if not (exclude_minors and shows_minors(r))]
+    ranked = rank_all(pool, cfg)
+    full_ids = (per_phase_selection(pool, targets, cfg) if targets
+                else full_selection(pool, full, cfg))
 
-    fixed_rows = [r for r in rows if r.get("decision_source") == "human"
+    fixed_rows = [r for r in pool if r.get("decision_source") == "human"
                   and r.get("human_tier") == TIER_HIGHLIGHT]
     remaining = highlights - len(fixed_rows)
     picks: list[int] = [
@@ -255,4 +277,5 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, highlights: int, full: 
     run_id = start_run(con, "select", stats, len(rows), "läuft")
     finish_run(con, run_id, stats, len(picks))
     return {"highlights": len(picks[:highlights]), "full": len(full_ids),
-            "candidates": len(rows), "backend": stats.backend, "billed": stats.billed}
+            "candidates": len(rows), "excluded": len(rows) - len(pool),
+            "backend": stats.backend, "billed": stats.billed}
