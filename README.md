@@ -1,9 +1,9 @@
 # fotocull
 
-Vorauswahl für Hochzeits-Shootings: aus 2500–3500 ARW werden ein Vorschlag für
-20–40 Highlights und einer für 400–700 Bilder der Vollauswahl. Das Ergebnis
-landet als XMP-Sidecar neben den ARWs, sodass Lightroom es beim Import
-übernimmt.
+Vorauswahl für Hochzeits-Shootings: aus 2500–3500 Raws (ARW, CR2, CR3, DNG)
+werden ein Vorschlag für 20–40 Highlights und einer für 400–700 Bilder der
+Vollauswahl. Das Ergebnis landet als XMP-Sidecar neben den Raws, sodass
+Lightroom es beim Import übernimmt.
 
 Entwurf: [docs/superpowers/specs/2026-08-30-fotocull-design.md](docs/superpowers/specs/2026-08-30-fotocull-design.md),
 Oberfläche: [docs/superpowers/specs/2026-08-30-fotocull-ui-flow.md](docs/superpowers/specs/2026-08-30-fotocull-ui-flow.md).

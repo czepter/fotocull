@@ -314,7 +314,7 @@ def inspect(path: Path) -> dict:
     except PermissionError as exc:
         return {"ok": False, "reason": f"nicht lesbar: {exc}"}
     if not raws:
-        return {"ok": False, "reason": "Keine ARW in diesem Ordner oder darunter."}
+        return {"ok": False, "reason": "Kein Raw (ARW, CR2, CR3, DNG) in diesem Ordner oder darunter."}
     phases = sorted({index.phase_of(p.relative_to(path), cfg) or "Hauptordner" for p in raws})
     return {
         "ok": True, "images": len(raws), "phases": phases,

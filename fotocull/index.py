@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
-from . import arw
+from . import raw
 from .db import cache_dir
 
 
@@ -21,11 +21,11 @@ class Note:
 
 
 def find_raws(shoot: Path, cfg: dict) -> list[Path]:
-    """Alle ARWs unterhalb des Shootings, ohne die Ordner, die nichts beitragen."""
+    """Alle Raws unterhalb des Shootings, ohne die Ordner, die nichts beitragen."""
     skip = tuple(cfg["index"]["skip_folder_prefixes"])
     out: list[Path] = []
     for path in sorted(shoot.rglob("*")):
-        if path.is_dir() or path.suffix.upper() != ".ARW":
+        if path.is_dir() or path.suffix.upper() not in raw.RAW_SUFFIXES:
             continue
         rel = path.relative_to(shoot)
         if any(part.startswith(skip) or part == ".fotocull" for part in rel.parts[:-1]):
@@ -51,15 +51,15 @@ def _index_one(shoot: Path, path: Path, cfg: dict, cache: Path) -> tuple[dict, N
         "filename": path.name,
         "phase": phase_of(rel, cfg),
         "captured_at": None,
-        "camera_serial": arw.serial_from_filename(path.name),
+        "camera_serial": raw.serial_from_filename(path.name),
         "preview_sha1": None,
         "width": None,
         "height": None,
         "orientation": None,
     }
     try:
-        info = arw.read(path)
-    except (arw.NotARawError, OSError) as exc:
+        info = raw.read(path)
+    except (raw.NotARawError, OSError) as exc:
         return row, Note(str(rel), f"nicht lesbar: {exc}")
 
     row["captured_at"] = info.captured_at

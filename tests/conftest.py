@@ -115,3 +115,175 @@ def shoot(tmp_path: Path) -> Path:
         build_arw(root / "02 Sektempfang" / f"ILCE-7M4_06644679_DSC0510{i}.ARW",
                   make_jpeg(seed=20 + i * 9), f"2026:07:12 15:1{i}:00")
     return root
+
+
+# --- Canon und Adobe -------------------------------------------------------
+# CR2 und DNG sind ebenfalls TIFF, legen den Preview aber als Bildstreifen ab.
+# Beide Bauten enthalten deshalb absichtlich ein zweites, groesseres "JPEG" mit
+# Photometric CFA: das sind die Sensordaten, und der Parser muss sie liegen
+# lassen. Ohne diese Falle wuerde der Test einen kaputten Parser bestehen.
+
+def _ifd(entries: list[tuple[int, int, int, int]], next_off: int, bo: str = "<") -> bytes:
+    out = struct.pack(bo + "H", len(entries))
+    for tag, typ, count, value in sorted(entries):
+        out += struct.pack(bo + "HHII", tag, typ, count, value)
+    return out + struct.pack(bo + "I", next_off)
+
+
+def _ifd_size(n: int) -> int:
+    return 2 + 12 * n + 4
+
+
+def _sensor_blob(laenge: int) -> bytes:
+    """Verlustfreies JPEG, wie es Canon und Adobe fuer die Sensordaten nutzen:
+    faengt genau wie ein Preview mit SOI an, SOF3 statt SOF0."""
+    return b"\xff\xd8\xff\xc3" + b"\x11" * (laenge - 4)
+
+
+def build_cr2(path: Path, preview: bytes, captured: str = "2026:07:12 14:22:07",
+              serial: str = "042021000123", orientation: int = 1,
+              model: str = "Canon EOS 5D Mark IV") -> Path:
+    """IFD0 traegt den grossen Preview als Streifen, IFD1 den Thumbnail,
+    IFD3 die Sensordaten. Genau der Aufbau einer echten CR2."""
+    bo = "<"
+    thumb = make_jpeg(160, 120, 9)
+    sensor = _sensor_blob(len(preview) * 2)
+
+    off0 = 8
+    off1 = off0 + _ifd_size(7)
+    off3 = off1 + _ifd_size(2)
+    off_exif = off3 + _ifd_size(4)
+    data = off_exif + _ifd_size(2)
+
+    model_b = model.encode("ascii") + b"\x00"
+    date_b = captured.encode("ascii") + b"\x00"
+    serial_b = serial.encode("ascii") + b"\x00"
+    off_model = data
+    off_date = off_model + len(model_b)
+    off_serial = off_date + len(date_b)
+    off_preview = off_serial + len(serial_b)
+    off_thumb = off_preview + len(preview)
+    off_sensor = off_thumb + len(thumb)
+
+    blob = struct.pack(bo + "2sHI", b"II", 42, 8)
+    blob += _ifd([
+        (0x0110, 2, len(model_b), off_model),
+        (0x0112, 3, 1, orientation),
+        (0x0103, 3, 1, 6),                     # Compression: altes JPEG
+        (0x0106, 3, 1, 6),                     # Photometric: YCbCr
+        (0x0111, 4, 1, off_preview),           # StripOffsets
+        (0x0117, 4, 1, len(preview)),          # StripByteCounts
+        (0x8769, 4, 1, off_exif),
+    ], off1, bo)
+    blob += _ifd([
+        (0x0201, 4, 1, off_thumb),
+        (0x0202, 4, 1, len(thumb)),
+    ], off3, bo)
+    blob += _ifd([
+        (0x0103, 3, 1, 6),
+        (0x0106, 3, 1, 32803),                 # Photometric: CFA, also Sensor
+        (0x0111, 4, 1, off_sensor),
+        (0x0117, 4, 1, len(sensor)),
+    ], 0, bo)
+    blob += _ifd([
+        (0x9003, 2, len(date_b), off_date),
+        (0xA431, 2, len(serial_b), off_serial),
+    ], 0, bo)
+    assert len(blob) == data, (len(blob), data)
+    blob += model_b + date_b + serial_b + preview + thumb + sensor
+    path.write_bytes(blob)
+    return path
+
+
+def build_dng(path: Path, preview: bytes, captured: str = "2026:07:12 14:22:07",
+              serial: str = "A72K01234", orientation: int = 1,
+              model: str = "ILCE-7M4") -> Path:
+    """IFD0 verweist auf zwei SubIFDs: Sensordaten und Preview, in dieser
+    Reihenfolge - wie Adobe sie schreibt."""
+    bo = "<"
+    sensor = _sensor_blob(len(preview) * 2)
+
+    off0 = 8
+    off_sensor_ifd = off0 + _ifd_size(4)
+    off_prev_ifd = off_sensor_ifd + _ifd_size(4)
+    off_exif = off_prev_ifd + _ifd_size(4)
+    data = off_exif + _ifd_size(2)
+
+    off_subptr = data
+    model_b = model.encode("ascii") + b"\x00"
+    off_model = off_subptr + 8
+    date_b = captured.encode("ascii") + b"\x00"
+    off_date = off_model + len(model_b)
+    serial_b = serial.encode("ascii") + b"\x00"
+    off_serial = off_date + len(date_b)
+    off_preview = off_serial + len(serial_b)
+    off_sensor = off_preview + len(preview)
+
+    blob = struct.pack(bo + "2sHI", b"II", 42, 8)
+    blob += _ifd([
+        (0x0110, 2, len(model_b), off_model),
+        (0x0112, 3, 1, orientation),
+        (0x014A, 4, 2, off_subptr),            # SubIFDs
+        (0x8769, 4, 1, off_exif),
+    ], 0, bo)
+    blob += _ifd([
+        (0x0103, 3, 1, 7),                     # Compression: JPEG
+        (0x0106, 3, 1, 32803),                 # Photometric: CFA
+        (0x0111, 4, 1, off_sensor),
+        (0x0117, 4, 1, len(sensor)),
+    ], 0, bo)
+    blob += _ifd([
+        (0x0103, 3, 1, 7),
+        (0x0106, 3, 1, 6),                     # Photometric: YCbCr, der Preview
+        (0x0111, 4, 1, off_preview),
+        (0x0117, 4, 1, len(preview)),
+    ], 0, bo)
+    blob += _ifd([
+        (0x9003, 2, len(date_b), off_date),
+        (0xA431, 2, len(serial_b), off_serial),
+    ], 0, bo)
+    assert len(blob) == data, (len(blob), data)
+    blob += struct.pack(bo + "II", off_sensor_ifd, off_prev_ifd)
+    blob += model_b + date_b + serial_b + preview + sensor
+    path.write_bytes(blob)
+    return path
+
+
+def _tiff_block(entries: list[tuple[int, int, object]], bo: str = "<") -> bytes:
+    """Kleines TIFF mit genau einem IFD - das Format der CR3-Boxen CMT1/CMT2."""
+    data = 8 + _ifd_size(len(entries))
+    felder, blobs = [], b""
+    for tag, typ, value in entries:
+        if isinstance(value, bytes):
+            felder.append((tag, typ, len(value), data + len(blobs)))
+            blobs += value
+        else:
+            felder.append((tag, typ, 1, value))
+    return struct.pack(bo + "2sHI", b"II", 42, 8) + _ifd(felder, 0, bo) + blobs
+
+
+def build_cr3(path: Path, preview: bytes, captured: str = "2026:07:12 14:22:07",
+              serial: str = "042021000123", orientation: int = 1,
+              model: str = "Canon EOS R5") -> Path:
+    """ISO-BMFF: ftyp, moov mit der Canon-uuid (CMT1/CMT2/THMB), dann mdat und
+    ganz am Ende die uuid mit PRVW. Der grosse Preview steht also hinter den
+    Bilddaten - der Parser darf mdat trotzdem nicht lesen."""
+    def box(typ: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I", len(payload) + 8) + typ + payload
+
+    thumb = make_jpeg(160, 120, 9)
+    cmt1 = _tiff_block([(0x0110, 2, model.encode("ascii") + b"\x00"),
+                        (0x0112, 3, orientation)])
+    cmt2 = _tiff_block([(0x9003, 2, captured.encode("ascii") + b"\x00"),
+                        (0xA431, 2, serial.encode("ascii") + b"\x00")])
+    canon = box(b"uuid", b"\x85\xc0\xb6\x87\x82\x0f\x11\xe0\x81\x11\xf4\xceF+jH"
+                + box(b"CNCV", b"CanonCR3_001/00.09.00")
+                + box(b"CMT1", cmt1) + box(b"CMT2", cmt2)
+                + box(b"THMB", b"\x00" * 12 + thumb))
+    vorschau = box(b"uuid", b"\xea\xf4+^\x1c\x98K\x88\xb9\xfb\xb7\xdc@nM\x16"
+                   + box(b"PRVW", b"\x00" * 16 + preview))
+    path.write_bytes(box(b"ftyp", b"crx isom")
+                     + box(b"moov", box(b"mvhd", b"\x00" * 100) + canon)
+                     + box(b"mdat", b"\x00" * 4096)
+                     + vorschau)
+    return path
