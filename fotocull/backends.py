@@ -784,6 +784,15 @@ class LokalBackend:
 
 # --------------------------------------------------------------------- Wahl
 
+# Welches Backend welche Stufe kann. `lokal` und `fastvlm` bewerten nur: sie
+# haben weder pick (Vorauswahl) noch select (Highlights). Portrait und Landschaft
+# brauchen fuer beides ohnehin keines (Wertung, MMR).
+STAGE_BACKENDS: dict[str, tuple[str, ...]] = {
+    "score": ("auto", "api-batch", "api", "claude-cli", "fastvlm", "lokal"),
+    "shortlist": ("auto", "api-batch", "api", "claude-cli"),
+    "select": ("auto", "api-batch", "api", "claude-cli"),
+}
+
 # Der Schluessel steht in der Konfiguration, der Name in der Oberflaeche.
 NAMEN = {"api-batch": "Cloud, gesammelt", "api": "Cloud, sofort",
          "claude-cli": "Claude-Abo auf diesem Rechner", "fastvlm": "Auf diesem Mac",
@@ -822,6 +831,10 @@ def make(cfg: dict, stage: str = "score", override: str | None = None,
     Messung gelaufen ist, die Messung (``lokal``); bei der Hochzeit nie, dort
     fehlen ohne Sprachmodell Emotion, Moment, Rolle und Minderjaehrige."""
     name = override or cfg[stage if stage in cfg else "score"].get("backend", "auto")
+    if name not in STAGE_BACKENDS.get(stage, STAGE_BACKENDS["score"]):
+        raise BackendError(
+            f"{NAMEN.get(name, name)} kann diese Stufe ({stage}) nicht: es bewertet nur, "
+            f"wählen und vergleichen können {', '.join(STAGE_BACKENDS[stage][1:])}")
     if (name == "auto" and stage == "score" and measured
             and (cfg.get("shoot") or {}).get("genre") in ("portrait", "landschaft")):
         name = "lokal"

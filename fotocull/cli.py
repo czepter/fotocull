@@ -71,7 +71,9 @@ def cmd_models(args) -> int:
             print(f"  Anmerkung: {note}", file=sys.stderr)
     dev = measure.device.pick()
     print(f"Rechenwerk: {dev.name}" + (f" ({dev.note})" if dev.note else ""))
-    print(f"Gewichte:   {measure.weights.models_dir(cfg)}\n")
+    print(f"Gewichte:   {measure.weights.models_dir(cfg)}")
+    print("Gesichter (InsightFace) rechnen auf der CPU, auch auf dem Mac; "
+          "die torch-Durchgänge auf dem Rechenwerk oben.\n")
     for row in measure.info(cfg):
         state = ("Paket fehlt: " + ", ".join(row["missing"]) if row["missing"]
                  else "da" if row["cached"] else "noch nicht geladen")
@@ -92,7 +94,8 @@ def cmd_bench(args) -> int:
     con = db.connect(args.shoot, create=False)
     names = args.passes.split(",") if args.passes else None
     result = bench.run(args.shoot, con, cfg, args.n, names,
-                       progress=lambda m: print(m, file=sys.stderr))
+                       progress=lambda m: print(m, file=sys.stderr),
+                       allow_download=args.download)
     con.close()
     print(f"Rechenwerk: {result['device']}, {result['images']} Bilder")
     print(f"{'Durchgang':12s} {'Bündel':>6s} {'Laden':>8s} {'ms/Bild':>9s} {'3000 Bilder':>12s}")
@@ -254,6 +257,8 @@ def main(argv: list[str] | None = None) -> int:
     p = add("bench", cmd_bench, "Millisekunden je Bild und Durchgang auf diesem Rechner")
     p.add_argument("-n", type=int, default=12, help="so viele Previews messen (Vorgabe 12)")
     p.add_argument("--passes", metavar="NAMEN", help="kommagetrennt, sonst alle der Arbeitsweise")
+    p.add_argument("--download", action="store_true",
+                   help="fehlende Gewichte laden (sonst wird der Durchgang übersprungen)")
 
     p = sub.add_parser("models", help="lokale Modelle: Rechenwerk, Pakete, Gewichte, Lizenzen")
     p.add_argument("--download", action="store_true",
@@ -297,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except (FileNotFoundError, ValueError, backends.BackendError) as exc:
+    except (FileNotFoundError, ValueError, backends.BackendError, measure.Busy) as exc:
         print(f"fotocull: {exc}", file=sys.stderr)
         return 1
 

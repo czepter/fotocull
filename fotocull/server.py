@@ -523,19 +523,25 @@ def api_config(shoot: str | None = Query(None)) -> dict:
     if offen and db.db_path(offen.path).exists():
         con = offen.con(create=False)
         try:
-            gemessen = con.execute("SELECT 1 FROM measure LIMIT 1").fetchone() is not None
+            gemessen = wertung.model_measured(con)
         except sqlite3.Error:
             pass
         finally:
             con.close()
     return {
-        "tables": {t: dict(cfg[t]) for t in TABELLEN},
-        "defaults": {t: dict(config.DEFAULTS[t]) for t in TABELLEN},
+        "tables": {t: dict(_tabelle(cfg, t)) for t in TABELLEN},
+        "defaults": {t: dict(_tabelle(config.DEFAULTS, t)) for t in TABELLEN},
         "limits": {t: {k: [g[1], g[2]] for k, g in GRENZEN.get(t, {}).items()}
                    for t in TABELLEN},
         # Was in <shoot>/fotocull.toml steht, gilt nur dort - das muss man sehen,
         # sonst wundert man sich, warum der globale Wert nicht wirkt.
-        "local": {t: sorted(config.read_table(lokal, t)) if lokal else [] for t in TABELLEN},
+        "local": {t: sorted(config.read_table(lokal, PFAD.get(t, t))) if lokal else []
+                  for t in TABELLEN},
+        # Welche Formel Stufe 4 fuer dieses Shooting nimmt, und welches Backend
+        # welche Stufe kann (sonst bietet die Oberflaeche `lokal` fuer die Auswahl an).
+        "formula": ("gemessen" if offen and offen.cfg["shoot"]["genre"] == "hochzeit"
+                    and gemessen else "klassisch"),
+        "stage_backends": {k: list(v) for k, v in backends.STAGE_BACKENDS.items()},
         "paths": {"global": str(config.USER_CONFIG), "shoot": str(lokal) if lokal else None},
         "backends": backends.available(gemessen),
         "backend_names": {k: v for k, v in backends.NAMEN.items()},
@@ -548,7 +554,7 @@ def api_config(shoot: str | None = Query(None)) -> dict:
 def api_config_put(body: ConfigBody, shoot: str | None = Query(None)) -> dict:
     if body.table not in TABELLEN:
         raise HTTPException(400, f"Unbekannter Abschnitt: {body.table}")
-    unbekannt = set(body.values) - set(config.DEFAULTS[body.table])
+    unbekannt = set(body.values) - set(_tabelle(config.DEFAULTS, body.table))
     if unbekannt:
         raise HTTPException(400, f"Unbekannte Schluessel: {', '.join(sorted(unbekannt))}")
     werte = {k: _wert(body.table, k, v) for k, v in body.values.items()}
@@ -593,6 +599,7 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
              max(2, int(shoot.cfg["shortlist"].get("min_group", 2))))).fetchone()[0],
         "scored": con.execute("SELECT COUNT(*) FROM score").fetchone()[0],
         "measured": con.execute("SELECT COUNT(*) FROM measure").fetchone()[0],
+        "model_measured": wertung.model_measured(con),
         "embedded": con.execute("SELECT COUNT(*) FROM embedding").fetchone()[0],
         "eyes_closed": con.execute(
             "SELECT COUNT(*) FROM technical WHERE verdict = 'eyes'").fetchone()[0],
@@ -624,16 +631,24 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
         "disk_phases": disk_phases(shoot.path, shoot.cfg),
         "mode": read_mode(shoot.path),
         "offline": shoot.cfg.get("offline", False),
-        "backends": backends.available(counts["measured"] > 0),
+        "backends": backends.available(counts["model_measured"]),
+        # Warum `lokal` fehlt, in Worten (leer, wenn es angeboten wird).
+        "lokal_reason": None if counts["model_measured"] else wertung.LOKAL_REASON,
         "backend_choice": shoot.cfg["score"]["backend"],
         "genre": shoot.cfg["shoot"]["genre"],
         # Steht die Arbeitsweise in <shoot>/fotocull.toml? Wenn nicht, fragt die
         # Oberflaeche beim Oeffnen.
         "genre_set": bool(config.read_table(shoot.path / "fotocull.toml", "shoot").get("genre")),
+        # Nur die Durchgaenge dieser Arbeitsweise zaehlen: ein Paket, das nur die
+        # Landschaft braucht, nimmt der Hochzeit den Knopf nicht.
         "measure": {"enabled": measure.is_enabled(shoot.cfg),
                     "passes": measure.passes_for(shoot.cfg["shoot"]["genre"], shoot.cfg),
-                    "missing": sorted({n for r in measure.info(shoot.cfg)
-                                       if r["missing"] for n in r["missing"]})},
+                    "runnable": measure.package_status(shoot.cfg)[0],
+                    "skipped": measure.package_status(shoot.cfg)[1]},
+        # Welche Formel Stufe 4 fuer die Hochzeit nimmt: mit Messung die neue
+        # (genre.hochzeit.weights), sonst die alte (select.weight_*).
+        "formula": "gemessen" if (shoot.cfg["shoot"]["genre"] == "hochzeit"
+                                  and counts["model_measured"]) else "klassisch",
         "cluster": shoot.cfg["cluster"],
         "cluster_local": sorted(
             config.read_table(shoot.path / "fotocull.toml", "cluster")),
@@ -806,7 +821,9 @@ def api_search(q: str = Query(..., min_length=1), limit: int = 60,
         try:
             if not measure.Embedding(weights.models_dir(shoot.cfg)).cached():
                 raise HTTPException(503, "Das Textmodell fehlt: `fotocull models --download`")
-            vec = measure.embedding.encode_text([q], weights.models_dir(shoot.cfg))[0]
+            vec = measure.embedding.encode_text(
+                [q], weights.models_dir(shoot.cfg),
+                offline=bool(shoot.cfg.get("offline")))[0]
         except ImportError as exc:
             raise HTTPException(503, f"Paket fehlt ({measure.INSTALL_HINT}): {exc.name}") from exc
         sims = matrix @ vec
@@ -951,14 +968,29 @@ GRENZEN: dict[str, dict[str, tuple]] = {
 
 # Was die Einstellungsseite anfassen darf. Alles andere bleibt der Datei
 # vorbehalten - `index` etwa aendert man nicht zwischen zwei Klicks.
-TABELLEN = ("shortlist", "score", "select", "cluster", "technical")
+TABELLEN = ("shortlist", "score", "select", "cluster", "technical", "gewichte")
 
-BACKENDS = ("auto", "api-batch", "api", "claude-cli", "fastvlm", "lokal")
+# "gewichte" ist die Hochzeitsformel der Stufe 4 mit Messung. Sie steht in der
+# Konfiguration unter [genre.hochzeit.weights], die Einstellungsseite kennt sie
+# unter diesem kurzen Namen und schreibt dorthin.
+PFAD = {"gewichte": "genre.hochzeit.weights"}
+
+
+def _tabelle(cfg: dict, table: str) -> dict:
+    """Der Abschnitt ``table`` in ``cfg`` (oder in den Vorgaben), auch verschachtelt."""
+    node = cfg
+    for teil in PFAD.get(table, table).split("."):
+        node = node[teil]
+    return node
+
+
+GRENZEN["gewichte"] = {k: (float, 0.0, 1.0)
+                       for k in ("emotion", "moment", "composition", "messung")}
 
 
 def _wert(table: str, key: str, roh):
     """Einen einzelnen Wert pruefen und in die Form der Vorgabe bringen."""
-    vorgabe = config.DEFAULTS[table][key]
+    vorgabe = _tabelle(config.DEFAULTS, table)[key]
     grenze = GRENZEN.get(table, {}).get(key)
     if grenze:
         cast, low, high = grenze
@@ -969,8 +1001,10 @@ def _wert(table: str, key: str, roh):
     if isinstance(vorgabe, bool):
         return bool(roh)
     if key == "backend":
-        if roh not in BACKENDS:
-            raise HTTPException(400, f"Unbekanntes Backend: {roh}")
+        erlaubt = backends.STAGE_BACKENDS.get(table, backends.STAGE_BACKENDS["score"])
+        if roh not in erlaubt:
+            raise HTTPException(
+                400, f"{roh}: kann die Stufe {table} nicht. Möglich sind {', '.join(erlaubt)}")
         return roh
     if isinstance(vorgabe, str):
         text = str(roh).strip()
@@ -989,17 +1023,18 @@ def schreibe_config(shoot: "Shoot | None", table: str, werte: dict,
     if not werte:
         return []
     if shoot is not None:
-        shoot.cfg[table].update(werte)
+        _tabelle(shoot.cfg, table).update(werte)
     lokal = shoot.path / "fotocull.toml" if shoot is not None else None
+    pfad = PFAD.get(table, table)
     try:
         if scope == "shoot":
             if lokal is None:
                 raise ValueError("kein Shooting offen")
-            config.save(lokal, table, werte)
+            config.save(lokal, pfad, werte)
         else:
-            config.save(config.USER_CONFIG, table, werte)
+            config.save(config.USER_CONFIG, pfad, werte)
             if lokal is not None:
-                config.save(lokal, table, dict.fromkeys(werte))   # Ausnahme aufheben
+                config.save(lokal, pfad, dict.fromkeys(werte))   # Ausnahme aufheben
     except (OSError, ValueError) as exc:      # Werte gelten trotzdem, nur nicht dauerhaft
         return [f"Nicht gespeichert: {exc}"]
     if scope != "shoot":
@@ -1068,7 +1103,12 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
                                            genre=params.get("genre"),
                                            allow_download=bool(params.get("download")))
             job.notes += mnotes
-            job.result = {"modelled": modelled}
+            # Neue Vektoren koennen Serien verbinden. Neu gruppiert wird nur, wo es
+            # schon Serien gibt; Serien mit unveraenderten Bildern behalten ihre
+            # Vorauswahl (cluster.run), die Auswahl wird also nicht neu bezahlt.
+            reclustered = cluster.rebuild(con, cfg) if modelled else None
+            job.result = {"modelled": modelled,
+                          "clusters": reclustered[1] if reclustered else None}
         elif job.stage == "cluster":
             images, groups = cluster.run(con, cfg)
             job.result = {"images": images, "clusters": groups}

@@ -158,7 +158,10 @@ def read_table(path: Path, table: str) -> dict[str, Any]:
     if not path.is_file():
         return {}
     with path.open("rb") as fh:
-        return tomllib.load(fh).get(table, {})
+        node: Any = tomllib.load(fh)
+    for teil in table.split("."):        # "genre.hochzeit.weights" liegt verschachtelt
+        node = node.get(teil, {}) if isinstance(node, dict) else {}
+    return node if isinstance(node, dict) else {}
 
 
 def _render(value: Any) -> str:

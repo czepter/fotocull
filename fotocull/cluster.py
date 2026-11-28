@@ -141,18 +141,38 @@ def run(con: sqlite3.Connection, cfg: dict) -> tuple[int, int]:
     groups = group(rows, c["max_seconds"], c["max_hamming"], vectors,
                    c.get("scene_seconds", 0.0), c.get("min_cosine", 1.0))
 
+    # Die Vorauswahl (Stufe 2.5) kostet Geld oder Zeit. Eine Serie, deren Bilder
+    # sich nicht geaendert haben, behaelt ihre Raenge; nur neu gebildete Serien
+    # gehen wieder an die Vorauswahl. Ohne das wirft jedes erneute Gruppieren (auch
+    # das nach einer Messung, die Embeddings nachliefert) alle Auswahlen weg.
+    alt: dict[frozenset[int], dict[int, int]] = {}
+    for cid, image_id, rang in con.execute(
+            "SELECT cluster_id, image_id, pick_rank FROM cluster_member").fetchall():
+        alt.setdefault(cid, {})[image_id] = rang
+    behalten = {frozenset(m): m for m in alt.values()
+                if any(r is not None for r in m.values())}
+
     con.execute("DELETE FROM cluster_member")
     con.execute("DELETE FROM cluster")
     for members in groups:
         rep = pick_representative([by_id[i] for i in members], cfg)
         cur = con.execute("INSERT INTO cluster (representative) VALUES (?)", (rep,))
         cid = cur.lastrowid
+        raenge = behalten.get(frozenset(members), {})
         con.executemany(
-            "INSERT INTO cluster_member (cluster_id, image_id) VALUES (?, ?)",
-            [(cid, i) for i in members],
+            "INSERT INTO cluster_member (cluster_id, image_id, pick_rank) VALUES (?, ?, ?)",
+            [(cid, i, raenge.get(i)) for i in members],
         )
     con.commit()
     return len(rows), len(groups)
+
+
+def rebuild(con: sqlite3.Connection, cfg: dict) -> tuple[int, int] | None:
+    """Serien neu bilden, aber nur wo es schon welche gibt (nach einer Messung, die
+    Embeddings nachliefert). ``None``, wenn noch nie gruppiert wurde."""
+    if con.execute("SELECT 1 FROM cluster LIMIT 1").fetchone() is None:
+        return None
+    return run(con, cfg)
 
 
 def singles(con: sqlite3.Connection) -> int:

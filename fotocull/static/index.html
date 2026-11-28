@@ -408,6 +408,7 @@ const EINSTELLUNGEN = [
   ['score', 'Bewerten', 'Jedes vorausgewählte Bild bekommt Werte für Gefühl, Moment und Bildaufbau.'],
   ['select', 'Auswählen', 'Vollauswahl rechnet der Code, die Highlight-Folge stellt ein Modell zusammen.'],
   ['cluster', 'Serien', 'Wann zwei Aufnahmen als dieselbe Serie gelten, und wer davon der Erste ist.'],
+  ['gewichte', 'Auswählen, gemessen', 'Formel der Hochzeit, sobald Modelle gemessen haben: Gefühl, Moment und Bildaufbau von Claude, dazu die Messung an Stelle der Technik. Die Gewichte sollten sich zu 1 addieren.'],
   ['technical', 'Technik', 'Schwellen der Messung auf dem Preview. Sie entscheiden über die Worte unter den Bildern, nicht über Aufnahme oder Ausschluss.'],
 ];
 
@@ -430,6 +431,8 @@ const FELD = {
   role_floor: ['Anteil je Rolle', 'so viel des Materials einer Rolle kommt garantiert durch'],
   weight_emotion: ['Gewicht Gefühl', ''], weight_moment: ['Gewicht Moment', ''],
   weight_composition: ['Gewicht Bildaufbau', ''], weight_technical: ['Gewicht Technik', ''],
+  emotion: ['Gewicht Gefühl', ''], moment: ['Gewicht Moment', ''],
+  composition: ['Gewicht Bildaufbau', ''], messung: ['Gewicht Messung', 'ersetzt die Technik'],
   max_seconds: ['Zeitabstand', 'Sekunden zwischen zwei Bildern derselben Serie'],
   max_hamming: ['Ähnlichkeit', 'Abstand der Fingerabdrücke in Bit, kleiner heißt ähnlicher'],
   weight_face_quality: ['Gewicht Gesichtsqualität', ''],
@@ -449,7 +452,8 @@ function feld(tab, key, wert, cfg) {
   const lokal = cfg.local[tab].includes(key);
   let eingabe;
   if (key === 'backend') {
-    const opts = ['auto', ...Object.keys(cfg.backend_names)];
+    // Nur, was diese Stufe kann: lokal und fastvlm bewerten, vergleichen und wählen können sie nicht.
+    const opts = cfg.stage_backends[tab] || ['auto', ...Object.keys(cfg.backend_names)];
     eingabe = `<select class="field w-full" data-key="${key}">${opts.map(o =>
       `<option value="${o}" ${o === wert ? 'selected' : ''}>${
         o === 'auto' ? 'automatisch' : esc(cfg.backend_names[o])}${
@@ -478,6 +482,13 @@ function feld(tab, key, wert, cfg) {
 async function renderSettings() {
   const cfg = await api('/api/config', {}, S.active);
   const offen = !!cfg.shoot;
+  const gemessen = cfg.formula === 'gemessen';
+  // Welche Formel gilt: mit Messung die Gewichte unter "gemessen", sonst die klassischen
+  // Regler. Die jeweils andere Karte wird nicht gezeigt, damit kein Regler stumm bleibt.
+  const sichtbar = ([tab]) => tab === 'gewichte' ? gemessen
+    : true;
+  const felder = tab => Object.entries(cfg.tables[tab])
+    .filter(([k]) => !(tab === 'select' && gemessen && k.startsWith('weight_')));
   const abschnitt = ([tab, titel, text]) => `
     <div class="card p-4 flex flex-col gap-3" data-table="${tab}">
       <div class="row justify-between gap-4">
@@ -495,7 +506,7 @@ async function renderSettings() {
         </div>
       </div>
       <div class="grid gap-x-4 gap-y-3" style="grid-template-columns:repeat(auto-fill,minmax(210px,1fr))">
-        ${Object.entries(cfg.tables[tab]).map(([k, v]) => feld(tab, k, v, cfg)).join('')}
+        ${felder(tab).map(([k, v]) => feld(tab, k, v, cfg)).join('')}
       </div>
     </div>`;
 
@@ -510,7 +521,11 @@ async function renderSettings() {
       Auf diesem Rechner ist kein Backend erreichbar: weder ein API-Schlüssel in
       ANTHROPIC_API_KEY noch <span class="path">claude</span> im PATH. Die Werte
       lassen sich trotzdem setzen, gerechnet wird erst wieder mit einem davon.</div>`}
-    ${EINSTELLUNGEN.map(abschnitt).join('')}
+    <div class="card p-4 text-[13px] ${gemessen ? 'border-full' : ''}">
+      Stufe 4 rechnet für dieses Shooting ${gemessen
+        ? '<b>mit der Messung</b>: Gefühl, Moment, Bildaufbau und die Wertung der Modelle (Karte „Auswählen, gemessen“). Die klassischen Gewichte für Gefühl, Moment, Bildaufbau und Technik gelten hier nicht.'
+        : '<b>nach der klassischen Formel</b> (Gefühl, Moment, Bildaufbau, Technik). Sobald Modelle gemessen haben und es eine Hochzeit ist, gelten stattdessen die Gewichte „Auswählen, gemessen“.'}</div>
+    ${EINSTELLUNGEN.filter(sichtbar).map(abschnitt).join('')}
   </div>`;
   $('#footer').innerHTML = '';
 
@@ -621,14 +636,17 @@ async function renderOverview() {
         c.measured ? `${c.measured} von ${c.images} gemessen${c.embedded ? ` · ${c.embedded} Vektoren` : ''}${
                        c.eyes_closed ? ` · ${c.eyes_closed} mit geschlossenen Augen` : ''}`
                    : `Lokale Modelle: ${S.shoot.measure.passes.map(n => esc(n)).join(', ')}`,
-        S.shoot.measure.missing.length
-          ? `<div class="muted max-w-[320px]">Pakete fehlen (${esc(S.shoot.measure.missing.join(', '))}).
-               Mit <span class="font-mono">pip install -e '.[lokal]'</span> nachrüsten.</div>`
-          : `<div class="flex items-center gap-2.5">
+        `<div class="flex flex-col items-end gap-1.5">
+           ${Object.keys(S.shoot.measure.skipped).length
+             ? `<div class="muted max-w-[360px] text-right">Übersprungen, weil Pakete fehlen:
+                  ${esc(Object.entries(S.shoot.measure.skipped).map(([n, p]) => `${n} (${p.join(', ')})`).join('; '))}.
+                  Nachrüsten mit <span class="font-mono">pip install -e '.[lokal]'</span>.</div>` : ''}
+           ${S.shoot.measure.runnable.length ? `<div class="flex items-center gap-2.5">
                <label class="flex items-center gap-1.5 text-[13px] whitespace-nowrap cursor-pointer"
                       title="Ohne Haken wird ein Durchgang übersprungen, dessen Gewichte fehlen. Mit Haken lädt er sie (mehrere GB).">
                  <input type="checkbox" id="mDownload">fehlende Gewichte laden</label>
-               <button class="btn" id="jMeasure" ${c.images ? '' : 'disabled'}>Messen</button></div>`)}
+               <button class="btn" id="jMeasure" ${c.images ? '' : 'disabled'}>Messen</button></div>` : ''}
+         </div>`)}
     ${stage('cluster', 'Serien enger oder weiter fassen',
         `Zwei Bilder kommen zusammen, wenn sie höchstens ${cl.max_seconds} s auseinander liegen und sich stark ähneln. Kleinere Werte = mehr Serien = mehr Einzelbilder.<br>
          ${lokal ? 'Gilt nur für diesen Ordner.' : 'Gilt für alle Shootings.'}`,
@@ -670,6 +688,8 @@ async function renderOverview() {
           ? `Vorauswahl und Bewerten: ${esc(BEWERTER[S.shoot.backend_choice] ||
               (S.shoot.genre !== 'hochzeit' && S.shoot.backends.lokal
                 ? 'Lokale Messung, automatisch gewählt' : 'automatisch gewählt'))}`
+          + (S.shoot.genre !== 'hochzeit' && !S.shoot.backends.lokal && S.shoot.lokal_reason
+              ? ` · Lokale Messung nicht verfügbar: ${esc(S.shoot.lokal_reason)}` : '')
           : 'Kein Bewerter gefunden. Claude auf diesem Rechner anmelden oder einen API-Schlüssel hinterlegen.'}</div>
       </div>
       <button class="btn shrink-0" id="btnSettings2">Einstellungen</button>
