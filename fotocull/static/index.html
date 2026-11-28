@@ -510,6 +510,7 @@ async function renderSettings() {
       </div>
     </div>`;
 
+  const m = await ladeModelle().catch(() => null);
   $('#main').innerHTML = `<div class="p-6 flex flex-col gap-3">
     <div class="flex items-baseline gap-4 mb-1">
       <div class="text-2xl">Einstellungen</div>
@@ -517,6 +518,7 @@ async function renderSettings() {
         <span class="path">${esc(cfg.paths.global)}</span>${cfg.paths.shoot
         ? `, mit „nur hier" in <span class="path">${esc(cfg.paths.shoot)}</span>` : ''}.</div>
     </div>
+    <div id="modelleKarte">${m ? modelleKarteHtml(m) : ''}</div>
     ${Object.keys(cfg.backends).length ? '' : `<div class="card p-4 text-[13px] text-full">
       Auf diesem Rechner ist kein Backend erreichbar: weder ein API-Schlüssel in
       ANTHROPIC_API_KEY noch <span class="path">claude</span> im PATH. Die Werte
@@ -528,6 +530,7 @@ async function renderSettings() {
     ${EINSTELLUNGEN.filter(sichtbar).map(abschnitt).join('')}
   </div>`;
   $('#footer').innerHTML = '';
+  bindeModelle();
 
   $('#main').querySelectorAll('[data-table]').forEach(karte => {
     const tab = karte.dataset.table;
@@ -547,6 +550,137 @@ async function renderSettings() {
       } catch (e) { toast(e.message); }
     };
   });
+}
+
+// ---------------------------------------------------- Lokale Modelle
+// Die Karte in den Einstellungen und der Dialog, der sie installiert. Ein Klick
+// deckt beide Faelle ab (Pakete da: nur Gewichte; sonst erst eine eigene
+// Laufzeit) - welcher gilt, entscheidet der Server.
+let modelle = null, installQuelle = null, installStand = null;
+const gb = n => n >= 1000 ? (n / 1000).toFixed(1).replace('.', ',') + ' GB' : Math.round(n) + ' MB';
+
+async function ladeModelle() {
+  modelle = await api('/api/models', {}, null);
+  if (modelle.install?.state === 'läuft') folgeInstallation();
+  return modelle;
+}
+
+function modelleKarteHtml(m) {
+  const laeuft = m.install?.state === 'läuft';
+  const rt = m.runtime.state;
+  const stand = laeuft ? 'Installation läuft.'
+    : m.mode === 'missing' ? `Nicht installiert. Der Download ist rund ${gb(m.plan.download_mb)}.`
+    : rt === 'update' ? 'Installiert. Eine neuere Fassung der Pakete liegt bei: Aktualisieren lädt sie.'
+    : m.plan.passes.length ? `Pakete sind da, es fehlen Gewichte (${gb(m.plan.weights_mb)}).`
+    : 'Installiert.';
+  const zeile = p => `<div class="kv">
+      <span>${esc(p.name)} <span class="path">${esc(p.source)}</span></span>
+      <span class="text-ink">${gb(p.size_mb)} · ${p.cached ? 'da' : 'fehlt'}${
+        !p.packages_ok ? ' · Pakete fehlen' : ''}${p.commercial_ok ? '' : ' · nur privat'}</span></div>`;
+  const label = rt === 'update' ? 'Aktualisieren' : 'Installieren';
+  const noetig = m.plan.passes.length || m.plan.needs_runtime;
+  return `<div class="card p-4 flex flex-col gap-3">
+    <div class="row justify-between gap-4">
+      <div class="min-w-0">
+        <div class="text-[15px] font-medium">Lokale Modelle</div>
+        <div class="text-[13px] text-dim mt-0.5">${esc(stand)} ${m.mode === 'missing' ? '' : esc(m.device)}</div>
+      </div>
+      <div class="row gap-2.5 shrink-0">
+        ${laeuft ? '<button class="btn" id="mAbbruch">Abbrechen</button>'
+          : `${noetig ? `<button class="btn-primary" id="mInstall" ${m.offline ? 'disabled title="Offline"' : ''}>${label}</button>` : ''}
+             ${rt !== 'none' ? '<button class="btn" id="mEntfernen">Entfernen</button>' : ''}`}
+      </div>
+    </div>
+    <div id="modellFortschritt">${laeuft ? fortschrittInstall(m.install) : ''}</div>
+    <div class="flex flex-col gap-1.5">${m.passes.map(zeile).join('')}</div>
+    <div class="muted">Insgesamt ${gb(m.total_mb)} Gewichte${rt === 'none' && m.mode === 'missing'
+      ? ` und rund ${gb(m.plan.runtime_mb)} Pakete in <span class="path">~/.fotocull/runtime</span>` : ''}.
+      Frei: ${gb(m.free_mb)}.${m.offline ? ' Offline: Die Installation braucht das Netz.' : ''}${
+      !m.uv_ok ? ' Für diese Plattform gibt es kein geprüftes uv; installiere uv selbst.' : ''}</div>
+  </div>`;
+}
+
+function bindeModelle() {
+  $('#mInstall')?.addEventListener('click', () => installDialog());
+  $('#mAbbruch')?.addEventListener('click', () => fetch('/api/models/install', {method:'DELETE'}));
+  $('#mEntfernen')?.addEventListener('click', async () => {
+    if (!confirm('Die Laufzeit unter ~/.fotocull/runtime löschen? Die geladenen Gewichte bleiben.')) return;
+    try { await api('/api/models/runtime', {method:'DELETE'}, null); toast('Laufzeit entfernt'); }
+    catch (e) { toast(e.message); }
+    ladeModelle().then(erneuereKarte);
+  });
+}
+
+function erneuereKarte() {
+  const k = $('#modelleKarte');
+  if (k && modelle) { k.innerHTML = modelleKarteHtml(modelle); bindeModelle(); }
+}
+
+function fortschrittInstall(i) {
+  const zahl = i.unit === 'MB' && i.total
+    ? ` ${Math.round(i.done)}/${Math.round(i.total)} MB`
+    : i.unit === 'MB' ? ` ${gb(i.done)}` : '';
+  const pct = i.total ? Math.min(100, Math.round(100 * i.done / i.total)) : null;
+  return `<div class="flex flex-col gap-2">
+    <div class="flex items-center justify-between gap-4"><div class="text-[13px]">${esc(i.label)}${zahl}</div>
+      <div class="path">${esc({runtime:'Laufzeit laden', packages:'Pakete installieren', weights:'Gewichte'}[i.step] || '')}</div></div>
+    <div class="meter"><div class="h-1 bg-full ${pct === null ? 'w-full opacity-50' : ''}"
+         ${pct === null ? '' : `style="width:${pct}%"`}></div></div></div>`;
+}
+
+function folgeInstallation() {
+  if (installQuelle) return;
+  const src = installQuelle = new EventSource('/api/models/install/events');
+  src.onmessage = ev => {
+    const i = installStand = JSON.parse(ev.data);
+    if (i.state === 'läuft') {
+      const box = $('#modellFortschritt');
+      if (box) box.innerHTML = fortschrittInstall(i);
+      return;
+    }
+    src.close(); installQuelle = null;
+    toast(i.state === 'fertig'
+      ? (i.result?.notes?.length ? `Installiert, mit Hinweisen: ${i.result.notes.join(' · ')}` : 'Lokale Modelle installiert')
+      : i.state === 'abgebrochen' ? 'Installation abgebrochen' : `Installation fehlgeschlagen: ${i.error}`);
+    ladeModelle().then(() => { erneuereKarte(); if (S.view === 'overview') renderOverview(); });
+  };
+  src.onerror = () => { src.close(); installQuelle = null; };
+}
+
+// Der Dialog: Lizenzhinweis zum Bestaetigen, Groesse des Downloads, Start.
+async function installDialog(passes) {
+  const m = await ladeModelle();
+  const plan = m.plan;
+  const wahl = passes || null;
+  const veil = document.createElement('div');
+  veil.className = 'fixed inset-0 flex items-center justify-center z-50 bg-[rgba(12,10,9,0.7)]';
+  veil.innerHTML = `<div class="card p-5 flex flex-col gap-3.5 w-[460px] max-w-[92vw]">
+    <div class="text-[17px] font-semibold">Lokale Modelle installieren</div>
+    <div class="text-[13px]">Download: rund <b>${gb(plan.download_mb)}</b>${plan.needs_runtime
+      ? ` (davon ${gb(plan.runtime_mb)} Pakete in einer eigenen Laufzeit unter <span class="path">~/.fotocull/runtime</span>)` : ''}.
+      Frei: ${gb(m.free_mb)}.</div>
+    <div class="card p-3 text-[13px] bg-surf2">Vier der Modelle (Gesichter, Gesichtsqualität, Ästhetik, Qualität)
+      dürfen <b>nur nicht-kommerziell</b> genutzt werden, die Lizenz des Bildaufbau-Modells ist ungeklärt.
+      Für dieses Programm im eigenen Gebrauch ist das in Ordnung; wer Ergebnisse oder fotocull verkauft,
+      muss sie ersetzen.</div>
+    <label class="flex items-center gap-2 text-[13px] cursor-pointer">
+      <input type="checkbox" id="iLizenz">Ich habe den Hinweis gelesen.</label>
+    <div class="flex justify-end gap-2.5">
+      <button class="btn" id="iZu">Abbrechen</button>
+      <button class="btn-primary" id="iStart" disabled>Installieren</button></div></div>`;
+  document.body.appendChild(veil);
+  const zu = () => veil.remove();
+  veil.querySelector('#iZu').onclick = zu;
+  veil.querySelector('#iLizenz').onchange = e => veil.querySelector('#iStart').disabled = !e.target.checked;
+  veil.querySelector('#iStart').onclick = async () => {
+    try {
+      await api('/api/models/install', {method:'POST',
+        body: JSON.stringify({passes: wahl, accept_licence: true})}, null);
+    } catch (e) { toast(e.message); return; }
+    zu();
+    setView('settings');
+    setTimeout(() => ladeModelle().then(erneuereKarte), 200);
+  };
 }
 
 // ---------------------------------------------------------------- 2 Übersicht
@@ -637,15 +771,14 @@ async function renderOverview() {
                        c.eyes_closed ? ` · ${c.eyes_closed} mit geschlossenen Augen` : ''}`
                    : `Lokale Modelle: ${S.shoot.measure.passes.map(n => esc(n)).join(', ')}`,
         `<div class="flex flex-col items-end gap-1.5">
-           ${Object.keys(S.shoot.measure.skipped).length
-             ? `<div class="muted max-w-[360px] text-right">Übersprungen, weil Pakete fehlen:
-                  ${esc(Object.entries(S.shoot.measure.skipped).map(([n, p]) => `${n} (${p.join(', ')})`).join('; '))}.
-                  Nachrüsten mit <span class="font-mono">pip install -e '.[lokal]'</span>.</div>` : ''}
-           ${S.shoot.measure.runnable.length ? `<div class="flex items-center gap-2.5">
-               <label class="flex items-center gap-1.5 text-[13px] whitespace-nowrap cursor-pointer"
-                      title="Ohne Haken wird ein Durchgang übersprungen, dessen Gewichte fehlen. Mit Haken lädt er sie (mehrere GB).">
-                 <input type="checkbox" id="mDownload">fehlende Gewichte laden</label>
-               <button class="btn" id="jMeasure" ${c.images ? '' : 'disabled'}>Messen</button></div>` : ''}
+           ${!S.shoot.models_ready || Object.keys(S.shoot.measure.skipped).length
+             ? `<div class="flex items-center gap-2.5">
+                  <div class="muted max-w-[360px] text-right">Die lokalen Modelle fehlen oder sind unvollständig${
+                    Object.keys(S.shoot.measure.skipped).length
+                      ? ` (übersprungen: ${esc(Object.keys(S.shoot.measure.skipped).join(', '))})` : ''}.</div>
+                  <button class="btn" data-install>Installieren</button></div>` : ''}
+           ${S.shoot.measure.runnable.length
+             ? `<button class="btn" id="jMeasure" ${c.images ? '' : 'disabled'}>Messen</button>` : ''}
          </div>`)}
     ${stage('cluster', 'Serien enger oder weiter fassen',
         `Zwei Bilder kommen zusammen, wenn sie höchstens ${cl.max_seconds} s auseinander liegen und sich stark ähneln. Kleinere Werte = mehr Serien = mehr Einzelbilder.<br>
@@ -726,8 +859,8 @@ async function renderOverview() {
       .catch(e => toast(e.message)));
   $('#jShortlist').onclick = () => startJob('shortlist', {});
   $('#jScan').onclick = () => startJob('scan', {});
-  if ($('#jMeasure')) $('#jMeasure').onclick = () =>
-    startJob('measure', {download: $('#mDownload').checked});
+  if ($('#jMeasure')) $('#jMeasure').onclick = () => startJob('measure', {});
+  $('#main').querySelectorAll('[data-install]').forEach(el => el.onclick = () => installDialog());
   $('#main').querySelectorAll('[data-genre]').forEach(el => el.onclick = () =>
     api('/api/shoot/genre', {method:'POST', body: JSON.stringify({genre: el.dataset.genre})})
       .then(() => renderOverview())
@@ -758,7 +891,11 @@ function arbeitsweiseHtml() {
            portrait:'Wertung aus Augen, Gesicht und Ästhetik, ohne Netz.',
            landschaft:'Wertung aus Licht, Aufbau und Ästhetik, ohne Netz.'}[g]}</div>
     </div>
-    <div class="flex items-center gap-2">${chips}</div></div>`;
+    <div class="flex items-center gap-2">${chips}</div></div>
+    ${g !== 'hochzeit' && !S.shoot.models_ready
+      ? `<div class="card p-3 flex items-center justify-between gap-4 text-[13px]">
+           <div>Für diese Arbeitsweise fehlen die lokalen Modelle.</div>
+           <button class="btn shrink-0" data-install>Installieren</button></div>` : ''}`;
 }
 
 // ------------------------------------------------------- 2b Schnellauswahl

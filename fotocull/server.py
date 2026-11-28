@@ -25,8 +25,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (backends, cluster, config, db, export, index, measure, score, select,
-               shortlist, technical, wertung)
+from . import (backends, cluster, config, db, export, index, installer, measure, runtime,
+               score, select, shortlist, technical, wertung)
 from .measure import weights
 
 STATIC = Path(__file__).parent / "static"
@@ -75,6 +75,7 @@ class State:
         self.shoots: dict[str, Shoot] = {}
         self.jobs: dict[int, "Job"] = {}
         self.next_job = 1
+        self.install: Install | None = None      # die laufende oder letzte Installation
         self.lock = threading.Lock()
 
     def open(self, path: Path) -> Shoot:
@@ -647,6 +648,7 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
                     "skipped": measure.package_status(shoot.cfg)[1]},
         # Welche Formel Stufe 4 fuer die Hochzeit nimmt: mit Messung die neue
         # (genre.hochzeit.weights), sonst die alte (select.weight_*).
+        "models_ready": measure.ready(shoot.cfg),
         "formula": "gemessen" if (shoot.cfg["shoot"]["genre"] == "hochzeit"
                                   and counts["model_measured"]) else "klassisch",
         "cluster": shoot.cfg["cluster"],
@@ -820,12 +822,14 @@ def api_search(q: str = Query(..., min_length=1), limit: int = 60,
         ids, matrix = _embeddings_or_409(con)
         try:
             if not measure.Embedding(weights.models_dir(shoot.cfg)).cached():
-                raise HTTPException(503, "Das Textmodell fehlt: `fotocull models --download`")
+                raise HTTPException(503, "Das Textmodell fehlt. Installiere die lokalen Modelle "
+                                     "(Einstellungen › Lokale Modelle).")
             vec = measure.embedding.encode_text(
                 [q], weights.models_dir(shoot.cfg),
                 offline=bool(shoot.cfg.get("offline")))[0]
         except ImportError as exc:
-            raise HTTPException(503, f"Paket fehlt ({measure.INSTALL_HINT}): {exc.name}") from exc
+            raise HTTPException(503, f"Die lokalen Modelle sind nicht installiert. "
+                                     f"{measure.INSTALL_HINT}.") from exc
         sims = matrix @ vec
         order = np.argsort(-sims)[:max(1, min(limit, 500))]
         return _tiles(con, [ids[i] for i in order], {ids[i]: float(sims[i]) for i in order})
@@ -1186,6 +1190,170 @@ def api_job_cancel(job_id: int) -> dict:
     job.cancel.set()
     return {"ok": True}
 
+
+
+# ------------------------------------------------- Lokale Modelle installieren
+
+class Install:
+    """Die Installation der lokalen Modelle. Global, an kein Shooting gebunden;
+    hoechstens eine zugleich (und keine, solange gemessen wird: ``measure.exclusive``)."""
+
+    def __init__(self, passes: list[str] | None) -> None:
+        self.passes = passes
+        self.state = "läuft"
+        self.step = "runtime"
+        self.label = "Start"
+        self.done = 0.0
+        self.total: float | None = None
+        self.unit: str | None = None
+        self.result: dict | None = None
+        self.error: str | None = None
+        self.cancel = threading.Event()
+        self.listeners: list[queue.Queue] = []
+        self.last_emit = 0.0
+
+    def payload(self) -> dict:
+        return {"state": self.state, "step": self.step, "label": self.label,
+                "done": round(self.done, 1), "total": self.total, "unit": self.unit,
+                "passes": self.passes, "result": self.result, "error": self.error}
+
+    def emit(self) -> None:
+        for listener in list(self.listeners):
+            listener.put(self.payload())
+
+    def progress(self, ev: dict) -> None:
+        self.step = ev.get("step", self.step)
+        self.label = ev.get("label", self.label)
+        self.done = ev.get("done") or 0.0
+        self.total = ev.get("total")
+        self.unit = ev.get("unit")
+        now = time.monotonic()
+        if now - self.last_emit > 0.4:          # nicht bei jedem Byte
+            self.last_emit = now
+            self.emit()
+
+
+def _install_thread(inst: Install, cfg: dict) -> None:
+    try:
+        inst.result = installer.run(inst.passes, cfg, inst.progress, inst.cancel)
+        inst.state = "fertig"
+    except runtime.Cancelled:
+        inst.state = "abgebrochen"
+    except (runtime.InstallError, measure.Busy, ValueError) as exc:
+        inst.state, inst.error = "fehler", str(exc)
+    except Exception as exc:                    # noqa: BLE001 - landet in der UI
+        inst.state, inst.error = "fehler", f"{type(exc).__name__}: {exc}"
+    finally:
+        inst.emit()
+
+
+class InstallBody(BaseModel):
+    passes: list[str] | None = None
+    accept_licence: bool = False
+
+
+def _install_state() -> "Install | None":
+    return state.install
+
+
+@app.get("/api/models")
+def api_models() -> dict:
+    """Was installiert ist und was ein Klick kosten wuerde. Global: die Modelle
+    gehoeren der App, nicht einem Shooting."""
+    cfg = config.load()
+    rt = runtime.state()
+    rows = []
+    for r in measure.info(cfg):
+        if not r["size_mb"]:
+            continue
+        rows.append({**r, "packages_ok": not r["missing"],
+                     "commercial_ok": "nicht-kommerziell" not in r["licence"]
+                     and "unklar" not in r["licence"]})
+    plan = installer.plan(cfg)
+    inst = _install_state()
+    mode = measure.mode()
+    return {
+        "mode": mode, "runtime": {**rt, "size_mb": round(runtime.dir_mb(runtime.runtime_dir()))
+                                  if rt["state"] != "none" else 0},
+        "device": measure.device_words(cfg), "passes": rows, "plan": plan,
+        "total_mb": sum(r["size_mb"] for r in rows),
+        "free_mb": round(runtime.free_mb(weights.models_dir(cfg))),
+        "offline": bool(cfg.get("offline")),
+        "uv_ok": bool(runtime.find_uv() or runtime.uv_target() in runtime.UV_SHA256),
+        "busy": measure.busy(),
+        "install": inst.payload() if inst else None,
+        "installed": measure.mode() != "missing" and all(r["cached"] for r in rows),
+    }
+
+
+@app.post("/api/models/install")
+def api_models_install(body: InstallBody) -> dict:
+    if not body.accept_licence:
+        raise HTTPException(400, "Der Lizenzhinweis muss bestätigt werden.")
+    cfg = config.load()
+    try:
+        installer.pass_names(body.passes)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if cfg.get("offline"):
+        raise HTTPException(400, "--offline ist gesetzt: Die Installation braucht das Netz.")
+    with state.lock:
+        old = _install_state()
+        if old and old.state == "läuft":
+            raise HTTPException(409, "Es läuft schon eine Installation.")
+        if measure.busy():
+            raise HTTPException(409, "Es läuft gerade eine Messung. Erst warten, bis sie fertig ist.")
+        inst = state.install = Install(body.passes)
+    threading.Thread(target=_install_thread, args=(inst, cfg), daemon=True).start()
+    return inst.payload()
+
+
+@app.get("/api/models/install/events")
+def api_models_install_events() -> StreamingResponse:
+    inst = _install_state()
+    if inst is None:
+        raise HTTPException(404, "Es wurde noch nichts installiert.")
+    listener: queue.Queue = queue.Queue()
+    inst.listeners.append(listener)
+    listener.put(inst.payload())
+
+    def stream():
+        try:
+            while True:
+                try:
+                    payload = listener.get(timeout=15)
+                except queue.Empty:
+                    yield ": ping\n\n"
+                    continue
+                yield f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                if payload["state"] != "läuft":
+                    return
+        finally:
+            if listener in inst.listeners:
+                inst.listeners.remove(listener)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache"})
+
+
+@app.delete("/api/models/install")
+def api_models_install_cancel() -> dict:
+    inst = _install_state()
+    if inst is None or inst.state != "läuft":
+        raise HTTPException(404, "Es läuft keine Installation.")
+    inst.cancel.set()
+    return {"ok": True}
+
+
+@app.delete("/api/models/runtime")
+def api_models_runtime_remove() -> dict:
+    """Die Laufzeit entfernen. Die Gewichte bleiben liegen."""
+    inst = _install_state()
+    if (inst and inst.state == "läuft") or measure.busy():
+        raise HTTPException(409, "Erst abwarten, bis Installation oder Messung fertig ist.")
+    measure.remote.stop_text()
+    runtime.remove()
+    return {"ok": True}
 
 @app.get("/")
 def api_root() -> FileResponse:
