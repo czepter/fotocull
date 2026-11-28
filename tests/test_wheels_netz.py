@@ -107,3 +107,14 @@ def test_apple_silicon_unter_macos_14_findet_kein_opencv_rad(compile_uv):
     """Die Grenze von ``MAC_ARM_MIN``: OpenCV 5.1 gibt es erst ab macOS 15."""
     with pytest.raises(AssertionError, match="opencv-python-headless"):
         compile_uv(NORMAL, "aarch64-apple-darwin", None, True, "14.0")
+
+
+def test_uv_kennt_jedes_erlaubte_torch_backend_und_cu134_nicht():
+    """Die Liste ``TORCH_BACKENDS`` ist die Schnittmenge aus dem Index und dem, was uv kennt."""
+    uv = _uv()
+    out = subprocess.run([uv, "pip", "install", "--help"], capture_output=True, text=True,
+                         timeout=60).stdout
+    known = set(re.findall(r"\b(cpu|cu\d+|rocm[\d.]+|xpu)\b",
+                           out[out.index("--torch-backend"):][:1500]))
+    assert set(runtime.TORCH_BACKENDS) <= known
+    assert "cu134" not in known              # der Index hat es, uv 0.13.10 nicht: darum nicht erlaubt

@@ -55,10 +55,14 @@ UV_URL = "https://github.com/astral-sh/uv/releases/download/{v}/uv-{target}.{ext
 
 PYTHON = "3.12"
 PACKAGES_MB = 3000                       # Schaetzung fuer Pakete, Cache und Python
-# Wohin torch/torchvision kommen (``uv pip install --torch-backend``): ``cpu`` oder eine
-# CUDA-Fassung ``cu<ziffern>``. Mit FOTOCULL_TORCH_BACKEND laesst es sich erzwingen.
+# Wohin torch/torchvision kommen (``uv pip install --torch-backend``). Erlaubt sind nur Werte, fuer
+# die es die gepinnten Fassungen (torch 2.15.0, torchvision 0.29.2 aus requirements-lokal.txt) auf
+# download.pytorch.org gibt UND die das gepinnte uv kennt: ``cpu`` und ``cu132``. Den Index gibt
+# es auch fuer ``cu134``, aber uv 0.13.10 kennt ``--torch-backend`` nur bis ``cu132`` und bricht
+# bei cu134 mit einem Fehler ab. Wer die Pins oder UV_VERSION hebt, prueft diese Liste neu
+# (tests/test_wheels_netz.py rechnet es nach). Mit FOTOCULL_TORCH_BACKEND laesst es sich erzwingen.
 TORCH_BACKEND_ENV = "FOTOCULL_TORCH_BACKEND"
-_BACKEND_OK = re.compile(r"^(cpu|cu\d+)$")
+TORCH_BACKENDS = ("cpu", "cu132")
 _NO_WINDOW = 0x08000000                  # CREATE_NO_WINDOW: kein Konsolenfenster aus der GUI-App
 _NEW_GROUP = 0x00000200                  # CREATE_NEW_PROCESS_GROUP
 IMPORT_CHECK = ("torch", "torchvision", "transformers", "pyiqa", "onnxruntime", "cv2",
@@ -577,10 +581,26 @@ def _pins(names: tuple[str, ...]) -> list[str]:
 
 
 def accept_backend(value: str | None) -> str:
-    """Nur ``cpu`` oder eine CUDA-Fassung (``cu128``, ``cu132``, ...) wird gebaut. Alles andere
-    (ROCm, XPU, unbekannte Werte) gibt ``cpu``: dafuer sind die Modelle nicht gemessen."""
+    """``value`` (ein von uv genanntes Backend) wenn es in ``TORCH_BACKENDS`` steht, sonst ``cpu``:
+    ROCm, XPU, andere CUDA-Fassungen und Unbekanntes sind weder gemessen noch von den gepinnten
+    Paketen gedeckt."""
     value = (value or "").strip().lower()
-    return value if _BACKEND_OK.match(value) else "cpu"
+    return value if value in TORCH_BACKENDS else "cpu"
+
+
+def forced_backend() -> str | None:
+    """Der mit FOTOCULL_TORCH_BACKEND erzwungene Wert, ``None`` ohne Angabe. Ein Wert ausserhalb
+    von ``TORCH_BACKENDS`` ist ein Fehler mit deutschem Text, kein stilles ``cpu``: wer ein
+    Backend verlangt, soll nicht unbemerkt etwas anderes bekommen."""
+    raw = os.environ.get(TORCH_BACKEND_ENV, "").strip().lower()
+    if not raw:
+        return None
+    if raw not in TORCH_BACKENDS:
+        raise InstallError(
+            f"{TORCH_BACKEND_ENV}={raw} wird nicht unterstützt. Möglich sind: {', '.join(TORCH_BACKENDS)}. "
+            f"Nur dafür gibt es torch und torchvision in den gepinnten Fassungen, und nur diese "
+            f"kennt das mitgelieferte uv {UV_VERSION}.")
+    return raw
 
 
 def torch_backend(uv: Path, py: Path, env: dict) -> str | None:
@@ -596,9 +616,9 @@ def torch_backend(uv: Path, py: Path, env: dict) -> str | None:
     PyPI-Fassung tauschen. FOTOCULL_TORCH_BACKEND erzwingt einen Wert."""
     if platform.system() == "Darwin":
         return None
-    forced = os.environ.get(TORCH_BACKEND_ENV)
+    forced = forced_backend()
     if forced:
-        return accept_backend(forced)
+        return forced
     pins = "\n".join(_pins(("torch", "torchvision")))
     try:
         res = subprocess.run(
@@ -630,6 +650,8 @@ def build(progress: Progress, cancel: threading.Event, offline: bool = False,
         raise InstallError("--offline ist gesetzt: Die Installation braucht das Netz.")
     if install_block():
         raise InstallError(install_block())
+    if platform.system() != "Darwin":
+        forced_backend()                           # ein ungueltiger Wert scheitert vor dem Download
     check_disk(weights_mb)
     root = runtime_dir()
     root.mkdir(parents=True, exist_ok=True)

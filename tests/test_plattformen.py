@@ -259,11 +259,18 @@ def test_der_zustand_nennt_das_gemerkte_torch_backend(rt, monkeypatch):
 # --------------------------------------------------------- torch-Backend
 
 @pytest.mark.parametrize("wert,erwartet", [
-    ("cpu", "cpu"), ("cu128", "cu128"), ("cu132", "cu132"), (" CU126 ", "cu126"),
-    ("rocm7.0", "cpu"), ("xpu", "cpu"), ("auto", "cpu"), ("", "cpu"), (None, "cpu"),
+    ("cpu", "cpu"), ("cu132", "cu132"), (" CU132 ", "cu132"),
+    # ohne Treffer in TORCH_BACKENDS: cpu. Die Liste kennt nur, was es fuer die gepinnten Pakete gibt
+    # und was uv kennt: cu128 hat kein torch 2.15 im Index, cu134 kennt uv 0.13.10 nicht.
+    ("cu128", "cpu"), ("cu134", "cpu"), ("cu999", "cpu"), ("rocm6.3", "cpu"), ("rocm7.0", "cpu"),
+    ("xpu", "cpu"), ("auto", "cpu"), ("", "cpu"), (None, "cpu"),
 ])
-def test_nur_cuda_und_cpu_werden_angenommen(wert, erwartet):
+def test_nur_die_gepruefte_liste_wird_angenommen(wert, erwartet):
     assert runtime.accept_backend(wert) == erwartet
+
+
+def test_die_liste_der_backends_ist_klein_und_nennt_cpu_zuerst():
+    assert runtime.TORCH_BACKENDS == ("cpu", "cu132")
 
 
 def _compile_gibt(monkeypatch, stdout: str, code: int = 0, seen: list | None = None):
@@ -318,10 +325,27 @@ def test_auf_dem_mac_gibt_es_kein_backend_und_keinen_aufruf(monkeypatch):
 def test_umgebungsvariable_erzwingt_das_backend(monkeypatch):
     pretend(monkeypatch, "Linux", "x86_64")
     monkeypatch.setattr(runtime.subprocess, "run", lambda *a, **k: pytest.fail("erzwungen: keine Aufloesung"))
-    monkeypatch.setenv(runtime.TORCH_BACKEND_ENV, "cu128")
-    assert runtime.torch_backend(pathlib.Path("uv"), pathlib.Path("py"), {}) == "cu128"
-    monkeypatch.setenv(runtime.TORCH_BACKEND_ENV, "rocm6.4")
-    assert runtime.torch_backend(pathlib.Path("uv"), pathlib.Path("py"), {}) == "cpu"
+    for wert, erwartet in (("cu132", "cu132"), (" CPU ", "cpu")):
+        monkeypatch.setenv(runtime.TORCH_BACKEND_ENV, wert)
+        assert runtime.torch_backend(pathlib.Path("uv"), pathlib.Path("py"), {}) == erwartet
+
+
+@pytest.mark.parametrize("wert", ["cu128", "cu134", "cu999", "rocm6.4", "xpu", "auto"])
+def test_ein_unbekanntes_erzwungenes_backend_ist_ein_deutscher_fehler(monkeypatch, wert):
+    pretend(monkeypatch, "Linux", "x86_64")
+    monkeypatch.setenv(runtime.TORCH_BACKEND_ENV, wert)
+    with pytest.raises(runtime.InstallError, match=r"FOTOCULL_TORCH_BACKEND=.*nicht unterstützt.*cpu, cu132"):
+        runtime.torch_backend(pathlib.Path("uv"), pathlib.Path("py"), {})
+
+
+def test_ein_ungueltiges_erzwungenes_backend_scheitert_vor_dem_download(rt, monkeypatch):
+    pretend(monkeypatch, "Windows", "AMD64")
+    monkeypatch.setattr(runtime, "free_mb", lambda p: 1e6)
+    monkeypatch.setattr(runtime, "ensure_uv", lambda *a: pytest.fail("kein Download vor der Pruefung"))
+    monkeypatch.setenv(runtime.TORCH_BACKEND_ENV, "cu134")
+    with pytest.raises(runtime.InstallError, match="cu134"):
+        runtime.build(lambda e: None, threading.Event())
+    assert not runtime.marker_path().exists()
 
 
 def _build(rt, monkeypatch, system, machine, compile_out, py_out="3.12.3\n2.15.0+cu132\n"):
