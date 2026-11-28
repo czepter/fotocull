@@ -38,6 +38,7 @@ if ($LASTEXITCODE -ne 0) { throw "PyInstaller ist fehlgeschlagen" }
 
 Write-Host "==> zip schreiben"
 Copy-Item (Join-Path $Root "README.md") (Join-Path $Here "dist\fotocull\LIESMICH.md")
+Copy-Item (Join-Path $Here "LIESMICH-Windows.txt") (Join-Path $Here "dist\fotocull\LIESMICH-Windows.txt")
 if (Test-Path $Zip) { Remove-Item -Force $Zip }
 Compress-Archive -Path (Join-Path $Here "dist\fotocull") -DestinationPath $Zip
 

@@ -84,12 +84,13 @@ pyz = PYZ(a.pure)
 # macOS: ein Fenster ohne Terminal, und `<app>/Contents/MacOS/fotocull mcp` spricht trotzdem ueber
 # stdio. Windows: die GUI-Exe hat keine brauchbare Standardein-/-ausgabe, darum liegt daneben
 # fotocull-cli.exe (Konsole) fuer Kommandozeile und MCP.
+ICO = os.path.join(SPECPATH, "fotocull.ico") if WINDOWS else None  # noqa: F821
 exes = [EXE(pyz, a.scripts, [], exclude_binaries=True, name="fotocull",
-            console=not (MAC or WINDOWS), codesign_identity=None,
+            console=not (MAC or WINDOWS), icon=ICO, codesign_identity=None,
             entitlements_file=None)]
 if WINDOWS:
     exes.append(EXE(pyz, a.scripts, [], exclude_binaries=True, name="fotocull-cli",
-                    console=True, codesign_identity=None, entitlements_file=None))
+                    console=True, icon=ICO, codesign_identity=None, entitlements_file=None))
 
 coll = COLLECT(*exes, a.binaries, a.datas, strip=False, upx=False, name="fotocull")
 
