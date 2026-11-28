@@ -92,7 +92,7 @@ def test_lokal_wird_ohne_modellmessung_nicht_angeboten(client, shoot):
     _nur_tonal(c)
     c.close()
     info = client.get("/api/shoot").json()
-    assert "lokal" not in info["backends"] and "Gewichte" in info["lokal_reason"]
+    assert "lokal" not in info["backends"] and "Lokale Modelle" in info["lokal_reason"]
     c = db.connect(shoot)
     add_image(c, 10, aesthetic=5.0)
     c.commit()

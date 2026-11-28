@@ -452,7 +452,7 @@ def test_suche_ohne_gewichte_sagt_wie_man_sie_holt(client, shoot, monkeypatch):
     _embedded(shoot)
     monkeypatch.setattr(measure.Embedding, "cached", lambda self: False)
     r = client.get("/api/search", params={"q": "x"})
-    assert r.status_code == 503 and "--download" in r.json()["detail"]
+    assert r.status_code == 503 and "Lokale Modelle" in r.json()["detail"]
 
 
 def test_arbeitsweise_wird_pro_shooting_gemerkt(client, shoot):
@@ -516,7 +516,7 @@ def test_fehlende_gewichte_werden_nicht_still_geladen(previews):
             return False
 
     n, notes = measure.run(shoot, con, cfg, registry={"aesthetic": Fake})
-    assert n == 0 and "models --download" in notes[0]
+    assert n == 0 and "Gewichte fehlen" in notes[0]
     n, notes = measure.run(shoot, con, cfg, registry={"aesthetic": Fake}, allow_download=True)
     assert n == 4 and notes == []
 

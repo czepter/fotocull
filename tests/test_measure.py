@@ -77,7 +77,7 @@ def test_durchgang_ohne_paket_faellt_aus_ohne_die_anderen_mitzunehmen(previews, 
     assert gemessen == 4, "nur die vier Bilder des Durchgangs, der lief"
     assert kaputt.calls == []
     assert len(notes) == 1 and "faces" in notes[0] and "gibt-es-nicht" in notes[0]
-    assert "pip install" in notes[0]
+    assert "Lokale Modelle" in notes[0]
     rows = measure.measures(con)
     assert all(r["aesthetic"] == 6.5 and "faces" not in r["passes"] for r in rows.values())
 
@@ -191,7 +191,7 @@ def test_offline_laedt_keine_gewichte_nach(previews, cfg):
     a = fake("aesthetic", ("aesthetic",), lambda p: {"aesthetic": 5.0})
     a.cached = lambda self: False
     gemessen, notes = measure.run(shoot, con, cfg, registry=registry(a))
-    assert gemessen == 0 and "models --download" in notes[0]
+    assert gemessen == 0 and "Gewichte fehlen" in notes[0]
 
 
 def test_ladefehler_ist_eine_anmerkung_kein_absturz(previews, cfg):
