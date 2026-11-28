@@ -18,7 +18,7 @@ from .base import Pass, open_rgb, set_torch_dirs
 from .device import Device, clear_cache
 
 MODEL = "ZhengPeng7/BiRefNet_dynamic"
-RESOLUTION = 1024
+RESOLUTION = 1024        # Vorgabe; measure.saliency_px ueberschreibt
 MASK_THRESHOLD = 0.3
 MIN_SUBJECT_PIXELS = 50
 
@@ -26,17 +26,26 @@ MIN_SUBJECT_PIXELS = 50
 class Saliency(Pass):
     name = "saliency"
     licence = "MIT (BiRefNet)"
-    model_id = f"birefnet-dynamic@{RESOLUTION}"
+
     source = f"Hugging Face {MODEL} (Quellcode des Modells wird mitgeladen)"
-    size = "rund 900 MB"
+    size = "rund 900 MB; auf der CPU rund 15 s je Bild bei 1024 px, 512 ist der Ausweg"
     columns = ("subject_sharpness", "subject_ratio")
     packages = (("transformers", "transformers"), ("torch", "torch"),
                 ("torchvision", "torchvision"), ("cv2", "opencv-python-headless"),
                 ("timm", "timm"), ("einops", "einops"), ("kornia", "kornia"))
     batch = 2
 
-    def __init__(self, models_dir: Path | None = None):
-        super().__init__(models_dir)
+    @property
+    def px(self) -> int:
+        return int(self.options.get("saliency_px") or RESOLUTION)
+
+    @property
+    def model_id(self) -> str:  # type: ignore[override]
+        # Die Aufloesung ist Teil der Kennung: andere Eingabegroesse, andere Maske.
+        return f"birefnet-dynamic@{self.px}"
+
+    def __init__(self, models_dir: Path | None = None, options: dict | None = None):
+        super().__init__(models_dir, options)
         self.model = None
         self.device: Device | None = None
 
@@ -63,7 +72,7 @@ class Saliency(Pass):
         import torch
         from torchvision import transforms as T
 
-        prep = T.Compose([T.Resize((RESOLUTION, RESOLUTION)), T.ToTensor(),
+        prep = T.Compose([T.Resize((self.px, self.px)), T.ToTensor(),
                           T.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])])
         pils = [open_rgb(p) for p in images]
         batch = torch.stack([prep(im) for im in pils]).to(

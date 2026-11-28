@@ -46,7 +46,7 @@ def _numpy_shim() -> None:
 
 class PyIQAPass(Pass):
     pyiqa_id = ""
-    weight_glob = ""
+    weight_files: tuple[tuple[str, str], ...] = ()    # (Ordner unter models_dir, Muster)
     column = ""
     low = 0.0
     high = 1.0
@@ -55,8 +55,8 @@ class PyIQAPass(Pass):
     batchable = False
     packages = (("pyiqa", "pyiqa"), ("torch", "torch"))
 
-    def __init__(self, models_dir: Path | None = None):
-        super().__init__(models_dir)
+    def __init__(self, models_dir: Path | None = None, options: dict | None = None):
+        super().__init__(models_dir, options)
         self.metric = None
         self.device: Device | None = None
 
@@ -70,9 +70,11 @@ class PyIQAPass(Pass):
 
     def cached(self) -> bool:
         # pyiqa benennt die Datei nach der Architektur, nicht nach der Kennung
-        # (topiq_iaa liegt als cfanet_iaa_ava_*.pth da), deshalb je Durchgang ein Muster.
-        folder = self.models_dir / "torch" / "pyiqa"
-        return folder.is_dir() and any(folder.glob(self.weight_glob))
+        # (topiq_iaa liegt als cfanet_iaa_ava_*.pth da), deshalb je Durchgang
+        # Muster, auch fuer die Huelldateien (Backbone, Gesichtsdetektor), die
+        # pyiqa beim ersten Lauf nachlaedt.
+        return all(any((self.models_dir / folder).glob(pattern))
+                   for folder, pattern in self.weight_files)
 
     def load(self, device: Device) -> None:
         set_torch_dirs(self.models_dir)

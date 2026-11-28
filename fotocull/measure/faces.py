@@ -73,16 +73,16 @@ def eye_sharpness(gray: np.ndarray, lm: np.ndarray) -> float | None:
 class Faces(Pass):
     name = "faces"
     licence = "nur nicht-kommerziell (InsightFace-Gewichte)"
-    model_id = "insightface-buffalo_l"
+    model_id = "insightface-buffalo_l-2"      # -2: main_eyes_closed kam dazu
     source = "InsightFace buffalo_l (Detektor + 106 Landmarks)"
     size = "rund 280 MB"
-    columns = ("faces", "face_ratio", "eyes_closed", "eye_sharpness")
+    columns = ("faces", "face_ratio", "eyes_closed", "main_eyes_closed", "eye_sharpness")
     packages = (("insightface", "insightface"), ("onnxruntime", "onnxruntime"),
                 ("cv2", "opencv-python-headless"))
     batch = 1                        # InsightFace nimmt ein Bild je Aufruf
 
-    def __init__(self, models_dir: Path | None = None):
-        super().__init__(models_dir)
+    def __init__(self, models_dir: Path | None = None, options: dict | None = None):
+        super().__init__(models_dir, options)
         self.app = None
 
     @property
@@ -121,7 +121,7 @@ class Faces(Pass):
                 found.append((max(0, x2 - x1) * max(0, y2 - y1), face))
             if not found:
                 out.append({"faces": 0, "face_ratio": 0.0, "eyes_closed": 0,
-                            "eye_sharpness": None})
+                            "main_eyes_closed": 0, "eye_sharpness": None})
                 continue
             found.sort(key=lambda t: -t[0])
             main = found[0][1]
@@ -134,6 +134,9 @@ class Faces(Pass):
                     1 for _a, f in found
                     if getattr(f, "landmark_2d_106", None) is not None
                     and eyes_closed(f.landmark_2d_106)),
+                # Das groesste Gesicht entscheidet beim Portrait; ohne Landmarks
+                # gilt es als offen, nicht als zu.
+                "main_eyes_closed": int(lm is not None and eyes_closed(lm)),
                 "eye_sharpness": eye_sharpness(gray, lm) if lm is not None else None,
             })
         return out

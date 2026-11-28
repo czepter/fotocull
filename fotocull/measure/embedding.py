@@ -89,8 +89,8 @@ class Embedding(Pass):
     packages = (("transformers", "transformers"), ("torch", "torch"))
     batch = 8
 
-    def __init__(self, models_dir: Path | None = None):
-        super().__init__(models_dir)
+    def __init__(self, models_dir: Path | None = None, options: dict | None = None):
+        super().__init__(models_dir, options)
         self.device: Device | None = None
 
     def cached(self) -> bool:

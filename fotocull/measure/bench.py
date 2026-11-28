@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..db import cache_dir
-from . import REGISTRY, device as device_mod, passes_for, weights, genre_of
+from . import REGISTRY, _make, device as device_mod, genre_of, passes_for, weights
 from .base import Pass
 
 
@@ -40,7 +40,6 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, n: int = 12,
     if not paths:
         raise ValueError("Keine Previews im Cache - erst `fotocull scan` laufen lassen")
     models = weights.models_dir(cfg)
-    mcfg = (cfg.get("measure") or {}).get("batch") or {}
     dev = device or device_mod.pick()
     rows = []
     for name in names or passes_for(genre_of(cfg), cfg):
@@ -48,8 +47,7 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, n: int = 12,
         if cls is None:
             rows.append({"name": name, "note": "unbekannter Durchgang"})
             continue
-        p = cls(models)
-        p.batch = int(mcfg.get(name, p.batch))
+        p = _make(cls, models, cfg)
         absent = p.missing()
         if absent:
             rows.append({"name": name, "note": f"Paket {', '.join(absent)} fehlt"})

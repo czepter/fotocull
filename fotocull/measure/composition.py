@@ -37,8 +37,8 @@ class Composition(Pass):
     packages = (("torch", "torch"), ("torchvision", "torchvision"))
     batch = 8
 
-    def __init__(self, models_dir: Path | None = None):
-        super().__init__(models_dir)
+    def __init__(self, models_dir: Path | None = None, options: dict | None = None):
+        super().__init__(models_dir, options)
         self.net = None
         self.saliency = None
         self.device: Device | None = None

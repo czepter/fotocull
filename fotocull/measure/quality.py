@@ -9,7 +9,8 @@ class Quality(PyIQAPass):
     source = "pyiqa liqe (CLIP-basiert)"
     size = "rund 700 MB"
     pyiqa_id = "liqe"
-    weight_glob = "liqe_koniq.pt"
+    weight_files = (("torch/pyiqa", "liqe_koniq.pt"), ("torch/pyiqa", "liqe_text_feat.pt"),
+                   ("torch/clip", "ViT-B-32.pt"))
     column = "quality"
     low, high = 1.0, 5.0
     batchable = False        # gibt je Bild eine Verteilung aus, Facet haelt es seriell

@@ -8,6 +8,7 @@ in ``load()`` der Durchgaenge importiert: ``import fotocull.measure`` geht ohne.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import sqlite3
 from pathlib import Path
@@ -60,6 +61,22 @@ def passes_for(genre: str | None, cfg: dict | None = None) -> list[str]:
 
 def genre_of(cfg: dict) -> str:
     return (cfg.get("shoot") or {}).get("genre") or DEFAULT_GENRE
+
+
+def is_enabled(cfg: dict) -> bool:
+    """``measure.enabled``: true/false gilt, "auto" heisst: laeuft mit, sobald das
+    Extra `lokal` importierbar ist. Ohne die Pakete bleibt der Scan, wie er war."""
+    value = (cfg.get("measure") or {}).get("enabled", "auto")
+    if value in (True, False):
+        return bool(value)
+    return all(importlib.util.find_spec(m) is not None
+               for m in ("torch", "pyiqa", "transformers"))
+
+
+def _make(cls: type[Pass], models: Path, cfg: dict) -> Pass:
+    p = cls(models, cfg.get("measure") or {})
+    p.batch = int(((cfg.get("measure") or {}).get("batch") or {}).get(p.name, p.batch))
+    return p
 
 
 def _plain(value):
@@ -124,8 +141,13 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict,
         progress: Callable[[int, int, str], None] | None = None,
         genre: str | None = None,
         registry: dict[str, type[Pass]] | None = None,
-        device: device_mod.Device | None = None) -> tuple[int, list[str]]:
+        device: device_mod.Device | None = None,
+        allow_download: bool = False) -> tuple[int, list[str]]:
     """Alle Durchgaenge der Arbeitsweise, einer nach dem anderen.
+
+    Gewichte, die fehlen, werden nicht still geladen: ein Scan soll nicht mitten
+    in der Hochzeit Gigabyte ziehen. Der Durchgang faellt dann mit dem Hinweis auf
+    `fotocull models --download` aus, ausser ``allow_download`` ist gesetzt.
 
     Gibt (Messungen, Anmerkungen) zurueck; eine Messung ist ein Bild in einem
     Durchgang. Fehlt das Paket eines Durchgangs, steht das in den Anmerkungen
@@ -143,8 +165,7 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict,
         cls = registry.get(name)
         if cls is None:
             continue
-        p = cls(models)
-        p.batch = int((mcfg.get("batch") or {}).get(name, p.batch))
+        p = _make(cls, models, cfg)
         todo = _pending(con, p)
         if not todo:
             continue
@@ -153,14 +174,15 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict,
             notes.append(f"{name} übersprungen: Paket {', '.join(absent)} fehlt "
                          f"({INSTALL_HINT})")
             continue
-        if cfg.get("offline") and not p.cached():
-            notes.append(f"{name} übersprungen: offline, und die Gewichte liegen nicht da "
-                         f"(`fotocull models --download`)")
+        if not p.cached() and (cfg.get("offline") or not allow_download):
+            notes.append(f"{name} übersprungen: Gewichte fehlen, "
+                         f"`fotocull models --download` lädt sie")
             continue
         plan.append((p, todo))
 
     total = sum(len(todo) for _p, todo in plan)
     if not total:
+        _refresh(con, cfg)
         return 0, notes
     try:
         dev = device or device_mod.pick()
@@ -192,7 +214,14 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict,
         finally:
             p.unload()
             device_mod.clear_cache(dev)
+            _refresh(con, cfg)       # auch bei Abbruch: das Gemessene soll zaehlen
     return measured, notes
+
+
+def _refresh(con: sqlite3.Connection, cfg: dict) -> None:
+    from .. import wertung
+
+    wertung.refresh(con, cfg)
 
 
 def embeddings(con: sqlite3.Connection,
@@ -236,7 +265,7 @@ def info(cfg: dict | None = None,
     models = weights.models_dir(cfg)
     out = []
     for name, cls in (REGISTRY if registry is None else registry).items():
-        p = cls(models)
+        p = _make(cls, models, cfg or {})
         out.append({"name": name, "licence": p.licence, "model": p.model_id,
                     "source": p.source, "size": p.size, "missing": p.missing(),
                     "cached": p.cached()})
@@ -251,7 +280,7 @@ def download(cfg: dict | None = None,
     notes: list[str] = []
     dev = None
     for name, cls in (REGISTRY if registry is None else registry).items():
-        p = cls(models)
+        p = _make(cls, models, cfg or {})
         absent = p.missing()
         if absent:
             notes.append(f"{name} übersprungen: Paket {', '.join(absent)} fehlt ({INSTALL_HINT})")

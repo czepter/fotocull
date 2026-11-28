@@ -31,8 +31,10 @@ class Pass:
     packages: tuple[tuple[str, str], ...] = ()
     batch: int = 4
 
-    def __init__(self, models_dir: Path | None = None):
+    def __init__(self, models_dir: Path | None = None, options: dict | None = None):
         self.models_dir = models_dir or weights.models_dir()
+        # Der Abschnitt [measure] der Konfiguration, soweit ein Durchgang ihn liest.
+        self.options = options or {}
 
     def missing(self) -> list[str]:
         out = []
