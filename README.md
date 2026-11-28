@@ -240,13 +240,22 @@ installiert die App danach selbst (siehe oben) und wählt dabei den Paketsatz.
 Die Gesichter rechnen überall auf dem Prozessor (die festgelegte onnxruntime ist die CPU-Fassung). Alle Pakete sind unsigniert.
 
 **CUDA oder Prozessor** entscheidet uv bei der Installation (`--torch-backend auto`, nach dem
-installierten NVIDIA-Treiber). Die App nimmt nur ein Ergebnis `cu…` oder `cpu` an; ROCm, XPU
-und alles andere werden `cpu`. Die gewählte Fassung steht in `~/.fotocull/runtime/ready.json`
-(`torch_backend`) und auf der Karte „Lokale Modelle“. Die festgelegte torch-Fassung gibt es
-derzeit nur für CUDA 13.2 (Treiber ab 580); ältere Treiber bekommen den Prozessor, bis die
-Pins auf eine ältere CUDA-Fassung passen. Erzwingen:
-`FOTOCULL_TORCH_BACKEND=cpu` (oder `cu132`) vor dem Start der App; neu installieren, wenn
-eine Karte dazukommt (Einstellungen › Lokale Modelle › Entfernen, dann Installieren).
+installierten NVIDIA-Treiber; der Schritt heißt „CUDA prüfen“ und lässt sich abbrechen). Die App
+nimmt nur `cpu` oder `cu132` an: nur dafür gibt es die festgelegten torch- und
+torchvision-Fassungen, und nur diese kennt das mitgelieferte uv (der PyTorch-Index hat sie auch
+für CUDA 13.4, uv 0.13.10 aber nicht). Nennt uv etwas anderes (ROCm, XPU, eine andere
+CUDA-Fassung), läuft es auf dem Prozessor, mit Hinweis. Scheitert die Erkennung, steht
+„CUDA-Erkennung fehlgeschlagen, läuft auf dem Prozessor“ samt der Meldung von uv auf der Karte
+„Lokale Modelle“ und in `~/.fotocull/runtime/ready.json` (`torch_backend_note`). Was
+tatsächlich installiert ist (aus `torch.__version__`), steht in `torch_backend`; stimmt es nicht
+mit dem Verlangten überein, installiert die App torch und torchvision noch einmal neu. Die
+festgelegte torch-Fassung gibt es derzeit nur für CUDA 13.2 (Treiber ab 580); ältere Treiber
+bekommen den Prozessor, bis die Pins auf eine ältere CUDA-Fassung passen. Erzwingen:
+`FOTOCULL_TORCH_BACKEND=cpu` (oder `cu132`) vor dem Start der App; ein anderer Wert bricht die
+Installation mit einer Fehlermeldung ab. Neu installieren, wenn eine Karte dazukommt
+(Einstellungen › Lokale Modelle › Entfernen, dann Installieren). Die Installation benutzt immer
+das fest eingetragene, per Prüfsumme geprüfte uv, nie eines aus dem PATH, und nur fertige
+Räder (`--no-build`): fehlt eins, weicht uv auf eine ältere Fassung aus, statt zu kompilieren.
 Ist eine NVIDIA-Karte da, aber der Treiber älter als 580, steht auf der Karte „Lokale Modelle“
 (und bei `fotocull models`) ein Hinweis mit Karte und Treiber: die Modelle laufen dann auf
 dem Prozessor.
@@ -267,7 +276,8 @@ Hinweis. Auf dem Prozessor ist das Motiv auch hier langsam (siehe oben).
 
 **Windows.** `fotocull.exe` ist die Oberfläche (WebView2 des Systems, wie bei Edge). Für
 Kommandozeile und MCP-Server liegt daneben `fotocull-cli.exe`: ein Programm ohne Konsole hat
-keine brauchbare Standardein- und -ausgabe.
+keine brauchbare Standardein- und -ausgabe. Ein Ordner, auf `fotocull.exe` gezogen (oder
+„Öffnen mit“), öffnet das Fenster mit diesem Shooting.
 
 ```json
 {"mcpServers": {"fotocull": {"command": "C:\\Pfad\\zu\\fotocull\\fotocull-cli.exe", "args": ["mcp"]}}}
@@ -275,8 +285,14 @@ keine brauchbare Standardein- und -ausgabe.
 
 **Linux.** Das Paket bringt kein Fenster-Toolkit mit (GTK und Qt hängen an
 Systembibliotheken). `./fotocull` startet den Server und öffnet die Oberfläche im Browser
-(`http://127.0.0.1:8420/`); den Ordner des Shootings tippt man dort als Pfad ein. Mit
-`pip install fotocull[desktop]` und GTK oder Qt öffnet sich stattdessen ein Fenster.
+(`http://127.0.0.1:8420/`); den Ordner des Shootings tippt man dort als Pfad ein, oder man
+gibt ihn beim Start mit: `./fotocull /Pfad/zum/Shooting`. Beendet wird mit Strg+C im Terminal
+oder, ohne Terminal, mit dem Knopf „Beenden“ oben rechts in der Oberfläche. Ist der Port
+belegt, endet der Start mit einer Meldung (anderer Port: `fotocull ui --desktop --port 8421`).
+Mit `pip install fotocull[desktop]` und GTK oder Qt öffnet sich stattdessen ein Fenster.
+**Mindestens glibc 2.35** (Ubuntu 22.04, Debian 12, Fedora 36 oder neuer): das Paket entsteht
+auf Ubuntu 22.04 und läuft nicht auf Systemen mit älterer glibc. Die Modelle brauchen glibc
+2.28 (die Räder von torch).
 
 ### Das DMG
 
