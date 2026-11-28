@@ -109,10 +109,10 @@ def _serve(emit) -> int:
         if request.get("op") == "quit":
             break
         try:
-            vectors = embedding.encode_text(
+            vectors, scale, bias = embedding.encode_prompts(
                 request["texts"], Path(request["models_dir"]) if request.get("models_dir") else None,
                 offline=bool(request.get("offline")))
-            emit(id=request.get("id"), vectors=vectors.tolist())
+            emit(id=request.get("id"), vectors=vectors.tolist(), logit_scale=scale, logit_bias=bias)
         except Exception as exc:                              # noqa: BLE001
             emit(id=request.get("id"), error=f"{type(exc).__name__}: {exc}")
     embedding.release()

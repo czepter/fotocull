@@ -1,16 +1,20 @@
-"""Stufe 3 - Bewertung der Cluster-Repraesentanten."""
+"""Stufe 3 - Bewertung der Serienbilder, lokal.
+
+Die Bewertung rechnet aus der Messung (Stufe 1b) und den Vektoren, ohne Netz und
+ohne Modellaufruf: der Zero-Shot (``zeroshot.py``) haelt vorab eingebettete Texte
+gegen die gespeicherten Bildvektoren. Hier stehen die Auswahl der Bilder, das
+Schreiben in die Tabelle ``score`` und das Protokoll des Laufs.
+"""
 
 from __future__ import annotations
 
 import json
 import sqlite3
-from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import backends, wertung
-from .db import cache_dir
+from . import wertung
 
 
 def now() -> str:
@@ -39,24 +43,10 @@ def pending(con: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def items_for(shoot: Path, rows) -> list[backends.ScoreItem]:
-    cache = cache_dir(shoot)
-    return [
-        backends.ScoreItem(
-            custom_id=f"img-{r['id']}",
-            image_path=cache / f"{r['preview_sha1']}.jpg",
-            phase=r["phase"],
-            filename=r["filename"],
-        )
-        for r in rows
-    ]
-
-
-def store(con: sqlite3.Connection, reply: backends.Reply, model: str) -> bool:
-    image_id = int(reply.custom_id.removeprefix("img-"))
-    if not reply.data:
-        return False
-    minors = reply.data.get("minors")
+def store(con: sqlite3.Connection, image_id: int, data: dict, model: str) -> None:
+    """Eine Bewertung schreiben. ``data``: emotion, moment, composition, role, tags,
+    minors (Felder duerfen ``None`` sein: das Messmodell weiss es nicht)."""
+    minors = data.get("minors")
     con.execute(
         """INSERT INTO score (image_id, model, emotion, moment, composition, role,
                               tags, minors, scored_at)
@@ -65,107 +55,34 @@ def store(con: sqlite3.Connection, reply: backends.Reply, model: str) -> bool:
              model=excluded.model, emotion=excluded.emotion, moment=excluded.moment,
              composition=excluded.composition, role=excluded.role, tags=excluded.tags,
              minors=excluded.minors, scored_at=excluded.scored_at""",
-        (image_id, model, reply.data["emotion"], reply.data["moment"],
-         reply.data["composition"], reply.data.get("role"),
-         json.dumps(reply.data["tags"], ensure_ascii=False),
-         None if minors is None else int(minors),
-         now()),
+        (image_id, model, data.get("emotion"), data.get("moment"), data.get("composition"),
+         data.get("role"), json.dumps(data.get("tags") or [], ensure_ascii=False),
+         None if minors is None else int(minors), now()),
     )
-    return True
 
 
-def summarise(errors: list[str]) -> str:
-    """Gruende zaehlen statt aufzaehlen. 12 Zeilen "keine Antwort im Ergebnis"
-    sagen weniger als "12x keine Antwort im Ergebnis"."""
-    counts = Counter(e.split(": ", 1)[-1] for e in errors)
-    return ", ".join(f"{n}x {reason}" for reason, n in counts.most_common())
-
-
-def start_run(con: sqlite3.Connection, stage: str, stats: backends.RunStats,
-              items: int, state: str) -> int:
+def record_run(con: sqlite3.Connection, stage: str, model: str, items: int, done: int,
+               note: str = "") -> int:
+    """Eine Zeile im Protokoll (fuer ``status``). Keine Kosten: alles laeuft lokal."""
+    stamp = now()
     cur = con.execute(
-        """INSERT INTO run (stage, backend, model, external_id, state, items, note, started_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-        (stage, stats.backend, stats.model, stats.external_id, state, items,
-         stats.note, now()),
-    )
+        """INSERT INTO run (stage, backend, model, state, items, done, note, started_at, ended_at)
+           VALUES (?, 'lokal', ?, 'fertig', ?, ?, ?, ?, ?)""",
+        (stage, model, items, done, note, stamp, stamp))
     con.commit()
     return int(cur.lastrowid)
 
 
-def finish_run(con: sqlite3.Connection, run_id: int, stats: backends.RunStats,
-               done: int, state: str = "fertig") -> None:
-    con.execute(
-        """UPDATE run SET state=?, done=?, input_tokens=?, output_tokens=?, cost_usd=?,
-                          note=?, ended_at=? WHERE id=?""",
-        (state, done, stats.input_tokens, stats.output_tokens, stats.cost_usd,
-         stats.note, now(), run_id),
-    )
-    con.commit()
-
-
-def run(shoot: Path, con: sqlite3.Connection, cfg: dict, backend_name: str | None = None,
+def run(shoot: Path, con: sqlite3.Connection, cfg: dict,
         progress: Callable[[int, int, str], None] | None = None) -> dict:
+    """Die noch unbewerteten Bilder der Vorauswahl bewerten. Siehe ``zeroshot.run``."""
+    from . import zeroshot
+
+    wertung.refresh(con, cfg)
     rows = pending(con)
     if not rows:
         return {"pending": 0, "scored": 0, "state": "fertig"}
-
-    measured = wertung.model_measured(con)
-    backend = backends.make(cfg, "score", backend_name, measured)
-    if hasattr(backend, "attach"):
-        backend.attach(con)            # `lokal` liest die Messung aus derselben Datenbank
-    items = items_for(shoot, rows)
-    errors: list[str] = []
-    scored = 0
-
-    def on_reply(reply: backends.Reply) -> None:
-        nonlocal scored
-        if store(con, reply, getattr(backend, "model", "?")):
-            scored += 1
-        else:
-            errors.append(f"{reply.custom_id}: {reply.error}")
-
-    stats = backend.score(items, on_reply, progress)
-    con.commit()
-
-    if stats.external_id:      # Batch laeuft weiter, wird spaeter eingesammelt
-        run_id = start_run(con, "score", stats, len(items), "eingereicht")
-        return {"pending": len(items), "scored": 0, "state": "eingereicht",
-                "batch_id": stats.external_id, "run_id": run_id}
-
-    run_id = start_run(con, "score", stats, len(items), "läuft")
-    if errors:      # sonst steht spaeter nur 473/485 da und niemand weiss warum
-        stats.note = f"{stats.note}; {len(errors)} ohne Bewertung: {summarise(errors)}"
-    finish_run(con, run_id, stats, scored)
-    return {"pending": len(items), "scored": scored, "errors": errors,
-            "state": "fertig", "backend": stats.backend, "billed": stats.billed,
-            "cost_usd": stats.cost_usd}
-
-
-def collect_batch(shoot: Path, con: sqlite3.Connection, cfg: dict, run_id: int) -> dict:
-    """Einen eingereichten Batch einsammeln. Ueberlebt einen Neustart der App:
-    die Batch-ID steht in der Datenbank, nicht im Speicher."""
-    row = con.execute("SELECT * FROM run WHERE id = ?", (run_id,)).fetchone()
-    if row is None or not row["external_id"]:
-        raise ValueError(f"Kein Batch-Lauf mit id {run_id}")
-    backend = backends.make(cfg, "score", "api-batch")
-    scored = 0
-    errors: list[str] = []
-
-    def on_reply(reply: backends.Reply) -> None:
-        nonlocal scored
-        if store(con, reply, row["model"]):
-            scored += 1
-        else:
-            errors.append(f"{reply.custom_id}: {reply.error}")
-
-    state, stats = backend.poll(row["external_id"], on_reply)
-    con.commit()
-    if state != "ended":
-        con.execute("UPDATE run SET state=? WHERE id=?", ("in Arbeit", run_id))
-        con.commit()
-        return {"state": state, "scored": 0}
-    if errors:
-        stats.note = f"{stats.note}; {len(errors)} ohne Bewertung: {summarise(errors)}"
-    finish_run(con, run_id, stats, scored)
-    return {"state": "fertig", "scored": scored, "errors": errors}
+    result = zeroshot.run(con, cfg, rows, progress)
+    record_run(con, "score", result["model"], len(rows), result["scored"], result.get("note", ""))
+    return {"pending": len(rows), "scored": result["scored"], "errors": result.get("errors", []),
+            "state": "fertig", "model": result["model"]}

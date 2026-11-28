@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import backends, cluster, config, db, export, index, measure, score, select, server, technical
+from . import cluster, config, db, export, index, measure, score, select, server, technical
 
 
 def _progress(done: int, total: int, current: str) -> None:
@@ -122,18 +122,9 @@ def cmd_score(args) -> int:
     if args.offline:
         cfg["offline"] = True
     con = db.connect(args.shoot, create=False)
-    result = score.run(args.shoot, con, cfg, args.backend, _progress)
+    result = score.run(args.shoot, con, cfg, _progress)
     con.close()
     print(json.dumps(result, ensure_ascii=False, indent=1))
-    return 0
-
-
-def cmd_collect(args) -> int:
-    cfg = config.load(args.shoot)
-    con = db.connect(args.shoot, create=False)
-    print(json.dumps(score.collect_batch(args.shoot, con, cfg, args.run_id),
-                     ensure_ascii=False, indent=1))
-    con.close()
     return 0
 
 
@@ -142,7 +133,7 @@ def cmd_select(args) -> int:
     if args.offline:
         cfg["offline"] = True
     con = db.connect(args.shoot, create=False)
-    result = select.run(args.shoot, con, cfg, args.highlights, args.full, args.backend)
+    result = select.run(args.shoot, con, cfg, args.highlights, args.full)
     con.close()
     print(json.dumps(result, ensure_ascii=False, indent=1))
     return 0
@@ -210,24 +201,13 @@ def cmd_status(args) -> int:
     }
     for key, value in counts.items():
         print(f"{key:20s} {value}")
-    print("\nLäufe:")
+    print("\nLäufe (alles lokal, keine Kosten):")
     for row in con.execute("SELECT * FROM run ORDER BY id"):
-        billed = {"claude-cli": "über Abo, keine Rechnung",
-                  "fastvlm": "lokal, keine Rechnung",
-                  "lokal": "lokal, keine Rechnung"}.get(
-                      row["backend"], f"{row['cost_usd']:.3f} $")
-        print(f"  {row['id']:>3} {row['stage']:7s} {row['backend'] or '-':10s} {row['state']:12s} "
-              f"{row['done']}/{row['items']:<5} {row['input_tokens']}+{row['output_tokens']} Token  {billed}")
+        print(f"  {row['id']:>3} {row['stage']:10s} {row['model'] or '-':28s} {row['state']:10s} "
+              f"{row['done']}/{row['items']}")
         # Die Luecke zwischen done und items braucht einen Grund, keine Ratearbeit.
         if row["note"]:
             print(f"      {row['note']}")
-    print("\nWer auf diesem Rechner bewerten kann:")
-    found = backends.available()
-    for key, b in found.items():
-        print(f"  {key:12s} {b['name']} - {b['note']}")
-    if not found:
-        print("  niemand. Claude auf diesem Rechner anmelden oder einen "
-              "API-Schlüssel hinterlegen (ANTHROPIC_API_KEY).")
     con.close()
     return 0
 
@@ -272,20 +252,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--von", metavar="KENNUNG",
                    help="Zustand mit dieser Kennung übernehmen, ohne Rückfrage")
 
-    p = add("score", cmd_score, "bewerten")
+    p = add("score", cmd_score, "bewerten (lokal, Zero-Shot über die Vektoren)")
     p.add_argument("--genre", choices=GENRES, help=genre_help)
-    p.add_argument("--backend", choices=["api-batch", "api", "claude-cli", "fastvlm", "lokal"],
-                   help="claude-cli nimmt die Anmeldung auf diesem Rechner, "
-                        "fastvlm rechnet lokal ohne Netz, lokal liest die Messung (Stufe 1b)")
-
-    p = add("collect", cmd_collect, "Ergebnisse eines eingereichten Batches einsammeln")
-    p.add_argument("run_id", type=int)
 
     p = add("select", cmd_select, "auswählen")
     p.add_argument("--genre", choices=GENRES, help=genre_help)
     p.add_argument("--highlights", type=int, default=30)
     p.add_argument("--full", type=int, default=550)
-    p.add_argument("--backend", choices=["api", "claude-cli"])
 
     p = sub.add_parser("ui", help="Oberfläche öffnen")
     p.add_argument("shoot", nargs="?", type=lambda s: Path(s).expanduser())
@@ -305,7 +278,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except (FileNotFoundError, ValueError, backends.BackendError, measure.Busy) as exc:
+    except (FileNotFoundError, ValueError, measure.Busy) as exc:
         print(f"fotocull: {exc}", file=sys.stderr)
         return 1
 

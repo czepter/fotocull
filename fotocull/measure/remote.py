@@ -136,7 +136,8 @@ class _TextWorker:
             except ValueError:
                 continue
 
-    def encode(self, texts: list[str], models_dir: Path | None, offline: bool) -> list[list[float]]:
+    def encode(self, texts: list[str], models_dir: Path | None, offline: bool,
+               full: bool = False):
         for attempt in (1, 2):
             try:
                 if not self._alive():
@@ -156,7 +157,7 @@ class _TextWorker:
                 continue                          # einmal neu starten
             if "error" in reply:
                 raise RemoteError(reply["error"])
-            return reply["vectors"]
+            return reply if full else reply["vectors"]
         raise RemoteError("Der Worker für die Textsuche ist nicht erreichbar.")
 
     def stop(self) -> None:
@@ -176,6 +177,12 @@ _text = _TextWorker()
 def encode_text(texts: list[str], models_dir: Path | None = None,
                 offline: bool = False) -> list[list[float]]:
     return _text.encode(texts, models_dir, offline)
+
+
+def encode_prompts(texts: list[str], models_dir: Path | None = None,
+                   offline: bool = False) -> tuple[list[list[float]], float, float]:
+    reply = _text.encode(texts, models_dir, offline, full=True)
+    return reply["vectors"], reply["logit_scale"], reply["logit_bias"]
 
 
 def stop_text() -> None:

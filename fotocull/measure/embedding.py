@@ -89,6 +89,23 @@ def encode_text(texts: list[str], models_dir: Path | None = None,
         return _encode_text(texts, models_dir, device, offline)
 
 
+def encode_prompts(texts: list[str], models_dir: Path | None = None,
+                   offline: bool = False) -> tuple[np.ndarray, float, float]:
+    """Textvektoren wie ``encode_text``, dazu die zwei Zahlen der SigLIP-Kalibrierung:
+    ``exp(logit_scale)`` und ``logit_bias``. Wahrscheinlichkeit eines Bild-Text-Paares:
+    ``sigmoid(exp(logit_scale) * cosinus + logit_bias)``. Im Prozess und in der Laufzeit."""
+    with _lock:
+        from . import mode, remote
+
+        if mode() == "runtime":
+            vecs, scale, bias = remote.encode_prompts(
+                [t.lower() for t in texts], models_dir or weights.models_dir(), offline)
+            return np.asarray(vecs, dtype=np.float32), scale, bias
+        vecs = _encode_text(texts, models_dir, None, offline)
+        model = _loaded["model"]
+        return vecs, float(model.logit_scale.exp().item()), float(model.logit_bias.item())
+
+
 def _encode_text(texts, models_dir, device, offline) -> np.ndarray:
     from . import mode, remote
 

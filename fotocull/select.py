@@ -1,8 +1,9 @@
-"""Stufe 4 - Auswahl.
+"""Stufe 4 - Auswahl, lokal.
 
-Vollauswahl ist reine Rechnung im Code, nachvollziehbar. Nur die Highlights
-gehen an ein Modell, weil Sortieren dort nicht reicht: die 30 hoechstbewerteten
-Bilder sind mit hoher Wahrscheinlichkeit acht Varianten desselben Kussmoments.
+Vollauswahl und Highlights sind reine Rechnung im Code, nachvollziehbar. Die Highlights
+der Hochzeit folgen Facets Szenen: Szenen aus den Aufnahmezeiten, eine Quote je Phase,
+je Phase zuerst ein Establisher, dann MMR ueber die Vektoren mit hoechstens einem Bild
+je Szene. Ein Sprachmodell gibt es nicht mehr.
 """
 
 from __future__ import annotations
@@ -10,14 +11,13 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 
-from . import backends, measure, wertung
-from .db import cache_dir
-from .score import PICKED, finish_run, now, start_run
+from . import measure, wertung
+from .score import PICKED, now, record_run
 
 TIER_HIGHLIGHT, TIER_FULL, TIER_OUT = "highlight", "full", "out"
 
@@ -241,19 +241,6 @@ def sequence(rows: list[dict], chosen: list[int]) -> list[int]:
     return [r["id"] for r in picked]
 
 
-def _table(rows: list[dict]) -> str:
-    lines = []
-    for row in rows:
-        tags = ", ".join(json.loads(row["tags"] or "[]"))
-        lines.append(
-            f"img-{row['id']} | {row['captured_at'] or '?'} | {row['phase'] or 'ohne Phase'} | "
-            f"{role_of(row)} | "
-            f"e{row.get('emotion') or 0} m{row.get('moment') or 0} k{row.get('composition') or 0} | "
-            f"{tags}"
-        )
-    return "\n".join(lines)
-
-
 def write_decisions(con: sqlite3.Connection, full_ids: list[int],
                     highlights: list[int], all_ids: list[int]) -> None:
     """Menschliche Entscheidungen bleiben unangetastet - ein erneuter Lauf der
@@ -285,8 +272,154 @@ def write_decisions(con: sqlite3.Connection, full_ids: list[int],
     con.commit()
 
 
+def _parse(ts: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(ts) if ts else None
+    except ValueError:
+        return None
+
+
+def scenes(rows: list[dict], cfg: dict) -> dict[int, int]:
+    """Szenen aus den Aufnahmezeiten, nach Facet (``api/routers/scenes.py``).
+
+    Eine Luecke ueber ``gap_minutes`` beginnt eine neue Szene; mit ``adaptive`` wird die
+    Luecke auf das ``adaptive_k``-fache des Medians der Abstaende geweitet (ein
+    durchgehend fotografierter Tag behaelt die enge Grenze, ein spaerlicher lockert).
+    Eine zu grosse Szene wird an ihrer groessten inneren Luecke geteilt, damit nie ein
+    ganzer Tag eine Szene ist. Bilder ohne Zeit bilden je eine eigene.
+    Gibt ``{image_id: scene_id}`` zurueck."""
+    c = cfg["scenes"]
+    timed = sorted(((r["id"], _parse(r.get("captured_at"))) for r in rows
+                    if _parse(r.get("captured_at"))), key=lambda t: (t[1], t[0]))
+    out: dict[int, int] = {}
+    nxt = 0
+    if timed:
+        gap = c["gap_minutes"] * 60.0
+        if c.get("adaptive", True):
+            deltas = sorted(d for d in ((b[1] - a[1]).total_seconds()
+                                        for a, b in zip(timed, timed[1:])) if d > 0)
+            if deltas:
+                gap = max(gap, c["adaptive_k"] * deltas[len(deltas) // 2])
+        runs, cur = [], [timed[0]]
+        for prev, item in zip(timed, timed[1:]):
+            if (item[1] - prev[1]).total_seconds() > gap:
+                runs.append(cur)
+                cur = []
+            cur.append(item)
+        runs.append(cur)
+
+        def split(run: list) -> list[list]:
+            if len(run) <= c["max_scene_size"]:
+                return [run]
+            gaps = [((run[i][1] - run[i - 1][1]).total_seconds(), i) for i in range(1, len(run))]
+            top = max(g for g, _ in gaps)
+            mid = len(run) / 2
+            at = min((i for g, i in gaps if g >= top - 1e-6), key=lambda i: abs(i - mid))
+            return split(run[:at]) + split(run[at:])
+
+        for run in runs:
+            for chunk in split(run):
+                for image_id, _ in chunk:
+                    out[image_id] = nxt
+                nxt += 1
+    for r in rows:
+        if r["id"] not in out:
+            out[r["id"]] = nxt
+            nxt += 1
+    return out
+
+
+def phase_quotas(rows: list[dict], total: int) -> dict[str, int]:
+    """Highlights je Phase im Verhaeltnis ihres Anteils an den Kandidaten, mindestens
+    eines je Phase (groesster Rest, damit die Summe stimmt). Gibt es mehr Phasen als
+    Highlights, behalten die groessten Phasen ihr eines."""
+    count: dict[str, int] = defaultdict(int)
+    for r in rows:
+        count[r["phase"] or "Hauptordner"] += 1
+    if total <= 0 or not count:
+        return {}
+    if total <= len(count):
+        return {p: 1 for p, _ in sorted(count.items(), key=lambda kv: -kv[1])[:total]}
+    n = sum(count.values())
+    quota = {p: max(1, int(total * c / n)) for p, c in count.items()}
+    rest = sorted(count, key=lambda p: -((total * count[p] / n) - int(total * count[p] / n)))
+    while sum(quota.values()) < total:
+        for p in rest:
+            quota[p] += 1
+            if sum(quota.values()) >= total:
+                break
+    while sum(quota.values()) > total:                     # die Mindestwerte haben zu viel gegeben
+        p = max((p for p in quota if quota[p] > 1), key=lambda p: quota[p], default=None)
+        if p is None:
+            break
+        quota[p] -= 1
+    return quota
+
+
+def wedding_highlights(rows: list[dict], vectors: dict[int, np.ndarray], total: int,
+                       cfg: dict, fixed: list[dict]) -> list[int]:
+    """Die Highlights der Hochzeit, ohne Sprachmodell.
+
+    1. Quote je Phase (``phase_quotas``). Von Hand gesetzte Highlights stehen fest und
+       zaehlen zur Quote ihrer Phase.
+    2. Jede Phase beginnt mit ihrem besten Establisher, wenn es einen gibt.
+    3. Die Rollenquote (``role_floor``) hebt Details und Klammern in die Auswahl, im
+       Verhaeltnis ihres Anteils an der Phase.
+    4. Den Rest der Quote holt MMR ueber die Vektoren, hoechstens ein Bild je Szene;
+       erzwingt die Quote mehr, kommen weitere Bilder aus schon belegten Szenen.
+    Gibt die Bild-IDs zurueck (die Reihenfolge stellt ``sequence`` her)."""
+    scene = scenes(rows + [f for f in fixed if f not in rows], cfg)
+    lam = float(cfg["select"]["mmr_lambda"])
+    floor = float(cfg["select"]["role_floor"])
+    fixed_ids = [r["id"] for r in fixed]
+    quota = phase_quotas(rows + [r for r in fixed if r not in rows], total)
+    by_phase: dict[str, list[dict]] = defaultdict(list)
+    for r in rows:
+        by_phase[r["phase"] or "Hauptordner"].append(r)
+
+    picks = list(fixed_ids)
+    used = {scene.get(i) for i in fixed_ids}
+
+    def take(row: dict) -> None:
+        picks.append(row["id"])
+        used.add(scene.get(row["id"]))
+
+    for phase, want in quota.items():
+        members = [r for r in by_phase.get(phase, []) if r["id"] not in picks]
+        have = sum(1 for r in fixed if (r["phase"] or "Hauptordner") == phase)
+        left = want - have
+        if left <= 0 or not members:
+            continue
+        members.sort(key=lambda r: r["total"], reverse=True)
+        chosen: list[dict] = []
+
+        def free(pool: list[dict], strict: bool = True) -> list[dict]:
+            return [r for r in pool if r not in chosen
+                    and (not strict or scene.get(r["id"]) not in used)]
+
+        # 2. Establisher zuerst
+        est = free([r for r in members if role_of(r) == "establisher"], strict=False)
+        if est and have == 0:
+            take(est[0]); chosen.append(est[0]); left -= 1
+        # 3. Rollenquote fuer Details und Klammern
+        for role in ("detail", "bracket"):
+            pool = [r for r in members if role_of(r) == role]
+            n_floor = int(want * len(pool) / len(by_phase[phase]) * floor)
+            for r in free(pool)[:min(n_floor, max(0, left))]:
+                take(r); chosen.append(r); left -= 1
+        # 4. MMR, eine Szene hoechstens einmal
+        for strict in (True, False):
+            while left > 0:
+                cand = free(members, strict)
+                if not cand:
+                    break
+                got = mmr(cand, vectors, 1, lam, fixed=list(picks))
+                row = next(r for r in cand if r["id"] == got[0])
+                take(row); chosen.append(row); left -= 1
+    return picks
+
+
 def run(shoot: Path, con: sqlite3.Connection, cfg: dict, highlights: int, full: int,
-        backend_name: str | None = None,
         targets: dict[str, int] | None = None,
         exclude_minors: bool = False) -> dict:
     wertung.refresh(con, cfg)          # die Wertung folgt der Arbeitsweise von jetzt
@@ -314,55 +447,32 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, highlights: int, full: 
 
     fixed_rows = [r for r in pool if r.get("decision_source") == "human"
                   and r.get("human_tier") == TIER_HIGHLIGHT]
-    remaining = highlights - len(fixed_rows)
-    picks: list[int] = [
-        r["id"] for r in sorted(fixed_rows, key=lambda r: r.get("human_rank") or 0)
-    ]
-    stats = backends.RunStats(backend="none", model="-")
-
-    if remaining > 0 and genre != "hochzeit":
-        # Portrait und Landschaft: Wertung mit Vielfalt, ohne Sprachmodell.
-        ids, matrix = measure.embeddings(con)
-        vectors = dict(zip(ids, matrix))
-        cand = [r for r in ranked if r["id"] not in set(picks)
-                and r["id"] not in never_highlight][:cfg["select"]["candidates"]]
-        picks += mmr(cand, vectors, remaining, float(cfg["select"]["mmr_lambda"]),
+    ids, matrix = measure.embeddings(con)
+    vectors = dict(zip(ids, matrix)) if ids else {}
+    cand = [r for r in ranked if r["id"] not in {f["id"] for f in fixed_rows}
+            and r["id"] not in never_highlight][:max(int(cfg["select"]["candidates"]), highlights)]
+    if highlights <= len(fixed_rows):
+        picks = [r["id"] for r in sorted(fixed_rows, key=lambda r: r.get("human_rank") or 0)]
+    elif genre == "hochzeit":
+        picks = wedding_highlights(cand, vectors, highlights, cfg, fixed_rows)
+    else:
+        # Portrait und Landschaft: Wertung mit Vielfalt.
+        fixed_sorted = sorted(fixed_rows, key=lambda r: r.get("human_rank") or 0)
+        picks = [r["id"] for r in fixed_sorted]
+        picks += mmr(cand, vectors, highlights - len(picks), float(cfg["select"]["mmr_lambda"]),
                      fixed=list(picks))
-        stats = backends.RunStats(backend="lokal", model="mmr", billed=False,
-                                  note="Wertung mit Vielfalt, ohne Sprachmodell")
-    elif remaining > 0:
-        pool = [r for r in ranked if r["id"] not in set(picks)][:cfg["select"]["candidates"]]
-        backend = backends.make(cfg, "select", backend_name)
-        fixed = ""
-        if fixed_rows:
-            ids = ", ".join(f"img-{r['id']}" for r in fixed_rows)
-            fixed = (f"- diese Bilder sind bereits von Hand gesetzt und zaehlen mit, "
-                     f"schlage ihre Szene nicht erneut vor: {ids}\n")
-        images = []
-        if cfg["select"]["with_images"] and getattr(backend, "name", "") != "claude-cli":
-            cache = cache_dir(shoot)
-            images = [
-                backends.ScoreItem(custom_id=f"img-{r['id']}",
-                                   image_path=cache / f"{r['preview_sha1']}.jpg",
-                                   phase=r["phase"], filename=r["filename"])
-                for r in pool if r["preview_sha1"]
-            ]
-        chosen, stats = backend.select(_table(pool), remaining, fixed, images)
-        by_id = {f"img-{r['id']}": r for r in pool}
-        for pick in chosen:
-            row = by_id.get(str(pick.get("id")))
-            if row is not None and row["id"] not in picks:
-                picks.append(row["id"])
 
     # Highlights gehoeren immer auch in die Galerie.
     for image_id in picks:
         if image_id not in full_ids:
             full_ids.append(image_id)
     full_ids = sequence(rows, full_ids)
+    if genre == "hochzeit":
+        # Die Folge der Highlights ist die Reportage-Reihenfolge, nicht die Wahlreihenfolge.
+        chosen = set(picks)
+        picks = [i for i in sequence(rows, list(chosen))]
 
     write_decisions(con, full_ids, picks[:highlights], [r["id"] for r in rows])
-    run_id = start_run(con, "select", stats, len(rows), "läuft")
-    finish_run(con, run_id, stats, len(picks))
+    record_run(con, "select", "mmr", len(rows), len(picks), "lokal, ohne Sprachmodell")
     return {"highlights": len(picks[:highlights]), "full": len(full_ids),
-            "candidates": len(rows), "excluded": len(rows) - len(pool),
-            "backend": stats.backend, "billed": stats.billed}
+            "candidates": len(rows), "excluded": len(rows) - len(pool)}

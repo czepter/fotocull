@@ -18,6 +18,16 @@ DEFAULTS: dict[str, Any] = {
         "threads": 8,
         "skip_folder_prefixes": ["Neuer Ordner"],
         "phaseless_folders": ["99 Import"],
+        # Lange Kante der Arbeitsbilder (siehe index.py): jedes Modell und die
+        # Oberflaeche sehen genau dieses Bild, nie das Raw.
+        "preview_px": 1536,
+    },
+    # Adobe DNG Converter: aus jedem Raw ein verkleinertes DNG-Sidecar (Temp-Datei im
+    # Cache, siehe dng.py); sein von Adobe gerechneter Preview ist das Arbeitsbild.
+    "dng": {
+        "converter": "",             # leer = der uebliche Ort (macOS, Windows)
+        "side_px": 1600,             # lange Kante des DNG; kleiner ist schneller
+        "batch": 20,                 # Raws je Aufruf (der Start kostet einmal je Aufruf)
     },
     "technical": {
         "sharpness_soft": 90.0,      # Laplacian-Varianz darunter: 'soft'
@@ -39,39 +49,25 @@ DEFAULTS: dict[str, Any] = {
         "weight_sharpness": 0.3,
         "weight_face_count": 0.2,
     },
-    # Stufe 2.5 - Vorauswahl. Aus jeder Serie waehlt ein Modell die besten
-    # Bilder, statt dass nur der technisch beste Repraesentant weiterkommt.
+    # Stufe 2.5 - Vorauswahl nach Facets Burst-Regel, ohne Modell.
     "shortlist": {
-        "backend": "auto",           # auto | api | api-batch | claude-cli
-        "model": "claude-haiku-4-5-20251001",
-        "cli_model": "haiku",
-        "max_picks": 3,              # hoechstens so viele Bilder je Serie
-        "max_candidates": 8,         # so viele gehen je Serie ans Modell
-        # Ab dieser Seriengroesse lohnt der Aufruf. Kleinere Serien entscheidet
-        # die Technik allein - das ist die Schraube fuer die Kosten: bei 3 faellt
-        # das Gros der Zweier-Serien weg, bei 2 sieht das Modell alles.
-        "min_group": 2,
-        "preview_px": 600,           # kleiner als beim Bewerten: es geht um den Vergleich
-        "workers": 3,
+        "max_picks": 3,              # hoechstens so viele Bilder je Serie ...
+        # ... aber nur, solange sie sich unterscheiden: ab dieser Kosinus-Aehnlichkeit
+        # zu einem schon gewaehlten Bild reicht eines von beiden.
+        "distinct_cosine": 0.97,
     },
-    "score": {
-        "backend": "auto",           # auto | api-batch | api | claude-cli | fastvlm
-        "model": "claude-haiku-4-5-20251001",
-        "preview_px": 800,
-        # fastvlm: Ordner unter ~/Library/Caches/fotocull/models, Pfad, oder
-        # eine Kennung auf Hugging Face.
-        "local_model": "FastVLM-7B-4bit",
-        "local_max_tokens": 140,
-        "cli_workers": 3,
-        "cli_model": "haiku",
-        "cli_timeout": 180,
+    # Stufe 3 - Zero-Shot ueber die Vektoren (zeroshot.py).
+    "zeroshot": {
+        "tag_threshold": 0.35,       # Sigmoid-Wahrscheinlichkeit, ab der ein Tag gilt
+        "child_threshold": 0.30,     # Zweifel neigt zu 'Kind': niedrig gewaehlt
+        "min_age": 18,               # ein Gesicht darunter setzt minors
+        "role_threshold": 0.30,      # Sigmoid-Wahrscheinlichkeit fuer 'weit' und 'Detail'
+        "bracket_cosine": 0.90,      # dasselbe Motiv, fuer die Rolle 'Klammer'
+        "bracket_min": 3,
     },
+    # Stufe 4 - Auswahl. Highlights der Hochzeit: Szenen, Quote je Phase, MMR.
     "select": {
-        "backend": "auto",
-        "model": "claude-opus-4-6",
-        "cli_model": "opus",
-        "candidates": 150,
-        "with_images": True,         # nur fuer die API-Backends
+        "candidates": 150,           # so viele Bilder nach Wertung kommen in die Wahl
         "weight_emotion": 0.40,
         "weight_moment": 0.30,
         "weight_composition": 0.20,
@@ -81,10 +77,14 @@ DEFAULTS: dict[str, Any] = {
         # fotografiert wurde - eine deko-lastige Phase bekommt viele Details,
         # eine karge Verortung ein oder zwei Establisher.
         "role_floor": 0.5,
-        # Highlights ohne Sprachmodell (Portrait, Landschaft): Relevanz gegen
-        # Vielfalt. 1,0 waeren die zehn besten, 0,0 nur das Verschiedenste.
+        # Highlights ohne Sprachmodell: Relevanz gegen Vielfalt. 1,0 waeren die
+        # zehn besten, 0,0 nur das Verschiedenste.
         "mmr_lambda": 0.7,
     },
+    # Szenen nach Facet: eine Luecke ueber gap_minutes (bei adaptive: das
+    # adaptive_k-fache des Medians der Abstaende) beginnt eine neue Szene.
+    "scenes": {"gap_minutes": 20.0, "adaptive": True, "adaptive_k": 6.0,
+               "max_scene_size": 60},
     # Stufe 1b - Messung mit lokalen Modellen (Paket-Extra `lokal`).
     "measure": {
         # "auto": mitlaufen, sobald das Extra `lokal` importierbar ist. true/false erzwingt.
@@ -107,7 +107,7 @@ DEFAULTS: dict[str, Any] = {
     # gerankt; fehlt eine, faellt ihr Gewicht weg und die uebrigen zaehlen auf 1.
     "genre": {
         "hochzeit": {
-            # Stufe 4: emotion/moment/composition kommen von Claude (0..10),
+            # Stufe 4: emotion/moment/composition kommen aus dem Zero-Shot (0..10),
             # `messung` aus den Teilgewichten darunter.
             "weights": {"emotion": 0.35, "moment": 0.25, "composition": 0.15, "messung": 0.25},
             "messung": {"aesthetic": 0.30, "eye_sharpness": 0.25, "face_iqa": 0.20,
@@ -142,6 +142,26 @@ def _merge(base: dict, extra: dict) -> dict:
     return out
 
 
+# Schluessel aus der Zeit, als Claude bewertete (und FastVLM). Aeltere fotocull.toml
+# kennen sie noch; sie werden beim Laden ignoriert, nicht als Fehler gemeldet.
+LEGACY: dict[str, set[str] | None] = {
+    "score": None,                                 # die ganze Tabelle
+    "shortlist": {"backend", "model", "cli_model", "preview_px", "min_group", "workers",
+                  "max_candidates"},
+    "select": {"backend", "model", "cli_model", "with_images"},
+}
+
+
+def _prune(cfg: dict) -> dict:
+    for table, keys in LEGACY.items():
+        if table in cfg and table not in DEFAULTS:
+            del cfg[table]
+        elif keys and isinstance(cfg.get(table), dict):
+            for key in keys - set(DEFAULTS.get(table, {})):
+                cfg[table].pop(key, None)
+    return cfg
+
+
 def load(shoot: Path | None = None) -> dict[str, Any]:
     """Standardwerte, darueber die Nutzerdatei, darueber die des Shootings."""
     cfg = copy.deepcopy(DEFAULTS)
@@ -149,7 +169,7 @@ def load(shoot: Path | None = None) -> dict[str, Any]:
         if path and path.is_file():
             with path.open("rb") as fh:
                 cfg = _merge(cfg, tomllib.load(fh))
-    return cfg
+    return _prune(cfg)
 
 
 def read_table(path: Path, table: str) -> dict[str, Any]:

@@ -26,7 +26,7 @@ RANKED = ("aesthetic", "eye_sharpness", "face_iqa", "subject_sharpness", "qualit
           "composition", "contrast", "dynamic_range")
 COLUMNS = ("faces", "face_ratio", "eyes_closed", "main_eyes_closed", "eye_sharpness",
            "face_iqa", "subject_sharpness", "subject_ratio", "aesthetic", "quality",
-           "composition", "dynamic_range", "contrast")
+           "composition", "dynamic_range", "contrast", "min_age")
 
 
 # Das Modell, ohne das es keine Wertung gibt. Dynamikumfang und Kontrast kommen
