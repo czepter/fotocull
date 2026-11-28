@@ -8,9 +8,11 @@ in ``load()`` der Durchgaenge importiert: ``import fotocull.measure`` geht ohne.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Callable
 
@@ -73,8 +75,30 @@ def is_enabled(cfg: dict) -> bool:
                for m in ("torch", "pyiqa", "transformers"))
 
 
+class Busy(RuntimeError):
+    """Es laeuft schon eine Messung (in irgendeinem Shooting dieses Prozesses)."""
+
+
+# Ein Modell nach dem anderen, und das gilt fuer den ganzen Prozess: zwei Laeufe
+# aus zwei Tabs wuerden zwei Modelle gleichzeitig laden (Speicher) und sich um
+# das SigLIP-Modell der Suche streiten. Der zweite bekommt einen klaren Fehler
+# statt einer Warteschlange: ein Messlauf dauert Stunden.
+_RUN = threading.Lock()
+
+
+@contextlib.contextmanager
+def exclusive():
+    if not _RUN.acquire(blocking=False):
+        raise Busy("Es läuft schon eine Messung (in einem anderen Shooting). "
+                   "Erst warten, bis sie fertig ist.")
+    try:
+        yield
+    finally:
+        _RUN.release()
+
+
 def _make(cls: type[Pass], models: Path, cfg: dict) -> Pass:
-    p = cls(models, cfg.get("measure") or {})
+    p = cls(models, {**(cfg.get("measure") or {}), "offline": bool(cfg.get("offline"))})
     p.batch = int(((cfg.get("measure") or {}).get("batch") or {}).get(p.name, p.batch))
     return p
 
@@ -143,6 +167,17 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict,
         registry: dict[str, type[Pass]] | None = None,
         device: device_mod.Device | None = None,
         allow_download: bool = False) -> tuple[int, list[str]]:
+    """Siehe ``_run``. Hoechstens ein Lauf zugleich im Prozess (``Busy``)."""
+    with exclusive():
+        return _run(shoot, con, cfg, progress, genre, registry, device, allow_download)
+
+
+def _run(shoot: Path, con: sqlite3.Connection, cfg: dict,
+         progress: Callable[[int, int, str], None] | None,
+         genre: str | None,
+         registry: dict[str, type[Pass]] | None,
+         device: device_mod.Device | None,
+         allow_download: bool) -> tuple[int, list[str]]:
     """Alle Durchgaenge der Arbeitsweise, einer nach dem anderen.
 
     Gewichte, die fehlen, werden nicht still geladen: ein Scan soll nicht mitten
@@ -259,6 +294,21 @@ def measures(con: sqlite3.Connection) -> dict[int, dict]:
     return out
 
 
+def package_status(cfg: dict, genre: str | None = None) -> tuple[list[str], dict[str, list[str]]]:
+    """Fuer die Durchgaenge *dieser* Arbeitsweise: welche koennen laufen, und welche
+    fallen mit welchen fehlenden Paketen aus. Ein fehlendes Paket eines Durchgangs,
+    den die Arbeitsweise gar nicht braucht, zaehlt nicht."""
+    models = weights.models_dir(cfg)
+    runnable, skipped = [], {}
+    for name in passes_for(genre or genre_of(cfg), cfg):
+        absent = _make(REGISTRY[name], models, cfg).missing()
+        if absent:
+            skipped[name] = absent
+        else:
+            runnable.append(name)
+    return runnable, skipped
+
+
 def info(cfg: dict | None = None,
          registry: dict[str, type[Pass]] | None = None) -> list[dict]:
     """Je Durchgang: Lizenz, fehlende Pakete, liegen die Gewichte da. Fuer ``fotocull models``."""
@@ -276,6 +326,11 @@ def download(cfg: dict | None = None,
              registry: dict[str, type[Pass]] | None = None,
              progress: Callable[[str], None] | None = None) -> list[str]:
     """Gewichte aller Durchgaenge vorab holen. Gibt Anmerkungen zurueck."""
+    with exclusive():
+        return _download(cfg, registry, progress)
+
+
+def _download(cfg, registry, progress) -> list[str]:
     models = weights.models_dir(cfg)
     notes: list[str] = []
     dev = None

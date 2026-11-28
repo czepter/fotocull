@@ -1,6 +1,7 @@
 """Gesichtsqualitaet: TOPIQ-NR-Face ueber pyiqa."""
 
 from ._pyiqa import PyIQAPass
+from .base import hf_cached
 
 
 class FaceIQA(PyIQAPass):
@@ -15,3 +16,9 @@ class FaceIQA(PyIQAPass):
     low, high = 0.0, 1.0
     batchable = False        # pyiqa prueft Stapelgroesse 1
     batch = 1
+
+    def cached(self) -> bool:
+        # Das Netz haengt an einem timm-ResNet50, das pyiqa beim ersten Lauf von
+        # Hugging Face nachlaedt - ohne es faellt der Durchgang offline aus.
+        return super().cached() and hf_cached(
+            self.models_dir, "timm/resnet50.a1_in1k", ("*.safetensors",))

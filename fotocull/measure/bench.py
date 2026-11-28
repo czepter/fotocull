@@ -34,7 +34,17 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, n: int = 12,
         names: list[str] | None = None,
         progress: Callable[[str], None] | None = None,
         registry: dict[str, type[Pass]] | None = None,
-        device: device_mod.Device | None = None) -> dict:
+        device: device_mod.Device | None = None,
+        allow_download: bool = False) -> dict:
+    """Ohne ``allow_download`` laeuft bench nur, was schon geladen ist - wie ein
+    Messlauf: Gigabyte zieht man nicht nebenbei."""
+    from . import exclusive
+
+    with exclusive():
+        return _bench(shoot, con, cfg, n, names, progress, registry, device, allow_download)
+
+
+def _bench(shoot, con, cfg, n, names, progress, registry, device, allow_download) -> dict:
     registry = REGISTRY if registry is None else registry
     paths = sample(con, shoot, n)
     if not paths:
@@ -51,6 +61,10 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, n: int = 12,
         absent = p.missing()
         if absent:
             rows.append({"name": name, "note": f"Paket {', '.join(absent)} fehlt"})
+            continue
+        if not p.cached() and (cfg.get("offline") or not allow_download):
+            rows.append({"name": name, "note": "Gewichte fehlen, `fotocull models --download` "
+                                               "oder bench --download"})
             continue
         if progress:
             progress(f"{name} ...")

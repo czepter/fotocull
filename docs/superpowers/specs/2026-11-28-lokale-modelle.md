@@ -26,7 +26,7 @@ Die Zeit einer Hochzeit (3000 Raws) geht in drei Posten:
 1. Preview lesen über SMB — begrenzt durch die Latenz pro Dateiöffnung
    (Design 2026-08-30, Abschnitt 3). Eine andere Sprache ändert daran nichts.
 2. Modellrechnung — läuft in nativen Kernen: Metal über torch MPS, die
-   Neural Engine über CoreML (ONNX Runtime), MLX für das Sprachmodell. Aus
+   MLX für das Sprachmodell. Aus
    Rust würden dieselben Kerne aufgerufen.
 3. Claude — Netz.
 
@@ -38,9 +38,11 @@ ein Test es merkt. Der Gewinn auf dem M3 liegt woanders:
 - **Ein Modell nach dem anderen über alle Bilder**, gebündelt, danach
   entladen. 18 GB gemeinsamer Speicher reichen für jedes Modell einzeln, nicht
   für alle gleichzeitig.
-- **Das passende Rechenwerk je Modell:** InsightFace liegt als ONNX vor und
-  läuft über den CoreML-Provider auf Neural Engine und GPU; die torch-Modelle
-  laufen über MPS in float16, wo das Ergebnis gleich bleibt.
+- **Das passende Rechenwerk je Modell:** die torch-Modelle laufen über MPS in
+  float16, wo das Ergebnis gleich bleibt. InsightFace liegt als ONNX vor und läuft
+  auch auf dem Mac auf der **CPU**: mit `ctx_id=-1` zwingt InsightFace seine
+  Sitzungen ohnehin dorthin, und CoreML-Sitzungen für den dynamischen Detektor zu
+  bauen wäre verschwendet und unsicher (wie Facet: CUDA, wenn da, sonst CPU).
 - **Messen statt schätzen:** `fotocull bench <shoot>` misst je Durchgang
   Millisekunden pro Bild auf dem Rechner, auf dem es läuft.
 
@@ -48,7 +50,7 @@ ein Test es merkt. Der Gewinn auf dem M3 liegt woanders:
 
 | Durchgang | Modell | Rechenwerk Mac | Ergebnis | Lizenz der Gewichte |
 |---|---|---|---|---|
-| `faces` | InsightFace buffalo_l | ONNX Runtime, CoreML | Gesichter, Augen offen/zu, Augenschärfe, Gesichtsanteil | nur nicht-kommerziell |
+| `faces` | InsightFace buffalo_l | ONNX Runtime, CPU (CUDA wo da) | Gesichter, Augen offen/zu, Augenschärfe, Gesichtsanteil | nur nicht-kommerziell |
 | `face_iqa` | TOPIQ-NR-Face (pyiqa) | MPS | Gesichtsqualität 0..1 | nur nicht-kommerziell |
 | `saliency` | BiRefNet_dynamic | MPS | Motivmaske → Motivschärfe, Motivanteil | MIT |
 | `aesthetic` | TOPIQ-IAA (pyiqa) | MPS | Ästhetik 1..10 (AVA) | nur nicht-kommerziell |
@@ -111,8 +113,8 @@ zum Fehler — wie Apple Vision heute.
 Gemessen wird auf dem Preview im Cache, nie auf dem Raw.
 
 **Rechenwerk** (`fotocull/measure/device.py`): torch `mps` > `cuda` > `cpu`,
-ONNX Runtime `CoreMLExecutionProvider` > `CUDAExecutionProvider` >
-`CPUExecutionProvider`. `FOTOCULL_DEVICE=cpu` erzwingt die CPU. float16 nur,
+ONNX Runtime (nur die Gesichter) `CUDAExecutionProvider` >
+`CPUExecutionProvider`, auf dem Mac also CPU. `FOTOCULL_DEVICE=cpu` erzwingt die CPU. float16 nur,
 wo der Durchgang es ausdrücklich verträgt.
 
 **Gewichte** liegen unter `~/.fotocull/models/` (Hugging Face über `cache_dir`,
@@ -260,8 +262,8 @@ fotocull ui "<shoot>" --desktop
 
 Das Extra `lokal` zieht torch, torchvision, transformers, pyiqa, insightface,
 onnxruntime, opencv-python-headless, timm, einops und kornia. Auf macOS mit
-Apple Silicon bringt das PyPI-Rad von torch MPS mit und das von onnxruntime
-den CoreML-Provider; Docker braucht es nirgends.
+Apple Silicon bringt das PyPI-Rad von torch MPS mit; die Gesichter rechnen über
+onnxruntime auf der CPU. Docker braucht es nirgends.
 
 Das DMG bleibt vorerst schlank und ohne torch (rund 1 GB mehr). Wer die
 lokalen Modelle will, startet aus dem Quellbaum. Ausbaupfad: die App legt beim

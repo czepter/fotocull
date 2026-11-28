@@ -199,8 +199,10 @@ Lizenz jedes Modells: [THIRD_PARTY.md](THIRD_PARTY.md), oder `fotocull models`.
 
 ### Auf dem Mac (M3) und auf der CPU
 
-torch rechnet auf `mps`, InsightFace über ONNX Runtime auf CoreML (Neural Engine
-und GPU); `FOTOCULL_DEVICE=cpu` erzwingt die CPU. Es ist immer nur ein Modell
+Die torch-Durchgänge (Motiv, Ästhetik, Qualität, Bildaufbau, Vektor) rechnen auf
+`mps`. **Die Gesichter laufen auch auf dem Mac auf der CPU**: InsightFace zwingt
+seine ONNX-Sitzungen dort ohnehin auf die CPU, CoreML kommt nicht zum Einsatz
+(CUDA, wo vorhanden). `FOTOCULL_DEVICE=cpu` erzwingt die CPU für alles. Es ist immer nur ein Modell
 geladen, deshalb reichen 18 GB gemeinsamer Speicher für jedes einzeln. Zahlen für
 den Mac stehen noch aus, `fotocull bench` misst sie dort.
 

@@ -10,10 +10,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import threading
+
 import numpy as np
 
 from . import weights
-from .base import Pass, open_rgb, set_torch_dirs
+from .base import Pass, hf_cached, offline_guard, open_rgb, set_torch_dirs
 from .device import Device, clear_cache, pick
 
 MODEL = "google/siglip2-so400m-patch16-naflex"
@@ -23,6 +25,13 @@ TEXT_LENGTH = 64
 # soll nicht je Anfrage vier Gigabyte lesen. Der Bilddurchgang teilt sich den
 # Eintrag, damit nie zwei Kopien im Speicher liegen.
 _loaded: dict = {}
+
+# Ein Schloss fuer Laden, Rechnen und Freigeben. Die Suche laeuft im Thread-Pool
+# des Servers, der Bilddurchgang in einem Job-Thread: ohne das liesse ``release``
+# das Modell unter einer laufenden Suche verschwinden, und zwei Threads koennten
+# es gleichzeitig laden. Reentrant, weil ``encode_text`` und ``run`` ``_acquire``
+# unter dem Schloss rufen.
+_lock = threading.RLock()
 
 
 def _features(out):
@@ -36,7 +45,12 @@ def _features(out):
     raise RuntimeError(f"SigLIP: unbekannte Ausgabe {type(out).__name__}")
 
 
-def _acquire(device: Device, models_dir: Path):
+def _acquire(device: Device, models_dir: Path, offline: bool = False):
+    with _lock:
+        return _acquire_locked(device, models_dir, offline)
+
+
+def _acquire_locked(device: Device, models_dir: Path, offline: bool):
     if _loaded.get("device") == device.torch and _loaded.get("model") is not None:
         return _loaded["model"], _loaded["processor"]
     release()
@@ -48,27 +62,38 @@ def _acquire(device: Device, models_dir: Path):
     kwargs = {"cache_dir": cache}
     if device.torch == "cuda":
         kwargs["dtype"] = torch.float16       # sonst liegt kurz die float32-Kopie auf der Karte
-    model = AutoModel.from_pretrained(MODEL, **kwargs).to(device.torch).eval()
-    processor = AutoProcessor.from_pretrained(MODEL, cache_dir=cache)
+    with offline_guard(offline):
+        model = AutoModel.from_pretrained(MODEL, **kwargs).to(device.torch).eval()
+        processor = AutoProcessor.from_pretrained(MODEL, cache_dir=cache)
     _loaded.update(device=device.torch, model=model, processor=processor)
     return model, processor
 
 
 def release() -> None:
-    """Das geladene Modell freigeben."""
-    dev = _loaded.get("device")
-    _loaded.clear()
-    if dev:
-        clear_cache(dev)
+    """Das geladene Modell freigeben. Wartet, bis eine laufende Suche oder Messung
+    fertig ist. Der Bilddurchgang gibt es nach dem Lauf frei, auch wenn die Suche
+    es gerade geladen hatte: die naechste Suche laedt es dann neu (einmalig,
+    wenige Sekunden). So liegt nach einem Lauf kein Modell herum, das ein
+    anderer Durchgang als Speicher braucht."""
+    with _lock:
+        dev = _loaded.get("device")
+        _loaded.clear()
+        if dev:
+            clear_cache(dev)
 
 
 def encode_text(texts: list[str], models_dir: Path | None = None,
-                device: Device | None = None) -> np.ndarray:
+                device: Device | None = None, offline: bool = False) -> np.ndarray:
     """Textvektoren (n, 1152), float32, L2-normiert, im Raum der Bildvektoren."""
+    with _lock:
+        return _encode_text(texts, models_dir, device, offline)
+
+
+def _encode_text(texts, models_dir, device, offline) -> np.ndarray:
+    device = device or pick()
+    model, processor = _acquire(device, models_dir or weights.models_dir(), offline)
     import torch
 
-    device = device or pick()
-    model, processor = _acquire(device, models_dir or weights.models_dir())
     # SigLIP 2 wurde mit kleingeschriebenem Text trainiert.
     inputs = processor(text=[t.lower() for t in texts], padding="max_length",
                        max_length=TEXT_LENGTH, truncation=True, return_tensors="pt")
@@ -94,23 +119,23 @@ class Embedding(Pass):
         self.device: Device | None = None
 
     def cached(self) -> bool:
-        return (self.models_dir / "huggingface" / "hub"
-                / "models--google--siglip2-so400m-patch16-naflex").is_dir()
+        return hf_cached(self.models_dir, MODEL, ("config.json", "*.safetensors*", "tokenizer*"))
 
     def load(self, device: Device) -> None:
         self.device = device
-        _acquire(device, self.models_dir)
+        _acquire(device, self.models_dir, self._offline)
 
     def run(self, images: list[Path]) -> list[dict | None]:
         import torch
 
-        model, processor = _acquire(self.device, self.models_dir)
-        inputs = processor(images=[open_rgb(p) for p in images], return_tensors="pt")
-        inputs = {k: v.to(self.device.torch) for k, v in inputs.items()}
-        if self.device.torch == "cuda":
-            inputs["pixel_values"] = inputs["pixel_values"].half()
-        with torch.no_grad():
-            feats = _features(model.get_image_features(**inputs)).float()
+        with _lock:                # das Modell darf waehrend der Rechnung nicht freigegeben werden
+            model, processor = _acquire(self.device, self.models_dir, self._offline)
+            inputs = processor(images=[open_rgb(p) for p in images], return_tensors="pt")
+            inputs = {k: v.to(self.device.torch) for k, v in inputs.items()}
+            if self.device.torch == "cuda":
+                inputs["pixel_values"] = inputs["pixel_values"].half()
+            with torch.no_grad():
+                feats = _features(model.get_image_features(**inputs)).float()
         vectors = torch.nn.functional.normalize(feats, dim=-1).cpu().numpy()
         return [{"vector": v} for v in vectors]
 

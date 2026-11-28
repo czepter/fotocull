@@ -4,7 +4,8 @@ Nach dem Vorbild von Facets ``utils/device.py`` (MIT, Copyright (c) 2026 Nicolas
 Coevoet), stark gekuerzt: Facets Pruefung auf CUDA-Architekturen, Treiber und
 Compiler braucht fotocull nicht.
 
-torch: ``mps`` > ``cuda`` > ``cpu``. ONNX Runtime: CoreML > CUDA > CPU.
+torch: ``mps`` > ``cuda`` > ``cpu``. ONNX Runtime (nur die Gesichter): CUDA > CPU;
+auf dem Mac also CPU.
 ``FOTOCULL_DEVICE=cpu`` erzwingt die CPU (auch ``mps`` und ``cuda``), damit sich
 Rechenwerke gegeneinander messen lassen.
 """
@@ -22,7 +23,9 @@ os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
 ENV = "FOTOCULL_DEVICE"
 VALID = ("auto", "cpu", "cuda", "mps")
-ONNX_ORDER = ("CoreMLExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider")
+# Ohne CoreML: InsightFace nutzt es nicht (siehe faces.py), und die Durchgaenge
+# auf torch laufen auf MPS, nicht ueber ONNX.
+ONNX_ORDER = ("CUDAExecutionProvider", "CPUExecutionProvider")
 
 
 @dataclass(frozen=True)
@@ -35,7 +38,8 @@ class Device:
 
     @property
     def name(self) -> str:
-        return f"torch {self.torch}, onnx {self.onnx[0].replace('ExecutionProvider', '')}"
+        return (f"torch {self.torch}, Gesichter (onnx) "
+                f"{self.onnx[0].replace('ExecutionProvider', '')}")
 
 
 def _has(module: str) -> bool:

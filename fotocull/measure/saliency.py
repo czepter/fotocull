@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .base import Pass, open_rgb, set_torch_dirs
+from .base import Pass, hf_cached, offline_guard, open_rgb, set_torch_dirs
 from .device import Device, clear_cache
 
 MODEL = "ZhengPeng7/BiRefNet_dynamic"
@@ -53,7 +53,8 @@ class Saliency(Pass):
         return self.models_dir / "huggingface" / "hub"
 
     def cached(self) -> bool:
-        return (self._hub() / "models--ZhengPeng7--BiRefNet_dynamic").is_dir()
+        return hf_cached(self.models_dir, MODEL,
+                         ("config.json", "birefnet.py", "*.safetensors"))
 
     def load(self, device: Device) -> None:
         set_torch_dirs(self.models_dir)
@@ -61,8 +62,9 @@ class Saliency(Pass):
 
         self.device = device
         # Der Quellcode des Netzes liegt im Modell-Repository, nicht in transformers.
-        self.model = AutoModelForImageSegmentation.from_pretrained(
-            MODEL, trust_remote_code=True, cache_dir=str(self._hub()))
+        with offline_guard(self._offline):
+            self.model = AutoModelForImageSegmentation.from_pretrained(
+                MODEL, trust_remote_code=True, cache_dir=str(self._hub()))
         if device.torch not in ("cuda", "mps"):
             self.model = self.model.float()
         self.model.to(device.torch).eval()

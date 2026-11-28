@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .base import Pass, open_rgb, set_torch_dirs
+from .base import Pass, offline_guard, open_rgb, set_torch_dirs
 from .device import Device, clear_cache
 
 # pyiqa-Modelle sind auf <= 1024 px trainiert; mehr kostet nur Speicher.
@@ -83,7 +83,8 @@ class PyIQAPass(Pass):
         import torch
 
         self.device = device
-        self.metric = pyiqa.create_metric(self.pyiqa_id, device=torch.device(device.torch))
+        with offline_guard(self._offline):
+            self.metric = pyiqa.create_metric(self.pyiqa_id, device=torch.device(device.torch))
 
     def _tensor(self, path: Path):
         import torch

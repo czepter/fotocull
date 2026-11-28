@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import os
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +37,10 @@ class Pass:
         self.models_dir = models_dir or weights.models_dir()
         # Der Abschnitt [measure] der Konfiguration, soweit ein Durchgang ihn liest.
         self.options = options or {}
+
+    @property
+    def _offline(self) -> bool:
+        return bool(self.options.get("offline"))
 
     def missing(self) -> list[str]:
         out = []
@@ -84,3 +90,43 @@ def set_torch_dirs(models_dir: Path) -> None:
         torch.hub.set_dir(str(models_dir / "torch"))
     except ImportError:
         pass
+
+
+def hf_cached(models_dir: Path, repo: str, files: tuple[str, ...]) -> bool:
+    """Liegt ein Snapshot von ``repo`` im Hugging-Face-Cache unter ``models_dir``
+    mit allen ``files`` (Muster, je eines muss passen)? Der Ordner allein sagt
+    nichts: ein abgebrochener Download legt ihn an, bevor die Gewichte da sind."""
+    snaps = models_dir / "huggingface" / "hub" / f"models--{repo.replace('/', '--')}" / "snapshots"
+    if not snaps.is_dir():
+        return False
+    return any(all(any(snap.glob(pattern)) for pattern in files) for snap in snaps.iterdir())
+
+
+@contextlib.contextmanager
+def offline_guard(offline: bool):
+    """Waehrend ``offline`` keine Netzzugriffe von Hugging Face. Die Umgebungs-
+    variablen allein genuegen nicht, wenn ``huggingface_hub`` schon importiert ist:
+    es liest sie beim Import in eine Konstante, die hier mit umgestellt wird."""
+    if not offline:
+        yield
+        return
+    keys = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+    before = {k: os.environ.get(k) for k in keys}
+    os.environ.update(dict.fromkeys(keys, "1"))
+    consts = None
+    try:
+        import huggingface_hub.constants as consts  # type: ignore[no-redef]
+        was = consts.HF_HUB_OFFLINE
+        consts.HF_HUB_OFFLINE = True
+    except ImportError:
+        pass
+    try:
+        yield
+    finally:
+        for k, v in before.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        if consts is not None:
+            consts.HF_HUB_OFFLINE = was

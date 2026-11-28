@@ -74,7 +74,7 @@ class Faces(Pass):
     name = "faces"
     licence = "nur nicht-kommerziell (InsightFace-Gewichte)"
     model_id = "insightface-buffalo_l-2"      # -2: main_eyes_closed kam dazu
-    source = "InsightFace buffalo_l (Detektor + 106 Landmarks)"
+    source = "InsightFace buffalo_l (Detektor + 106 Landmarks), läuft auf CPU (CUDA wo da)"
     size = "rund 280 MB"
     columns = ("faces", "face_ratio", "eyes_closed", "main_eyes_closed", "eye_sharpness")
     packages = (("insightface", "insightface"), ("onnxruntime", "onnxruntime"),
@@ -97,13 +97,20 @@ class Faces(Pass):
         from insightface.app import FaceAnalysis
 
         self.root.mkdir(parents=True, exist_ok=True)
-        # Ohne 'recognition': fotocull erkennt keine Personen, und das Modell
-        # waere das groesste der fuenf.
+        # Wie Facet: CUDA, wenn da, sonst CPU. CoreML kommt nicht in Frage -
+        # InsightFace zwingt seine Sitzungen mit ctx_id=-1 ohnehin auf die CPU,
+        # und CoreML-Sitzungen fuer den dynamischen Detektor zu bauen ist
+        # verschwendet und riskant. Auf dem Mac laufen die Gesichter also auf der
+        # CPU; das ist schnell genug (siehe `fotocull bench`).
+        cuda = "CUDAExecutionProvider" in device.onnx
+        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if cuda \
+            else ["CPUExecutionProvider"]
+        # Nur Detektor und Landmarks: fotocull erkennt keine Personen, und die
+        # uebrigen Modelle von buffalo_l kosten Zeit und Speicher.
         self.app = FaceAnalysis(name="buffalo_l", root=str(self.root),
                                 allowed_modules=["detection", "landmark_2d_106"],
-                                providers=list(device.onnx))
-        self.app.prepare(ctx_id=0 if "CUDAExecutionProvider" in device.onnx[:1] else -1,
-                         det_size=(640, 640))
+                                providers=providers)
+        self.app.prepare(ctx_id=0 if cuda else -1, det_size=(640, 640))
 
     def run(self, images: list[Path]) -> list[dict | None]:
         import cv2
