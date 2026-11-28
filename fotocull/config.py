@@ -77,6 +77,15 @@ DEFAULTS: dict[str, Any] = {
         # eine karge Verortung ein oder zwei Establisher.
         "role_floor": 0.5,
     },
+    # Stufe 1b - Messung mit lokalen Modellen (Paket-Extra `lokal`).
+    "measure": {
+        "enabled": False,            # im Scan mitlaufen lassen; ohne Pakete wird es uebersprungen
+        "passes": [],                # leer = die Durchgaenge der Arbeitsweise
+        "models_dir": "",            # leer = ~/.fotocull/models
+        # Bilder je Buendel. Saliency nimmt ~2,4 GB Aktivierungen je Bild.
+        "batch": {"faces": 1, "face_iqa": 1, "saliency": 2, "aesthetic": 4,
+                  "quality": 1, "composition": 8, "embedding": 8, "tonal": 16},
+    },
     "ui": {"port": 8420},
     "offline": False,
 }

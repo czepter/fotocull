@@ -100,6 +100,36 @@ CREATE TABLE IF NOT EXISTS run (
   ended_at      TEXT
 );
 
+-- Stufe 1b: Messung mit lokalen Modellen (Design 2026-11-28, Abschnitt 4).
+CREATE TABLE IF NOT EXISTS measure (
+  image_id          INTEGER PRIMARY KEY REFERENCES image(id),
+  -- faces
+  faces             INTEGER,   -- Anzahl, InsightFace. 0 ist ein Messwert, kein Fehlen
+  face_ratio        REAL,      -- Flaeche des groessten Gesichts / Bildflaeche
+  eyes_closed       INTEGER,   -- Gesichter mit geschlossenen Augen (EAR)
+  eye_sharpness     REAL,      -- Laplacian auf den Augen des groessten Gesichts
+  -- face_iqa
+  face_iqa          REAL,      -- 0..1
+  -- saliency
+  subject_sharpness REAL,      -- Laplacian-Varianz innerhalb der Motivmaske
+  subject_ratio     REAL,      -- Anteil der Maske am Bild
+  -- aesthetic / quality / composition
+  aesthetic         REAL,      -- 1..10 (AVA)
+  quality           REAL,      -- 1..5
+  composition       REAL,      -- SAMP-Net, roh 1..5
+  -- ohne Modell
+  dynamic_range     REAL,      -- 0..1
+  contrast          REAL,      -- 0..1
+  -- welcher Durchgang gelaufen ist: JSON-Objekt Name -> Modellkennung
+  passes            TEXT
+);
+
+CREATE TABLE IF NOT EXISTS embedding (
+  image_id  INTEGER PRIMARY KEY REFERENCES image(id),
+  model     TEXT,
+  vector    BLOB               -- float16, L2-normiert
+);
+
 CREATE INDEX IF NOT EXISTS image_phase ON image(phase);
 CREATE INDEX IF NOT EXISTS image_captured ON image(captured_at);
 CREATE INDEX IF NOT EXISTS cluster_member_image ON cluster_member(image_id);
@@ -281,8 +311,10 @@ def merge(ziel: Path, quelle: Path,
             karte[r["id"]] = con.execute(
                 "SELECT id FROM image WHERE rel_path = ?", (rel,)).fetchone()[0]
 
-        for tabelle in ("technical", "score", "decision"):
+        for tabelle in ("technical", "score", "decision", "measure", "embedding"):
             namen = [c["name"] for c in src.execute(f"PRAGMA table_info({tabelle})")]
+            if not namen:                    # Quelle aelter als diese Tabelle
+                continue
             felder = ", ".join(namen)
             platz = ", ".join("?" * len(namen))
             for r in src.execute(f"SELECT * FROM {tabelle}"):
