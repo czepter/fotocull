@@ -9,6 +9,8 @@ hat.
 from __future__ import annotations
 
 import json
+
+import pytest
 from pathlib import Path
 
 from fotocull import cluster, config, db, index, select
@@ -91,7 +93,7 @@ def _bewerte(con, minors: set[int] = frozenset(), kind_tag: set[int] = frozenset
                VALUES (?, 'test', ?, ?, 7, ?, ?, '2026-09-01')""",
             (image_id, 9 - n, 8 - n,
              json.dumps(["child"] if image_id in kind_tag else []),
-             1 if image_id in minors else None))
+             1 if image_id in minors else 0))
     con.commit()
     return ids
 
@@ -129,15 +131,45 @@ def test_kinder_bleiben_aus_der_auswahl(shoot: Path, monkeypatch, tmp_path):
     con.close()
 
 
-def test_alte_bewertung_faellt_auf_den_tag_zurueck(shoot: Path, monkeypatch, tmp_path):
-    """Bewertungen von vor dem Filter haben kein minors-Feld. Sie duerfen nicht
-    stumm durchlaufen - der Tag 'child' greift dann."""
+def test_ohne_jede_messung_verweigert_der_filter_den_lauf(shoot: Path, monkeypatch, tmp_path):
+    """Nichts bewertet, nichts gemessen: alles waere 'unbekannt'. Der Lauf schlosse stumm alles
+    aus oder (bei einem anderen Fehler) nichts - er sagt es stattdessen."""
     cfg, con = _shoot_mit_bewertung(shoot, monkeypatch, tmp_path)
-    _bewerte(con, kind_tag={1})
+    with pytest.raises(ValueError, match="Kinder ausschließen braucht die Modelle"):
+        select.run(shoot, con, cfg, highlights=0, full=4, exclude_minors=True)
+    con.close()
 
-    ergebnis = select.run(shoot, con, cfg, highlights=0, full=4, exclude_minors=True)
-    assert ergebnis["excluded"] == 1
-    assert 1 not in _gewaehlt(con)
+
+def test_alter_aus_der_gesichtsmessung_schliesst_aus_auch_ohne_bewertung(shoot: Path, monkeypatch, tmp_path):
+    cfg, con = _shoot_mit_bewertung(shoot, monkeypatch, tmp_path)
+    ids = [r[0] for r in con.execute("SELECT id FROM image ORDER BY id")]
+    for i in ids:                       # nur Gesichtsmessung, keine Bewertung
+        con.execute("INSERT INTO measure (image_id, faces, min_age, passes) VALUES (?, 1, ?, '{}')",
+                    (i, 9 if i == ids[0] else 40))
+    con.commit()
+    select.run(shoot, con, cfg, highlights=0, full=4, exclude_minors=True)
+    assert ids[0] not in _gewaehlt(con) and set(ids[1:4]) <= _gewaehlt(con)
+    con.close()
+
+
+def test_unbekannt_zaehlt_als_kind_und_ein_alter_unter_18_schlaegt_eine_verneinende_bewertung(
+        shoot: Path, monkeypatch, tmp_path):
+    cfg, con = _shoot_mit_bewertung(shoot, monkeypatch, tmp_path)
+    ids = [r[0] for r in con.execute("SELECT id FROM image ORDER BY id")]
+    # ids[0]: Bewertung sagt 'kein Kind', das Alter widerspricht -> Kind (ODER).
+    # ids[1]: Bewertung 'kein Kind', Erwachsener -> bleibt.
+    # ids[2]: weder Bewertung noch Messung -> unbekannt -> ausgeschlossen.
+    for i, minors in ((ids[0], 0), (ids[1], 0)):
+        con.execute("INSERT INTO score (image_id, model, emotion, moment, composition, tags, minors, scored_at) "
+                    "VALUES (?, 't', 5, 5, 5, '[]', ?, 'x')", (i, minors))
+    con.execute("INSERT INTO measure (image_id, faces, min_age, passes) VALUES (?, 1, 12, '{}')", (ids[0],))
+    con.execute("INSERT INTO measure (image_id, faces, min_age, passes) VALUES (?, 1, 41, '{}')", (ids[1],))
+    con.commit()
+    select.run(shoot, con, cfg, highlights=0, full=6, exclude_minors=True)
+    gewaehlt = _gewaehlt(con)
+    assert ids[1] in gewaehlt and ids[0] not in gewaehlt and ids[2] not in gewaehlt
+    assert select.shows_minors({"minors": 0, "min_age": 17}) and not select.shows_minors({"minors": 0, "min_age": 18})
+    assert select.shows_minors({}) and not select.shows_minors({"faces": 0})
     con.close()
 
 

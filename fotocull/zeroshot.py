@@ -128,16 +128,16 @@ def brackets(ids: list[int], matrix: np.ndarray, phase: dict[int, str | None],
 
 def minors_of(min_age: int | None, p_child: float, z: dict) -> bool:
     """Minderjaehrige, im Zweifel wahr (ein falsches 'ja' kostet ein Bild, ein falsches
-    'nein' zeigt ein Kind in einer Auswahl, die keins zeigen soll):
-    - ein erkanntes Gesicht unter 18: ja;
-    - kein brauchbares Gesicht (das Kind schaut weg): der Prompt 'Kind' ab ``child_threshold``;
-    - Gesichter nur von Erwachsenen: nur bei deutlichem Prompt (Schwelle + 0,3), etwa ein
-      Kind neben Erwachsenen, dessen Gesicht zu klein war."""
+    'nein' zeigt ein Kind in einer Auswahl, die keins zeigen soll). Zwei Signale, ODER:
+
+    - das juengste erkannte Gesicht ist unter ``min_age`` (18), nach dem Modell ``genderage``;
+    - der Prompt 'Kind' erreicht ``child_threshold`` (0,30, bewusst niedrig). Er gilt immer,
+      auch wenn Gesichter erkannt wurden und alle erwachsen wirken: ein Kind, dessen Gesicht
+      zu klein fuer den Detektor ist, darf ein erwachsenes Gesicht daneben nicht
+      uebertoenen. Es gibt keine zweite, hoehere Schwelle und kein Sperrtor."""
     if min_age is not None and min_age < z["min_age"]:
         return True
-    if min_age is None:
-        return p_child >= z["child_threshold"]
-    return p_child >= min(0.95, z["child_threshold"] + 0.3)
+    return p_child >= z["child_threshold"]
 
 
 def analyse(con: sqlite3.Connection, cfg: dict, ps: dict) -> dict[int, dict]:
@@ -158,9 +158,10 @@ def analyse(con: sqlite3.Connection, cfg: dict, ps: dict) -> dict[int, dict]:
     emo = 10 * _ranks(emo_raw)
     mom = 10 * _ranks(mom_raw)
     wide_minus_detail = lab["role:wide"] - lab["role:detail"]
-    # Kind: absolute SigLIP-Wahrscheinlichkeit, aber nur wo das Bild den Kind-Prompts naeher
-    # liegt als "nur Erwachsene / keine Menschen" (sonst schlaegt jedes Bild ein wenig an).
-    p_child = np.where(lab["child+"] >= lab["child-"], sigmoid(lab["child+"]), 0.0)
+    # Kind: die absolute SigLIP-Wahrscheinlichkeit des besten Kind-Prompts. Die Prompts
+    # "nur Erwachsene / keine Menschen" (child-) gehen nicht mehr ein: gewannen sie, setzte
+    # das alte Sperrtor die Wahrscheinlichkeit auf 0 und ueberstimmte ein Kind im Bild.
+    p_child = sigmoid(lab["child+"])
     tag_names = [t[4:] for t in lab if t.startswith("tag:")]
     p_tag = {t: sigmoid(lab[f"tag:{t}"]) for t in tag_names}
 

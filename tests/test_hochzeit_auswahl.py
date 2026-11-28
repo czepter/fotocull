@@ -175,3 +175,104 @@ def test_lauf_ist_wiederholbar_und_laesst_menschen_in_ruhe(con, shoot):
     a = wahl(con, shoot, highlights=2)
     b = wahl(con, shoot, highlights=2)
     assert a == b
+
+
+def hand(con, *ids, tier="highlight"):
+    for n, i in enumerate(ids, start=1):
+        con.execute("INSERT INTO decision (image_id, tier, source, rank, decided_at) "
+                    "VALUES (?, ?, 'human', ?, 'x')", (i, tier, n))
+
+
+def n_highlights(con):
+    return con.execute("SELECT COUNT(*) FROM decision WHERE tier = 'highlight'").fetchone()[0]
+
+
+def test_highlights_von_hand_ueberschreiten_nie_n(con, shoot):
+    """N = 10, sieben von Hand in einer Phase: genau 10, nicht 17 und nicht 13."""
+    for i in range(1, 9):                                          # Phase A: acht Bilder
+        szene(con, i, 8 + i, 0, "01 Trauung", 9 - i % 5)
+    for i in range(9, 15):                                         # Phase B
+        szene(con, i, 15 + i - 9, 0, "02 Feier", 5)
+    for i in range(15, 21):                                        # Phase C
+        szene(con, i, 22 + (i - 15) % 2, i - 15, "03 Abend", 4)
+    hand(con, 1, 2, 3, 4, 5, 6, 7)                                 # sieben in Phase A
+    con.commit()
+    d = wahl(con, shoot, highlights=10, full=12)
+    assert n_highlights(con) == 10
+    menschen = [i for i, (t, _r, src) in d.items() if t == "highlight" and src == "human"]
+    assert len(menschen) == 7
+    modell = [i for i, (t, _r, src) in d.items() if t == "highlight" and src == "model"]
+    assert len(modell) == 3 and all(i >= 9 for i in modell), "den Rest holen die anderen Phasen"
+    # Ein zweiter Lauf aendert nichts daran.
+    wahl(con, shoot, highlights=10, full=12)
+    assert n_highlights(con) == 10
+
+
+def test_hand_highlights_ausserhalb_der_kandidaten_zaehlen_mit(con, shoot):
+    for i in range(1, 7):
+        szene(con, i, 14 + i, 0, "01 Trauung", 9 - i)
+    # Ein Highlight von Hand fuer ein Bild, das nicht mehr zur Vorauswahl gehoert.
+    add_image(con, 99, t="2026-07-12T10:00:%02d", sec=0, phase="01 Trauung")
+    hand(con, 99)
+    con.commit()
+    wahl(con, shoot, highlights=4, full=6)
+    assert n_highlights(con) == 4
+
+
+def test_n_kleiner_als_die_hand_highlights_gibt_dem_modell_nichts(con, shoot):
+    for i in range(1, 6):
+        szene(con, i, 14 + i, 0, "01 Trauung", 9 - i)
+    hand(con, 1, 2, 3)
+    con.commit()
+    wahl(con, shoot, highlights=2, full=4)
+    assert n_highlights(con) == 3, "von Hand gesetzt bleibt gesetzt, das Modell fuegt nichts hinzu"
+
+
+def test_szenen_entstehen_aus_allen_kandidaten_nicht_nur_den_besten(con, shoot, monkeypatch):
+    """Dicht fotografiert ist eine Szene; nur aus zwei entfernten 'besten' gerechnet waere die
+    Luecke gross und die Szene geteilt. Darum bekommen die Szenen die Zeiten aller Kandidaten."""
+    cfg = config.load()
+    cfg["scenes"]["adaptive"] = False
+    rows = rows_at(*[zeit(14, m) for m in range(0, 40, 4)])               # alle vier Minuten
+    assert select.scenes(rows, cfg)[1] == select.scenes(rows, cfg)[10]
+    assert select.scenes([rows[0], rows[-1]], cfg)[1] != select.scenes([rows[0], rows[-1]], cfg)[10]
+
+    gesehen = []
+    echt = select.scenes
+    monkeypatch.setattr(select, "scenes", lambda rows, cfg: (gesehen.append(len(rows)), echt(rows, cfg))[1])
+    for i in range(1, 13):
+        szene(con, i, 14, i * 2, "01 Trauung", 12 - i)
+    con.commit()
+    cfg2 = cfg_for(shoot, "hochzeit")
+    cfg2["select"]["candidates"] = 3                      # nur die drei besten gehen in die Wahl
+    select.run(shoot, con, cfg2, highlights=2, full=4)
+    assert gesehen and gesehen[0] >= 12, "die Szenen sehen alle zwoelf Bilder, nicht nur drei"
+
+
+def test_rollenquote_hat_mindestens_eines_wo_material_ist(con, shoot):
+    cfg = cfg_for(shoot, "hochzeit")
+    for i in range(1, 9):
+        szene(con, i, 14 + i, 0, "01 Trauung", 9 - i, role="anchor")
+    szene(con, 9, 23, 0, "01 Trauung", 1, role="detail")             # ein einziges, schwaches Detail
+    con.commit()
+    d = wahl(con, shoot, highlights=4, full=6)
+    assert d[9][0] == "highlight", "ein Detail in 9 Bildern rundet nicht auf null"
+
+
+def test_ein_bild_das_aus_der_vorauswahl_faellt_behaelt_kein_altes_highlight(con, shoot):
+    for i in range(1, 5):
+        szene(con, i, 14 + i, 0, "01 Trauung", 9 - i)
+    con.commit()
+    d = wahl(con, shoot, highlights=3, full=4)
+    weg = next(i for i, (t, *_r) in d.items() if t == "highlight")
+    con.execute("DELETE FROM cluster_member WHERE image_id = ?", (weg,))
+    con.execute("DELETE FROM cluster WHERE representative = ?", (weg,))
+    con.commit()
+    wahl(con, shoot, highlights=3, full=4)
+    row = con.execute("SELECT * FROM decision WHERE image_id = ?", (weg,)).fetchone()
+    assert row is None, "kein stehengebliebenes Modell-Highlight"
+    # Eine Entscheidung von Hand an einem solchen Bild bleibt dagegen.
+    hand(con, weg, tier="full")
+    con.commit()
+    wahl(con, shoot, highlights=3, full=4)
+    assert con.execute("SELECT source FROM decision WHERE image_id = ?", (weg,)).fetchone()[0] == "human"

@@ -223,10 +223,17 @@ Textmodell lädt also nur beim ersten Mal. Kein weiterer Bilddurchlauf.
   stark vom Bild ab; an Bildern, die keine Hochzeit sind (die Prüfung hier lief mit
   Testbildern aus scikit-image), schlägt kein Tag an. Die Schwellen sind an echten
   Hochzeitsbildern abzustimmen.
-- **Minderjährige**: das Alter jedes erkannten Gesichts aus dem Modell `genderage`;
-  ein Gesicht unter 18 setzt `minors`. Ein Prompt „Kind“ ist das zweite Signal, wenn
-  es keine brauchbaren Gesichter gibt (das Kind schaut weg). Die Kostenasymmetrie des
-  alten Prompts bleibt: im Zweifel wahr, die Schwellen neigen dorthin.
+- **Minderjährige**: ODER aus zwei Signalen. (1) Das jüngste erkannte Gesicht ist unter
+  `zeroshot.min_age` (18), Alter aus dem Modell `genderage` (`measure.min_age`). (2) Der beste
+  Prompt „Kind“ erreicht `zeroshot.child_threshold` (0,30, bewusst niedrig, **eine** Schwelle),
+  auch wenn Gesichter erkannt wurden und alle erwachsen wirken: ein Kind mit zu kleinem Gesicht
+  darf ein Erwachsenengesicht daneben nicht übertönen. Die Prompts „nur Erwachsene“ und „keine
+  Menschen“ gehen nicht ein. Im Zweifel wahr: die alte Kostenasymmetrie.
+  **Filter in Stufe 4** (`select.shows_minors`, die einzige Stelle): `score.minors` ODER
+  `measure.min_age < 18`; weiß man von einem Bild weder das eine noch das andere (nicht
+  bewertet und nicht auf Gesichter gemessen), gilt es als unbekannt und damit als Kind.
+  Ist nichts bewertet oder gemessen, verweigert der Lauf: „Kinder ausschließen braucht die
+  Modelle“.
 - Ergebnis in die Spalten der Tabelle `score` (`emotion`, `moment`, `role`, `tags`,
   `minors`); `model` ist `siglip2-zeroshot@<Hash der Prompts>`. `composition` bleibt
   der Bildaufbau aus SAMP-Net.
