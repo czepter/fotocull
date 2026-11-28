@@ -3,13 +3,54 @@
 from __future__ import annotations
 
 import io
+import os
 import struct
+import sys
 from pathlib import Path
 
 import pytest
 from PIL import Image, ImageDraw
 
-from fotocull import db
+from fotocull import config, db
+
+
+def make_exe(path: Path, python_source: str) -> Path:
+    """Ein ausfuehrbares Programm aus Python-Quelltext. POSIX: ein Skript mit Shebang. Windows kennt
+    keine Shebangs: ein ``.py`` daneben und ein ``.cmd``, das ``sys.executable`` damit aufruft.
+    Gibt den Pfad zurueck, der sich starten laesst (unter Windows mit ``.cmd``)."""
+    if sys.platform == "win32":
+        script = path.with_name(path.name + ".py")
+        script.write_text(python_source, encoding="utf-8")
+        cmd = path.with_name(path.name + ".cmd")
+        cmd.write_bytes(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n'.encode("utf-8"))
+        return cmd
+    path.write_text(f"#!{sys.executable}\n{python_source}", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def pid_alive(pid: int) -> bool:
+    """Lebt der Prozess? (``os.kill(pid, 0)`` gibt es unter Windows nicht: dort beendete es ihn.)"""
+    if sys.platform == "win32":
+        import ctypes
+
+        k32 = ctypes.windll.kernel32
+        handle = k32.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            return bool(k32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+        finally:
+            k32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:                                  # ein Zombie zaehlt als tot
+        return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
+    except OSError:
+        return True
 
 
 def make_jpeg(width: int = 1616, height: int = 1080, seed: int = 0,
@@ -90,9 +131,15 @@ def build_arw(path: Path, preview: bytes, captured: str = "2026:07:12 14:22:07",
 
 @pytest.fixture(autouse=True)
 def state_im_tmp(tmp_path: Path, monkeypatch) -> None:
-    """Kein Test fasst ``~/.fotocull`` an. Ohne das legt jeder Lauf einen
-    Index fuer sein tmp-Shooting im echten Heimatverzeichnis an."""
+    """Kein Test fasst ``~/.fotocull`` oder die echte Benutzerkonfiguration an. Ohne das legt jeder
+    Lauf einen Index fuer sein tmp-Shooting im echten Heimatverzeichnis an. Heimatverzeichnis:
+    HOME (POSIX) und USERPROFILE (Windows)."""
     monkeypatch.setattr(db, "STATE", tmp_path / "state")
+    monkeypatch.setattr(config, "USER_CONFIG", tmp_path / "user-config" / "fotocull.toml")
+    home = tmp_path / "iso-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
 
 
 @pytest.fixture

@@ -8,6 +8,7 @@ import io
 import json
 import os
 import pathlib
+import platform
 import stat
 import sys
 import tarfile
@@ -17,6 +18,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from conftest import make_exe, pid_alive
 from fotocull import config, db, installer, measure, runtime, server
 from fotocull.measure import remote
 
@@ -60,7 +62,14 @@ def _uv_archive(target: str, payload: bytes = b"#!/bin/sh\necho uv\n") -> bytes:
     return buf.getvalue()
 
 
-def test_uv_mit_falscher_pruefsumme_wird_verworfen(rt, monkeypatch):
+@pytest.fixture
+def als_linux(monkeypatch):
+    """Die tar.gz-Wege von ensure_uv sind die von macOS und Linux: auch unter Windows so pruefen."""
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+
+
+def test_uv_mit_falscher_pruefsumme_wird_verworfen(rt, als_linux, monkeypatch):
     monkeypatch.setattr(runtime, "uv_target", lambda: "x86_64-unknown-linux-gnu")
     monkeypatch.setattr(runtime.urllib.request, "urlopen",
                         lambda req, timeout=0: _Resp(_uv_archive("x86_64-unknown-linux-gnu", b"boese")))
@@ -70,7 +79,7 @@ def test_uv_mit_falscher_pruefsumme_wird_verworfen(rt, monkeypatch):
     assert not list(rt.rglob("*.part"))
 
 
-def test_uv_mit_richtiger_pruefsumme_wird_entpackt(rt, monkeypatch):
+def test_uv_mit_richtiger_pruefsumme_wird_entpackt(rt, als_linux, monkeypatch):
     import hashlib
     target = "x86_64-unknown-linux-gnu"
     data = _uv_archive(target)
@@ -80,11 +89,11 @@ def test_uv_mit_richtiger_pruefsumme_wird_entpackt(rt, monkeypatch):
     monkeypatch.setattr(runtime.urllib.request, "urlopen", lambda req, timeout=0: (
         seen.append(req.full_url), _Resp(data))[1])
     uv = runtime.ensure_uv(lambda e: None, threading.Event())
-    assert uv == rt / "bin" / "uv" and uv.stat().st_mode & stat.S_IXUSR
+    assert uv == rt / "bin" / "uv" and (sys.platform == "win32" or uv.stat().st_mode & stat.S_IXUSR)
     assert seen == [f"https://github.com/astral-sh/uv/releases/download/{runtime.UV_VERSION}/uv-{target}.tar.gz"]
 
 
-def test_ein_uv_aus_dem_path_zaehlt_nicht(rt, monkeypatch):
+def test_ein_uv_aus_dem_path_zaehlt_nicht(rt, als_linux, monkeypatch):
     """Eine andere Fassung kann die Aufloesung (--torch-backend) aendern: es gilt nur das gepinnte."""
     monkeypatch.setattr(runtime.shutil, "which", lambda name: "/usr/bin/uv")
     assert runtime.find_uv() is None
@@ -141,8 +150,8 @@ def test_in_der_laufzeit_gelten_pakete_als_da_und_enabled_auto_folgt(rt, monkeyp
 # ----------------------------------------------------- Markierung, Hash
 
 def _fake_venv(rt, sha):
-    (rt / "venv" / "bin").mkdir(parents=True)
-    (rt / "venv" / "bin" / "python").write_text("")
+    runtime.venv_python().parent.mkdir(parents=True)
+    runtime.venv_python().write_text("")
     runtime.marker_path().write_text(json.dumps({"requirements_sha256": sha, "python": "3.12.1"}))
 
 
@@ -166,20 +175,22 @@ def test_requirements_sind_gepinnt_und_headless():
 
 # --------------------------------------------------- Abbruch, Platz, offline
 
-def _fake_uv(rt, body: str):
+def _fake_uv(rt, python_source: str):
+    """Ein uv, das nur Python-Quelltext ausfuehrt. Unter Windows heisst es uv.exe, ist aber ein
+    .cmd (find_uv sucht uv.exe): darum dort ein Wrapper, den CreateProcess unter dem Namen
+    uv.exe nicht startet; der Test laeuft dort mit einem eigenen find_uv."""
     uv = rt / "bin" / "uv"
     uv.parent.mkdir(parents=True)
-    uv.write_text("#!/bin/sh\n" + body)
-    uv.chmod(0o755)
-    return uv
+    return make_exe(uv, python_source)
 
 
 def test_abbruch_beendet_uv_und_hinterlaesst_keine_markierung(rt, monkeypatch):
     pidfile = rt.parent / "uv.pid"
-    _fake_uv(rt, f'echo $$ > "{pidfile}"\nsleep 60\n')
+    fake = _fake_uv(rt, f"import os, time\nopen({str(pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)\n")
+    monkeypatch.setattr(runtime, "find_uv", lambda: fake)
     monkeypatch.setattr(runtime, "free_mb", lambda p: 1e6)
     _fake_venv(rt, runtime.requirements_hash())          # eine fertige Laufzeit, die aktualisiert wird
-    (rt / "venv" / "bin" / "python").unlink()            # venv fehlt: uv venv laeuft (und haengt)
+    runtime.venv_python().unlink()                       # venv fehlt: uv venv laeuft (und haengt)
     cancel = threading.Event()
     err: list = []
 
@@ -201,8 +212,11 @@ def test_abbruch_beendet_uv_und_hinterlaesst_keine_markierung(rt, monkeypatch):
     assert not t.is_alive() and isinstance(err[0], runtime.Cancelled)
     assert not runtime.marker_path().exists()
     pid = int(pidfile.read_text())
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)                                    # uv ist weg
+    for _ in range(100):                                   # uv ist weg
+        if not pid_alive(pid):
+            break
+        time.sleep(0.05)
+    assert not pid_alive(pid)
     assert runtime.state()["state"] != "ready"
 
 

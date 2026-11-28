@@ -59,6 +59,7 @@ def _windows_lock_module(monkeypatch):
     return module
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="ahmt msvcrt mit fcntl nach; auf Windows laufen die echten Sperrtests")
 def test_windows_zweig_die_sperre_bleibt_loesbar_auch_wenn_die_auskunft_scheitert(tmp_path, monkeypatch):
     win = _windows_lock_module(monkeypatch)
     assert win._try_lock.__module__ == "fotocull._lock_win"
@@ -76,6 +77,7 @@ def test_windows_zweig_die_sperre_bleibt_loesbar_auch_wenn_die_auskunft_scheiter
         pass
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="ahmt msvcrt mit fcntl nach; auf Windows laufen die echten Sperrtests")
 def test_windows_zweig_schreibt_die_prozessnummer(tmp_path, monkeypatch):
     win = _windows_lock_module(monkeypatch)
     path = tmp_path / "l.lock"

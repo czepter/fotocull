@@ -43,7 +43,7 @@ def binary_fd(fd: int) -> None:
     import msvcrt
 
     try:
-        msvcrt.setmode(fd, os.O_BINARY)
+        msvcrt.setmode(fd, getattr(os, "O_BINARY", 0x8000))
     except OSError:
         pass
 

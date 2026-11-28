@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from conftest import pid_alive
 from fotocull import cli, config, db, lock, mcpserver, measure, runtime, server, zeroshot
 from fotocull.measure import base
 from fotocull.measure.base import Pass
@@ -250,15 +251,7 @@ def test_zweite_anfrage_mit_laufender_id_ist_ein_fehler_die_erste_bleibt():
 
 # ------------------------------------------------------------------ Befund 13: Signale
 
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    try:                                  # ein Zombie zaehlt als tot
-        return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
-    except OSError:
-        return True
+_alive = pid_alive
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX-Signale")

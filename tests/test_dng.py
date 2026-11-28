@@ -15,17 +15,16 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from conftest import build_arw, make_jpeg
+from conftest import build_arw, make_exe, make_jpeg
 from fotocull import config, db, dng, index
 
 
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
     """Ein ausfuehrbarer Ersatz fuer den Converter und sein Aufrufprotokoll."""
-    script = tmp_path / "fake-dng-converter"
-    script.write_text(f"#!{sys.executable}\nimport sys\nsys.path.insert(0, {str(Path(__file__).parent)!r})\n"
+    script = make_exe(tmp_path / "fake-dng-converter",
+                      f"import sys\nsys.path.insert(0, {str(Path(__file__).parent)!r})\n"
                       "import fake_dng_converter\nraise SystemExit(fake_dng_converter.main(sys.argv))\n")
-    script.chmod(script.stat().st_mode | stat.S_IXUSR)
     log = tmp_path / "calls.jsonl"
     monkeypatch.setenv("FAKE_DNG_LOG", str(log))
 
@@ -388,7 +387,9 @@ def test_lesefehler_laesst_die_alte_zeile_und_ihre_ableitungen_stehen(tmp_path):
 
 def test_start_des_converters_scheitert_ohne_den_job_abzubrechen(tmp_path, cfg):
     root = make_shoot(tmp_path, n=3)
-    kaputt = tmp_path / "kaputt"
+    # Eine Datei, die sich nicht starten laesst: unter POSIX ein Shebang ins Leere, unter Windows
+    # eine .exe, die keine ist (CreateProcess lehnt sie ab).
+    kaputt = tmp_path / ("kaputt.exe" if sys.platform == "win32" else "kaputt")
     kaputt.write_text("#!/gibt/es/nicht\n")
     kaputt.chmod(0o755)
     cfg["dng"]["converter"] = str(kaputt)
