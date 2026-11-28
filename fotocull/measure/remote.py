@@ -28,7 +28,8 @@ def _spawn(cmd: str) -> subprocess.Popen:
     return subprocess.Popen(
         [str(py), "-m", "fotocull.measure.worker", cmd],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        bufsize=1, env=runtime.worker_env(), start_new_session=True)
+        encoding="utf-8", errors="replace", bufsize=1, env=runtime.worker_env(),
+        **runtime.group_kwargs())
 
 
 def _pump(stream, q: queue.Queue, tail: list[str] | None = None) -> None:

@@ -72,7 +72,8 @@ class FileLock:
             raise Busy(self.message.replace("{halter}", self._holder())) from None
         try:                                   # nur zur Auskunft in der Fehlermeldung
             os.ftruncate(fd, 0)
-            os.pwrite(fd, str(os.getpid()).encode("ascii"), 0)
+            os.lseek(fd, 0, os.SEEK_SET)           # os.pwrite gibt es unter Windows nicht
+            os.write(fd, str(os.getpid()).encode("ascii"))
         except OSError:
             pass
         self.fd = fd
