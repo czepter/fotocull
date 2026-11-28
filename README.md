@@ -69,7 +69,8 @@ Shooting-Ordner**, und sind jederzeit neu zu erzeugen.
   Ist der Converter später da, wertet der nächste Lauf diese Bilder auf und misst sie neu;
   Entscheidungen von Hand bleiben.
 - Unter macOS und Windows findet fotocull den Converter am üblichen Ort; unter Linux gibt
-  es keinen, ein Pfad in `dng.converter` (etwa ein wine-Aufruf) geht trotzdem. Die Karte
+  es keinen, ein Pfad in `dng.converter` geht trotzdem. Er muss eine ausführbare Datei sein: ein
+  wine-Aufruf gehört in ein Wrapper-Skript, nicht in den Pfad. Die Karte
   „Lokale Modelle“ zeigt „gefunden“ oder „fehlt“ und öffnet Adobes Download-Seite im
   Browser; Adobes Installer lädt und startet fotocull nicht selbst.
 

@@ -589,7 +589,7 @@ function modelleKarteHtml(m) {
         <div class="text-[13px]">Adobe DNG Converter: <b>${m.dng.found ? 'gefunden' : 'fehlt'}</b></div>
         <div class="path">${m.dng.found ? esc(m.dng.path)
           : m.dng.supported ? 'Er macht aus jedem Raw ein kleines Arbeitsbild mit Adobes Farben. Ohne ihn nimmt fotocull den eingebetteten Preview. Das erste Öffnen eines Ordners dauert mit ihm länger: er liest jedes Raw ganz.'
-          : 'Auf diesem System gibt es ihn nicht. Die Arbeitsbilder kommen aus den eingebetteten Previews; ein Pfad in den Einstellungen (Abschnitt dng) geht trotzdem.'}</div>
+          : 'Auf diesem System gibt es ihn nicht. Die Arbeitsbilder kommen aus den eingebetteten Previews; ein Pfad in den Einstellungen (Abschnitt dng) geht trotzdem; er muss eine ausführbare Datei sein (ein wine-Aufruf gehört in ein Wrapper-Skript).'}</div>
       </div>
       ${!m.dng.found && m.dng.supported ? '<button class="btn shrink-0" id="mDngSeite">Download-Seite öffnen</button>' : ''}
     </div>
