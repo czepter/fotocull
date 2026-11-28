@@ -24,7 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (backends, cluster, config, db, export, index, score, select,
+from . import (backends, cluster, config, db, export, index, measure, score, select,
                shortlist, technical)
 
 STATIC = Path(__file__).parent / "static"
@@ -909,8 +909,14 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
             job.notes += [f"{n.rel_path}: {n.reason}" for n in notes]
             measured, tnotes = technical.run(shoot.path, con, cfg, job.progress)
             job.notes += tnotes
+            # Die Messung steht vor dem Clustern: die Embedding-Regel der Serien
+            # braucht ihre Vektoren. Ohne die Pakete bleibt es bei einer Anmerkung.
+            modelled = 0
+            if cfg["measure"]["enabled"]:
+                modelled, mnotes = measure.run(shoot.path, con, cfg, job.progress)
+                job.notes += mnotes
             images, groups = cluster.run(con, cfg)
-            job.result = {"indexed": total, "measured": measured,
+            job.result = {"indexed": total, "measured": measured, "modelled": modelled,
                           "images": images, "clusters": groups}
         elif job.stage == "quick":
             # Der Schnellweg fuer fertig sortierte Reportagen: kein Clustern,
@@ -937,6 +943,11 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
                           "errors": scored.get("errors", []),
                           "excluded": gewaehlt["excluded"],
                           "full": gewaehlt["full"]}
+        elif job.stage == "measure":
+            modelled, mnotes = measure.run(shoot.path, con, cfg, job.progress,
+                                           genre=params.get("genre"))
+            job.notes += mnotes
+            job.result = {"modelled": modelled}
         elif job.stage == "cluster":
             images, groups = cluster.run(con, cfg)
             job.result = {"images": images, "clusters": groups}

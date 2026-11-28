@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import backends, cluster, config, db, export, index, score, select, server, technical
+from . import backends, cluster, config, db, export, index, measure, score, select, server, technical
 
 
 def _progress(done: int, total: int, current: str) -> None:
@@ -24,11 +24,73 @@ def cmd_scan(args) -> int:
     print(f"Eingelesen: {total} neu")
     measured, tnotes = technical.run(shoot, con, cfg, _progress)
     print(f"Technik: {measured} auf Schärfe geprüft")
+    if cfg["measure"]["enabled"]:
+        gemessen, mnotes = measure.run(shoot, con, cfg, _progress)
+        print(f"Messung: {gemessen} Messungen")
+        tnotes = [*tnotes, *mnotes]
     images, groups = cluster.run(con, cfg)
     print(f"Serien: {groups} aus {images} Bildern")
     for note in [*[f"{n.rel_path}: {n.reason}" for n in notes], *tnotes]:
         print(f"  Anmerkung: {note}", file=sys.stderr)
     con.close()
+    return 0
+
+
+def cmd_measure(args) -> int:
+    cfg = config.load(args.shoot)
+    if args.passes:
+        cfg["measure"]["passes"] = args.passes.split(",")
+    con = db.connect(args.shoot, create=False)
+    gemessen, notes = measure.run(args.shoot, con, cfg, _progress, genre=args.genre)
+    con.close()
+    print(f"Messung: {gemessen} Messungen")
+    for note in notes:
+        print(f"  Anmerkung: {note}", file=sys.stderr)
+    return 0
+
+
+def cmd_models(args) -> int:
+    cfg = config.load()
+    if args.download:
+        if args.offline:
+            raise ValueError("--offline: Gewichte lassen sich nicht ohne Netz laden")
+        notes = measure.download(cfg, progress=lambda m: print(m, file=sys.stderr))
+        for note in notes:
+            print(f"  Anmerkung: {note}", file=sys.stderr)
+    dev = measure.device.pick()
+    print(f"Rechenwerk: {dev.name}" + (f" ({dev.note})" if dev.note else ""))
+    print(f"Gewichte:   {measure.weights.models_dir(cfg)}\n")
+    for row in measure.info(cfg):
+        state = ("Paket fehlt: " + ", ".join(row["missing"]) if row["missing"]
+                 else "da" if row["cached"] else "noch nicht geladen")
+        print(f"{row['name']:12s} {state}")
+        print(f"{'':12s} {row['source']}" + (f", {row['size']}" if row["size"] else ""))
+        print(f"{'':12s} Lizenz der Gewichte: {row['licence']}")
+    if any(r["missing"] for r in measure.info(cfg)):
+        print(f"\nFehlende Pakete: {measure.INSTALL_HINT}")
+    if not args.download and not all(r["cached"] for r in measure.info(cfg)):
+        print("Gewichte vorab laden: fotocull models --download")
+    return 0
+
+
+def cmd_bench(args) -> int:
+    from .measure import bench
+
+    cfg = config.load(args.shoot)
+    con = db.connect(args.shoot, create=False)
+    names = args.passes.split(",") if args.passes else None
+    result = bench.run(args.shoot, con, cfg, args.n, names,
+                       progress=lambda m: print(m, file=sys.stderr))
+    con.close()
+    print(f"Rechenwerk: {result['device']}, {result['images']} Bilder")
+    print(f"{'Durchgang':12s} {'Bündel':>6s} {'Laden':>8s} {'ms/Bild':>9s} {'3000 Bilder':>12s}")
+    for row in result["passes"]:
+        if "ms_per_image" in row:
+            minutes = row["ms_per_image"] * 3000 / 60000
+            print(f"{row['name']:12s} {row['batch']:>6d} {row['load_s']:>7.1f}s "
+                  f"{row['ms_per_image']:>9.0f} {minutes:>9.0f} min")
+        else:
+            print(f"{row['name']:12s} {'-':>6s} {'-':>8s} {'-':>9s}  {row.get('note', '')}")
     return 0
 
 
@@ -159,6 +221,21 @@ def main(argv: list[str] | None = None) -> int:
         return p
 
     add("scan", cmd_scan, "einlesen, auf Schärfe prüfen, Serien bilden")
+
+    p = add("measure", cmd_measure, "lokale Modelle messen lassen (Stufe 1b)")
+    p.add_argument("--genre", choices=sorted(measure.GENRE_PASSES),
+                   help="Durchgänge dieser Arbeitsweise (sonst aus der Konfiguration)")
+    p.add_argument("--passes", metavar="NAMEN",
+                   help="kommagetrennt, ersetzt die Durchgänge der Arbeitsweise")
+
+    p = add("bench", cmd_bench, "Millisekunden je Bild und Durchgang auf diesem Rechner")
+    p.add_argument("-n", type=int, default=12, help="so viele Previews messen (Vorgabe 12)")
+    p.add_argument("--passes", metavar="NAMEN", help="kommagetrennt, sonst alle der Arbeitsweise")
+
+    p = sub.add_parser("models", help="lokale Modelle: Rechenwerk, Pakete, Gewichte, Lizenzen")
+    p.add_argument("--download", action="store_true",
+                   help="alle Gewichte vorab laden, damit der erste Lauf nicht mitten im Shooting lädt")
+    p.set_defaults(func=cmd_models)
 
     p = add("relink", cmd_relink, "verschobenes Shooting wieder zuordnen")
     p.add_argument("--von", metavar="KENNUNG",
