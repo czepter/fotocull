@@ -1,6 +1,11 @@
 #!/bin/bash
 # Baut fotocull.app und packt sie in ein DMG.
 #
+# Aufruf: build-dmg.sh [arm64|x86_64]   (Standard: die Architektur dieses Rechners)
+# Das DMG heisst fotocull-<version>-macos-<arch>.dmg. PyInstaller baut nur fuer die
+# Architektur seines Python-Interpreters; fuer die andere (Intel auf einem Apple-Silicon-
+# Mac) laeuft dieses Skript unter `arch -x86_64` mit einem x86_64-Python (PYTHON=...).
+#
 # Signieren und Notarisieren fehlen bewusst: beides braucht ein
 # Entwicklerzertifikat. Ohne das zeigt macOS beim ersten Start eine
 # Gatekeeper-Warnung, die per Rechtsklick -> Oeffnen einmalig weggeklickt wird.
@@ -9,8 +14,20 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$HERE")"
 PY="${PYTHON:-$ROOT/.venv/bin/python}"
+ARCH="${1:-$(uname -m)}"
+case "$ARCH" in
+  arm64|aarch64) ARCH=arm64 ;;
+  x86_64|x64|intel) ARCH=x86_64 ;;
+  *) echo "!!  Unbekannte Architektur '$ARCH' (arm64 oder x86_64)." >&2; exit 1 ;;
+esac
+PYARCH="$("$PY" -c 'import platform; print(platform.machine())')"
+if [ "$PYARCH" != "$ARCH" ]; then
+  echo "!!  $PY ist ein $PYARCH-Python, gewuenscht ist $ARCH. Ein Python der passenden" >&2
+  echo "    Architektur nehmen (PYTHON=...), fuer x86_64 auf Apple Silicon mit \`arch -x86_64\`." >&2
+  exit 1
+fi
 VERSION="$("$PY" -c 'import sys; sys.path.insert(0,"'"$ROOT"'"); import fotocull; print(fotocull.__version__)')"
-DMG="$HERE/dist/fotocull-$VERSION.dmg"
+DMG="$HERE/dist/fotocull-$VERSION-macos-$ARCH.dmg"
 STAGE="$HERE/dist/dmg"
 
 if [ "$ROOT/fotocull/static/index.html" -nt "$ROOT/fotocull/static/app.css" ]; then
@@ -18,7 +35,7 @@ if [ "$ROOT/fotocull/static/index.html" -nt "$ROOT/fotocull/static/app.css" ]; t
   exit 1
 fi
 
-echo "==> Bundle bauen"
+echo "==> Bundle bauen ($ARCH)"
 # dist vorher leeren: PyInstaller schreibt in ein bestehendes .app hinein und
 # laesst alte Dateien unter Contents/Resources stehen. Genau die werden dann
 # ausgeliefert, und das Bundle zeigt den Stand des vorletzten Baus.
@@ -37,7 +54,7 @@ done
 rm -rf "$MUELL"
 # dist und build ausdruecklich benennen: sonst legt PyInstaller sie relativ
 # zum Aufrufverzeichnis an, und das ist nicht immer dieses hier.
-"$ROOT/.venv/bin/pyinstaller" --noconfirm --clean \
+FOTOCULL_ARCH="$ARCH" "$PY" -m PyInstaller --noconfirm --clean \
   --distpath "$HERE/dist" --workpath "$HERE/build" "$HERE/fotocull.spec"
 
 echo "==> DMG-Inhalt zusammenstellen"
@@ -53,10 +70,10 @@ echo "==> DMG schreiben"
 # fragen. Der neue Weg legt APFS an statt HFS+ - das Bundle verlangt ohnehin
 # macOS 13, und APFS-Images mountet jedes System ab 10.13.
 if diskutil image create from --help >/dev/null 2>&1; then
-  diskutil image create from --format UDZO --volumeName "fotocull $VERSION" \
+  diskutil image create from --format UDZO --volumeName "fotocull $VERSION ($ARCH)" \
     "$STAGE" "$DMG" >/dev/null
 else
-  hdiutil create -volname "fotocull $VERSION" -srcfolder "$STAGE" \
+  hdiutil create -volname "fotocull $VERSION ($ARCH)" -srcfolder "$STAGE" \
     -ov -format UDZO -fs HFS+ "$DMG" >/dev/null
 fi
 rm -rf "$STAGE"

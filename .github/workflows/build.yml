@@ -1,0 +1,100 @@
+# Baut die Pakete von fotocull. Nur von Hand (workflow_dispatch) oder mit einem Tag v*;
+# nichts wird veroeffentlicht oder ausgerollt, die Ergebnisse haengen als Artefakte am Lauf.
+# Nicht signiert und nicht notarisiert (siehe packaging/build-dmg.sh).
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Apple Silicon
+            runner: macos-15          # arm64
+            os: macos
+            arch: arm64
+            extras: "faces,desktop"
+          - name: macOS Intel
+            runner: macos-15-intel    # x86_64
+            os: macos
+            arch: x86_64
+            extras: "faces,desktop"
+          - name: Windows x64
+            runner: windows-2025
+            os: windows
+            arch: x64
+            extras: "desktop"
+          - name: Linux x64
+            runner: ubuntu-24.04
+            os: linux
+            arch: x64
+            extras: ""                # ohne pywebview: die App oeffnet den Browser
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: ${{ matrix.os == 'windows' && 'x64' || (matrix.arch == 'x86_64' && 'x64' || 'arm64') }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      # app.css ist gebaut und eingecheckt; die Pruefung der Bauskripte vergleicht
+      # Aenderungszeiten, die nach einem Checkout nichts aussagen. Neu bauen.
+      - name: CSS bauen
+        run: |
+          npm ci
+          npm run css
+
+      - name: Python-Pakete
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          if [ -n "${{ matrix.extras }}" ]; then
+            python -m pip install -e ".[${{ matrix.extras }}]" pyinstaller
+          else
+            python -m pip install -e . pyinstaller
+          fi
+
+      - name: Python-Test der Plattformwahl
+        shell: bash
+        run: |
+          python -m pip install pytest httpx
+          python -m pytest tests/test_plattformen.py -q
+
+      - name: macOS bauen
+        if: matrix.os == 'macos'
+        run: PYTHON="$(which python)" packaging/build-dmg.sh ${{ matrix.arch }}
+
+      - name: Windows bauen
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $env:PYTHON = (Get-Command python).Source
+          packaging\build-windows.ps1
+
+      - name: Linux bauen
+        if: matrix.os == 'linux'
+        run: PYTHON="$(which python)" packaging/build-linux.sh
+
+      - name: Artefakt
+        uses: actions/upload-artifact@v4
+        with:
+          name: fotocull-${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            packaging/dist/*.dmg
+            packaging/dist/*.zip
+            packaging/dist/*.tar.gz
+          if-no-files-found: error
