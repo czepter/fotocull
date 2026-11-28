@@ -981,7 +981,7 @@ def test_die_spec_ist_plattformuebergreifend():
 def test_die_bauskripte_benennen_ihre_artefakte():
     dmg = (ROOT / "packaging/build-dmg.sh").read_text("utf-8")
     assert "fotocull-$VERSION-macos-$ARCH.dmg" in dmg and "FOTOCULL_ARCH" not in dmg
-    assert "fotocull-$VERSION-linux-$ARCH.tar.gz" in (ROOT / "packaging/build-linux.sh").read_text("utf-8")
+    assert not (ROOT / "packaging/build-linux.sh").exists()
     ps = (ROOT / "packaging/build-windows.ps1").read_text("utf-8")
     assert "fotocull-$Version-windows-x64.zip" in ps and "app.css" in ps
 
@@ -992,12 +992,11 @@ def test_der_workflow_passt_runner_architektur_und_actions_zusammen():
     assert {r[0]: r[1:] for r in rows} == {
         "macOS Apple Silicon": ("macos-15", "macos", "arm64"),
         "Windows x64": ("windows-2025", "windows", "x64"),
-        "Linux x64": ("ubuntu-22.04", "linux", "x64"),          # glibc 2.35, nicht 2.39 von 24.04
     }
-    # Die Python-Architektur: arm64 nur fuer arm64, alles andere x64 (auch das Linux-x64 des Runners).
+    # Die Python-Architektur: arm64 nur fuer arm64, alles andere x64.
     expr = re.search(r"architecture: \$\{\{ (.+?) \}\}", wf).group(1)
     assert expr == "matrix.arch == 'arm64' && 'arm64' || 'x64'"
-    erwartet = {"macOS Apple Silicon": "arm64", "Windows x64": "x64", "Linux x64": "x64"}
+    erwartet = {"macOS Apple Silicon": "arm64", "Windows x64": "x64"}
     for name, _runner, _os, arch in rows:                         # den Ausdruck je Zeile auswerten
         gewaehlt = eval(expr.replace("matrix.arch", "arch").replace("&&", " and ").replace("||", " or "),
                         {"arch": arch})
@@ -1007,7 +1006,7 @@ def test_der_workflow_passt_runner_architektur_und_actions_zusammen():
 
 
 def test_die_bauskripte_lesen_die_version_ohne_den_pfad_in_python_zu_kleben():
-    for name in ("build-linux.sh", "build-dmg.sh", "build-windows.ps1"):
+    for name in ("build-dmg.sh", "build-windows.ps1"):
         text = (ROOT / "packaging" / name).read_text("utf-8")
         assert "sys.path.insert(0, sys.argv[1])" in text and "r'$Root'" not in text, name
     ps = (ROOT / "packaging/build-windows.ps1").read_text("utf-8")

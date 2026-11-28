@@ -29,18 +29,13 @@ jobs:
             os: windows
             arch: x64
             extras: "desktop"
-          - name: Linux x64
-            runner: ubuntu-22.04      # glibc 2.35: das Bundle laeuft ab Ubuntu 22.04 / Debian 12
-            os: linux
-            arch: x64
-            extras: ""                # ohne pywebview: die App oeffnet den Browser
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-          # arm64 nur fuer den Apple-Silicon-Lauf; Windows und Linux sind x64.
+          # arm64 nur fuer den Apple-Silicon-Lauf; Windows ist x64.
           architecture: ${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}
 
       - uses: actions/setup-node@v7
@@ -81,10 +76,6 @@ jobs:
           $env:PYTHON = (Get-Command python).Source
           packaging\build-windows.ps1
 
-      - name: Linux bauen
-        if: matrix.os == 'linux'
-        run: PYTHON="$(which python)" packaging/build-linux.sh
-
       - name: Artefakt
         uses: actions/upload-artifact@v7
         with:
@@ -92,5 +83,4 @@ jobs:
           path: |
             packaging/dist/*.dmg
             packaging/dist/*.zip
-            packaging/dist/*.tar.gz
           if-no-files-found: error

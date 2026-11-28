@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller-Beschreibung: App-Bundle (macOS), Ordner mit Exe (Windows) oder Ordner (Linux).
+"""PyInstaller-Beschreibung: App-Bundle (macOS), Ordner mit Exe (Windows).
 
 py2app waere der naheliegende Weg gewesen; PyInstaller bringt die Hooks fuer
 pyobjc, pywebview und uvicorn mit, und genau daran haengt dieses Bundle.
@@ -47,7 +47,7 @@ hiddenimports = [
     *collect_submodules("uvicorn"),
     "anyio._backends._asyncio",
 ]
-# Fensterhuelle und Plattform-Anbindungen. Fehlt eines (z.B. pywebview unter Linux ohne GTK/Qt),
+# Fensterhuelle und Plattform-Anbindungen. Fehlt eines (z.B. WebView2 unter Windows),
 # laeuft das Bundle ohne; app.run oeffnet dann den Browser.
 PACKAGES = ["webview"]
 if MAC:
@@ -83,7 +83,7 @@ pyz = PYZ(a.pure)
 
 # macOS: ein Fenster ohne Terminal, und `<app>/Contents/MacOS/fotocull mcp` spricht trotzdem ueber
 # stdio. Windows: die GUI-Exe hat keine brauchbare Standardein-/-ausgabe, darum liegt daneben
-# fotocull-cli.exe (Konsole) fuer Kommandozeile und MCP. Linux: eine Konsolen-Exe.
+# fotocull-cli.exe (Konsole) fuer Kommandozeile und MCP.
 exes = [EXE(pyz, a.scripts, [], exclude_binaries=True, name="fotocull",
             console=not (MAC or WINDOWS), codesign_identity=None,
             entitlements_file=None)]

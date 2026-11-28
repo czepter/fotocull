@@ -227,14 +227,13 @@ Motiv für die Motivschärfe; wer es auf der CPU nicht abwarten will, lässt es 
 
 ### Plattformen und Rechenwerk
 
-fotocull gibt es als Paket für drei Systeme. Die Pakete bringen kein torch mit; die Modelle
+fotocull gibt es als Paket für zwei Systeme. Die Pakete bringen kein torch mit; die Modelle
 installiert die App danach selbst (siehe oben) und wählt dabei den Paketsatz.
 
 | Paket | Rechenwerk der Modelle |
 |---|---|
 | macOS Apple Silicon (`fotocull-<version>-macos-arm64.dmg`) | Metal (MPS) |
 | Windows x64 (`fotocull-<version>-windows-x64.zip`) | NVIDIA CUDA, wenn Karte und Treiber da sind, sonst Prozessor |
-| Linux x64 (`fotocull-<version>-linux-x86_64.tar.gz`) | NVIDIA CUDA, wenn Karte und Treiber da sind, sonst Prozessor |
 
 Die Gesichter rechnen überall auf dem Prozessor (die festgelegte onnxruntime ist die CPU-Fassung). Alle Pakete sind unsigniert.
 
@@ -277,17 +276,6 @@ keine brauchbare Standardein- und -ausgabe. Ein Ordner, auf `fotocull.exe` gezog
 ```json
 {"mcpServers": {"fotocull": {"command": "C:\\Pfad\\zu\\fotocull\\fotocull-cli.exe", "args": ["mcp"]}}}
 ```
-
-**Linux.** Das Paket bringt kein Fenster-Toolkit mit (GTK und Qt hängen an
-Systembibliotheken). `./fotocull` startet den Server und öffnet die Oberfläche im Browser
-(`http://127.0.0.1:8420/`); den Ordner des Shootings tippt man dort als Pfad ein, oder man
-gibt ihn beim Start mit: `./fotocull /Pfad/zum/Shooting`. Beendet wird mit Strg+C im Terminal
-oder, ohne Terminal, mit dem Knopf „Beenden“ oben rechts in der Oberfläche. Ist der Port
-belegt, endet der Start mit einer Meldung (anderer Port: `fotocull ui --desktop --port 8421`).
-Mit `pip install fotocull[desktop]` und GTK oder Qt öffnet sich stattdessen ein Fenster.
-**Mindestens glibc 2.35** (Ubuntu 22.04, Debian 12, Fedora 36 oder neuer): das Paket entsteht
-auf Ubuntu 22.04 und läuft nicht auf Systemen mit älterer glibc. Die Modelle brauchen glibc
-2.28 (die Räder von torch).
 
 ### Das DMG
 
@@ -363,13 +351,12 @@ HTML.
 
 ```bash
 packaging/build-dmg.sh                   # macOS, nur Apple Silicon
-packaging/build-linux.sh                 # Linux x86_64, tar.gz
 packaging\build-windows.ps1              # Windows x64, zip (PowerShell)
 ```
 
 Gebaut wird je für das System, auf dem das Skript läuft; ein Cross-Build gibt es nicht.
 Die Workflow-Datei
-`.github/workflows/build.yml` baut alle drei Pakete (von Hand oder mit einem Tag `v*`) und
+`.github/workflows/build.yml` baut beide Pakete (von Hand oder mit einem Tag `v*`) und
 hängt sie als Artefakte an den Lauf; sie veröffentlicht nichts.
 
 Erzeugt am Beispiel macOS `packaging/dist/fotocull.app` und daraus
