@@ -418,3 +418,47 @@ def test_zwei_gleich_benannte_sidecars_in_verschiedenen_phasen_bleiben_getrennt(
     b = dng.sidecar_path(root, "02 Feier/DSC00001.ARW")
     assert a != b and a.exists() and b.exists()
     con.close()
+
+
+def test_befehl_pinnt_die_dng_version_vor_den_dateien(tmp_path, cfg, fake):
+    """Ohne -dng1.6 bestimmt die Vorgabe des Converters, wie -lossy komprimiert; ab 1.7 ist das
+    JPEG XL, das der Parser nicht liest. Alle Optionen stehen vor den Raws (Adobes Regel)."""
+    root = make_shoot(tmp_path, n=3)
+    con = db.connect(root)
+    index.run(root, con, cfg)
+    for call in fake.calls():
+        argv = call["argv"]
+        erstes = min(argv.index(f) for f in call["files"])
+        assert "-dng1.6" in argv and argv.index("-dng1.6") < erstes
+        assert all(argv.index(o) < erstes for o in ("-lossy", "-side", "-p2", "-fl", "-mp", "-d"))
+    assert "dng=1.6" in dng.fingerprint(cfg, dng.converter_path(cfg))
+    con.close()
+
+
+def test_aenderung_der_dng_version_wandelt_neu(tmp_path, cfg, fake, monkeypatch):
+    root = make_shoot(tmp_path, n=3)
+    con = db.connect(root)
+    index.run(root, con, cfg)
+    n = len(fake.calls())
+    monkeypatch.setattr(dng, "DNG_VERSION", "1.7")
+    assert index.run(root, con, cfg)[0] == 3 and len(fake.calls()) > n
+    con.close()
+
+
+def test_jpeg_xl_im_sidecar_wird_sauber_abgelehnt_und_faellt_zurueck(tmp_path, cfg, fake, monkeypatch):
+    from fotocull import raw
+    from fake_dng_converter import write_jxl_dng
+
+    probe = tmp_path / "jxl.dng"
+    write_jxl_dng(probe)
+    info = raw.read(probe)                      # kein Absturz, kein Muell-Preview
+    assert info.preview is None
+
+    root = make_shoot(tmp_path, n=3)
+    monkeypatch.setenv("FAKE_DNG_JXL", "1")
+    con = db.connect(root)
+    _t, notes = index.run(root, con, cfg)
+    assert any("ohne Preview" in n.reason for n in notes)
+    assert {r[0] for r in con.execute("SELECT preview_source FROM image")} == {"embedded"}
+    assert all(r[0] for r in con.execute("SELECT preview_sha1 FROM image"))
+    con.close()

@@ -55,7 +55,8 @@ Tags, Kinder), **4** Auswahl (Szenen, Quote je Phase, Establisher zuerst, MMR).
 
 Modelle und Oberfläche sehen nie das Raw, sondern ein **Arbeitsbild**. Nach dem Öffnen
 eines Ordners wandelt fotocull jedes Raw einmal mit dem **Adobe DNG Converter** in ein
-kleines, verlustbehaftetes DNG (`-lossy -side 1600`) und nimmt dessen von Adobe gerechneten
+kleines, verlustbehaftetes DNG (`-dng1.6 -lossy -side 1600`, die DNG-Version ist festgelegt, damit
+kein JPEG XL entsteht) und nimmt dessen von Adobe gerechneten
 Preview. Diese DNGs liegen als Temp-Dateien in `~/.fotocull/<id>/dng/`, **nie im
 Shooting-Ordner**, und sind jederzeit neu zu erzeugen.
 

@@ -8,24 +8,31 @@ XMP-Sidecars des Exports sind etwas anderes.) Das Arbeitsbild, das Modelle und O
 sehen, ist der von Adobe gerechnete JPEG-Preview darin (``-p2``), gelesen mit dem
 vorhandenen TIFF/DNG-Parser.
 
-Aufruf (Adobes "DNG Converter Command Line", Flags geprueft an der Dokumentation
-und an Anwenderberichten, siehe Hinweis unten):
+Aufruf, nach Adobes "Command Line Support in Adobe DNG Converter 16"
+(https://helpx.adobe.com/content/dam/help/en/camera-raw/digital-negative/jcr_content/root/content/flex/items/position/position-par/download_section/download-1/dng_converter_commandline.pdf):
 
-    <Converter> -lossy -side <px> -p2 -fl -mp -d <Ausgabeordner> <Raw> <Raw> ...
+    <Converter> -dng1.6 -lossy -side <px> -p2 -fl -mp -d <Ausgabeordner> <Raw> <Raw> ...
 
-- ``-lossy``  verlustbehaftete Kompression; mit ``-side`` zusammen ein DNG mit begrenzter
-  Pixelzahl ("-side 2000 ... limited to 2000 pixels on the long side");
-- ``-side N`` lange Kante in Pixel (32..65000);
-- ``-p2``     JPEG-Preview in voller (hier: reduzierter) Groesse statt "mittel" (``-p1``);
-- ``-fl``     Fast-Load-Daten einbetten;
-- ``-mp``     mehrere Dateien gleichzeitig verarbeiten. Das haelt die Kerne schon
+Aus der Optionsliste des PDF:
+
+- ``-dng1.6`` die DNG-Rueckwaertsversion. Sie ist **Teil des Aufrufs**, weil die Version
+  bestimmt, wie ``-lossy`` komprimiert: laut den Beispielen des PDF ergibt ``-dng1.6 -lossy``
+  "8-bit lossy JPEG compression", ``-dng1.7 -lossy`` (auch mit ``-side 3000``) dagegen
+  "16-bit lossy JPEG XL compression", ohne ``-jxl``. JPEG XL kann der Parser nicht lesen
+  (Compression 52546), und ein Converter, dessen Vorgabe 1.7 oder neuer ist, schriebe es
+  stillschweigend. Darum steht ``-dng1.6`` immer da, und es gehoert zum Fingerabdruck;
+- ``-lossy``   "Use lossy compression.";
+- ``-side N``  "Limit size to <num> pixels/side.";
+- ``-p2``      "Set JPEG preview size to full size." (hier die reduzierte Groesse);
+- ``-fl``      Fast-Load-Daten einbetten;
+- ``-mp``      "Process multiple raw files in parallel." Das haelt die Kerne schon
   beschaeftigt, darum laufen die Aufrufe hintereinander, nicht nebeneinander;
-- ``-d DIR``  Ausgabeordner (Dateiname: ``<Raw-Name ohne Endung>.dng``).
+- ``-d DIR``   Ausgabeordner; ohne ``-o`` heisst die Datei wie die Eingabe, mit der Endung
+  ".dng" ("Default is the name of the input file with the extension changed to '.dng'.").
 
-Hinweis: Adobes PDF (dng_commandline.pdf) liess sich hier nicht abrufen, die Flags stehen
-aber alle in Adobes eigener Beschreibung der Kommandozeile (auch ``-side``) und in
-dokumentierten Beispielen. Der Converter meldet Fehler still, darum zaehlt allein, ob die
-Ausgabedatei da ist - nicht der Exit-Code.
+Und: "Options must precede the names of any raw files that they apply to." Die Optionen
+stehen deshalb alle vor den Dateien. Der Converter meldet Fehler still, darum zaehlt allein,
+ob die Ausgabedatei da ist - nicht der Exit-Code.
 
 Auf Linux gibt es keinen Converter; ein ueber ``dng.converter`` eingestellter Pfad wird wie
 jeder andere behandelt. Er muss eine **ausfuehrbare Datei** sein: ein wine-Aufruf gehoert in
@@ -46,6 +53,7 @@ from typing import Callable
 
 from . import db, runtime
 
+DNG_VERSION = "1.6"         # -dng1.6: 8-bit lossy JPEG; ab 1.7 schreibt -lossy JPEG XL (siehe oben)
 MIN_SIDE = 1536             # so gross ist das Arbeitsbild; ein kleineres DNG waere nur Verlust
 MAX_COMMAND_CHARS = 24000   # Windows erlaubt 32 767 Zeichen je Befehlszeile
 
@@ -67,7 +75,7 @@ def fingerprint(cfg: dict, exe: Path) -> str:
         stand = f"{st.st_size}:{int(st.st_mtime)}"
     except OSError:
         stand = "?"
-    return f"side={side_px(cfg)};exe={stand}"
+    return f"dng={DNG_VERSION};side={side_px(cfg)};exe={stand}"
 
 MAC = "/Applications/Adobe DNG Converter.app/Contents/MacOS/Adobe DNG Converter"
 WINDOWS = r"C:\Program Files\Adobe\Adobe DNG Converter\Adobe DNG Converter.exe"
@@ -152,7 +160,8 @@ def convert(shoot: Path, items: list[tuple[str, Path]], cfg: dict,
             got = {rel: LaunchFailed(broken) for rel, _ in batch}
         else:
             tmp = Path(tempfile.mkdtemp(prefix="batch-", dir=root))
-            cmd = [str(exe), "-lossy", "-side", str(side), "-p2", "-fl", "-mp", "-d", str(tmp),
+            cmd = [str(exe), f"-dng{DNG_VERSION}", "-lossy", "-side", str(side), "-p2", "-fl", "-mp",
+                   "-d", str(tmp),
                    *[str(p) for _, p in batch]]
             try:
                 try:

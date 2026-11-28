@@ -75,7 +75,7 @@ gewandelt; gelingt es auch dann nicht, gilt der eingebettete Preview des Raws, m
 Anmerkung. rawpy ist nicht dabei: der Index läuft im Prozess der App, und das DMG hat
 keine Pakete.
 
-**Aufruf.** `<Converter> -lossy -side <px> -p2 -fl -mp -d <Ausgabeordner> <Raw> ...`, viele
+**Aufruf.** `<Converter> -dng1.6 -lossy -side <px> -p2 -fl -mp -d <Ausgabeordner> <Raw> ...`, viele
 Dateien je Aufruf (der Start kostet einmal je Aufruf; `dng.batch`). `-mp` verarbeitet
 mehrere Dateien gleichzeitig und hält die Kerne schon beschäftigt, darum laufen die
 Aufrufe hintereinander. Der Converter benennt die Ausgabe nach dem Raw ohne Endung: ein
@@ -83,8 +83,17 @@ Aufruf enthält deshalb nie zwei gleiche Namen (dieselbe Dateinummer in zwei
 Unterordnern), und jedes Ergebnis wird unter einem Namen aus dem Hash des Pfads im
 Shooting abgelegt. Als fertig gilt, was als Datei dasteht, nicht der Exit-Code (der
 Converter meldet Fehler still). Ein Abbruch beendet den Converter samt Kindprozessen.
-Die Flags stehen in Adobes „DNG Converter Command Line“; das PDF ließ sich nicht abrufen,
-alle Flags stehen in Adobes eigener Beschreibung der Kommandozeile, auch `-side`.
+Quelle der Flags: Adobes „Command Line Support in Adobe DNG Converter 16“
+(https://helpx.adobe.com/content/dam/help/en/camera-raw/digital-negative/jcr_content/root/content/flex/items/position/position-par/download_section/download-1/dng_converter_commandline.pdf).
+Daraus: `-lossy` „Use lossy compression.“, `-side <num>` „Limit size to <num> pixels/side.“,
+`-p2` „Set JPEG preview size to full size.“, `-mp` „Process multiple raw files in parallel.“,
+`-d <directory>`, und „Options must precede the names of any raw files that they apply to.“
+**`-dng1.6` steht immer im Aufruf**: nach den Beispielen desselben PDF ergibt `-dng1.6 -lossy`
+„8-bit lossy JPEG compression“, `-dng1.7 -lossy` (auch mit `-side 3000`) dagegen „16-bit lossy
+JPEG XL compression“, ohne `-jxl`. JPEG XL (Compression 52546) liest der Parser nicht, und ein
+Converter, dessen Vorgabe 1.7 oder neuer ist, schriebe es sonst stillschweigend (der Preview
+könnte schrumpfen). Ein solches Sidecar wird sauber abgelehnt (kein Preview, Anmerkung,
+eingebetteter Preview). Die DNG-Version gehört zum Fingerabdruck: eine Änderung wandelt neu.
 
 **Wo er liegt.** macOS `/Applications/Adobe DNG Converter.app/Contents/MacOS/Adobe DNG
 Converter`, Windows `C:\Program Files\Adobe\Adobe DNG Converter\Adobe DNG Converter.exe`,
