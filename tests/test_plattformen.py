@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import platform
+import re
 import subprocess
 import sys
 import threading
@@ -693,7 +694,7 @@ def _app_vorbereiten(monkeypatch):
 
     monkeypatch.setattr(app_mod.threading, "Thread", T)
     seen: list = []
-    monkeypatch.setattr(app_mod, "_browser", lambda port, grund: seen.append((port, grund)))
+    monkeypatch.setattr(app_mod, "_browser", lambda port, grund, *a: seen.append((port, grund)))
     return seen
 
 
@@ -741,6 +742,190 @@ def test_mit_fenster_wird_der_browser_nicht_geoeffnet(monkeypatch):
     assert started and not seen
 
 
+class _Srv:
+    """Ein uvicorn.Server, der nach ``nach`` Abfragen als gestartet gilt (``nach=None``: nie)."""
+
+    def __init__(self, nach: int | None = 0):
+        self.nach, self.n, self.should_exit = nach, 0, False
+
+    @property
+    def started(self) -> bool:
+        self.n += 1
+        return self.nach is not None and self.n > self.nach
+
+
+class _Thread:
+    def __init__(self, alive=True):
+        self.alive = alive
+
+    def is_alive(self):
+        if callable(self.alive):
+            return self.alive()
+        return self.alive
+
+    def join(self, timeout=None):
+        pass
+
+
+def test_der_browser_oeffnet_erst_wenn_der_server_lauscht(monkeypatch, capsys):
+    srv, thread = _Srv(nach=3), _Thread()
+    order: list = []
+    monkeypatch.setattr(app_mod, "_browser_oeffnen", lambda url: (
+        order.append(("auf", srv.started, url)), server.quit_hook()))
+    app_mod._browser(8420, "Grund.", srv, thread)
+    assert order == [("auf", True, "http://127.0.0.1:8420/")]
+    assert server.quit_hook is None                     # aufgeraeumt
+    assert srv.should_exit                              # uvicorn faehrt herunter
+    assert "http://127.0.0.1:8420/" in capsys.readouterr().out
+
+
+def test_stirbt_der_server_vor_dem_start_gibt_es_eine_deutsche_meldung(monkeypatch):
+    monkeypatch.setattr(app_mod, "_browser_oeffnen", lambda url: pytest.fail("kein Browser ohne Server"))
+    with pytest.raises(SystemExit) as exc:
+        app_mod._browser(8420, "Das Fenster lässt sich nicht öffnen.", _Srv(nach=None), _Thread(alive=False))
+    text = str(exc.value)
+    assert "Port 8420" in text and "belegt" in text and "--port 8421" in text and "Das Fenster" in text
+
+
+def test_stirbt_der_server_im_betrieb_endet_der_browserbetrieb(monkeypatch):
+    monkeypatch.setattr(app_mod, "_browser_oeffnen", lambda url: None)
+    antworten = iter([True, True, False])               # Start, ein Lauf, dann tot
+    with pytest.raises(SystemExit, match="unerwartet beendet"):
+        app_mod._browser(8420, "x", _Srv(), _Thread(alive=lambda: next(antworten)))
+    assert server.quit_hook is None
+
+
+def test_strg_c_beendet_den_browserbetrieb(monkeypatch):
+    monkeypatch.setattr(app_mod, "_browser_oeffnen", lambda url: None)
+    calls = iter([True, "strg-c"])
+
+    def alive():
+        wert = next(calls)
+        if wert == "strg-c":
+            raise KeyboardInterrupt
+        return wert
+
+    srv = _Srv()
+    app_mod._browser(8420, "x", srv, _Thread(alive=alive))          # kehrt zurueck, ohne Fehler
+    assert srv.should_exit and server.quit_hook is None
+
+
+def test_warten_gibt_nach_der_zeitgrenze_auf():
+    assert app_mod._warten_bis_er_lauscht(_Srv(nach=None), _Thread(), timeout=0.2) is False
+    assert app_mod._warten_bis_er_lauscht(_Srv(nach=0), _Thread()) is True
+
+
+def test_der_browser_bekommt_die_bibliothekspfade_des_systems_zurueck():
+    env = {"LD_LIBRARY_PATH": "/bundle/_internal", "LD_LIBRARY_PATH_ORIG": "/usr/lib/x", "PATH": "/bin"}
+    assert app_mod._env_fuer_kinder(env, True)["LD_LIBRARY_PATH"] == "/usr/lib/x"
+    assert "LD_LIBRARY_PATH" not in app_mod._env_fuer_kinder(
+        {"LD_LIBRARY_PATH": "/bundle/_internal", "PATH": "/bin"}, True)      # war vorher leer
+    assert app_mod._env_fuer_kinder(env, False) == env                      # aus dem Quellbaum nichts aendern
+    assert env["LD_LIBRARY_PATH"] == "/bundle/_internal"                    # die Eingabe bleibt heil
+
+
+def test_browser_oeffnen_aendert_die_umgebung_nur_fuer_den_aufruf(monkeypatch):
+    import webbrowser
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/bundle/_internal")
+    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/usr/lib/x")
+    seen: list = []
+    monkeypatch.setattr(webbrowser, "open", lambda url: seen.append((url, os.environ.get("LD_LIBRARY_PATH"))))
+    app_mod._browser_oeffnen("http://127.0.0.1:1/")
+    assert seen == [("http://127.0.0.1:1/", "/usr/lib/x")]
+    assert os.environ["LD_LIBRARY_PATH"] == "/bundle/_internal"            # danach wie vorher
+
+    def boom(url):
+        raise RuntimeError("kein Browser")
+
+    monkeypatch.setattr(webbrowser, "open", boom)
+    app_mod._browser_oeffnen("http://127.0.0.1:1/")                         # kein Absturz
+    assert os.environ["LD_LIBRARY_PATH"] == "/bundle/_internal"
+
+
+def _freier_port() -> int:
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _in_thread(fn, timeout=30):
+    """``fn`` in einem Thread, mit Zeitgrenze (ein haengender Server soll den Lauf nicht blockieren)."""
+    out: dict = {}
+
+    def go():
+        try:
+            fn()
+        except BaseException as exc:          # noqa: BLE001
+            out["exc"] = exc
+
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    t.join(timeout)
+    assert not t.is_alive(), "haengt"
+    return out.get("exc")
+
+
+def test_ohne_fenster_laeuft_der_server_und_der_beenden_knopf_stoppt_ihn(monkeypatch):
+    """Ganz echt: uvicorn startet, der Browser wird erst danach geoeffnet, ``POST /api/quit`` beendet."""
+    import urllib.request
+
+    monkeypatch.setattr(server, "migrate_recent", lambda: None)
+    monkeypatch.setattr(server, "restore", lambda shoot: None)
+    monkeypatch.setitem(sys.modules, "webview", None)
+    port = _freier_port()
+    antworten: dict = {}
+
+    def oeffnen(url):
+        with urllib.request.urlopen(url + "api/app", timeout=10) as r:      # der Server antwortet schon
+            antworten["app"] = json.loads(r.read())
+        req = urllib.request.Request(url + "api/quit", data=b"", method="POST",
+                                     headers={"x-fotocull": "quit"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            antworten["quit"] = json.loads(r.read())
+
+    monkeypatch.setattr(app_mod, "_browser_oeffnen", oeffnen)
+    assert _in_thread(lambda: app_mod.run(None, port)) is None
+    assert antworten == {"app": {"can_quit": True}, "quit": {"ok": True}}
+    assert server.quit_hook is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows laesst einen zweiten Socket auf demselben Port zu")
+def test_ist_der_port_belegt_endet_der_start_mit_einer_meldung(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(server, "migrate_recent", lambda: None)
+    monkeypatch.setattr(server, "restore", lambda shoot: None)
+    monkeypatch.setitem(sys.modules, "webview", None)
+    monkeypatch.setattr(app_mod, "_browser_oeffnen", lambda url: pytest.fail("kein Browser"))
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        port = busy.getsockname()[1]
+        exc = _in_thread(lambda: app_mod.run(None, port))
+    assert isinstance(exc, SystemExit) and f"Port {port}" in str(exc) and "belegt" in str(exc)
+
+
+def test_die_beenden_route_ist_nur_im_browserbetrieb_und_nur_fuer_die_eigene_seite(monkeypatch):
+    client = TestClient(server.app, base_url="http://127.0.0.1:8420")
+    called: list = []
+    monkeypatch.setattr(server, "quit_hook", None)
+    assert client.get("/api/app").json() == {"can_quit": False}
+    assert client.post("/api/quit", headers={"x-fotocull": "quit"}).status_code == 404
+    monkeypatch.setattr(server, "quit_hook", lambda: called.append(1))
+    assert client.get("/api/app").json() == {"can_quit": True}
+    assert client.post("/api/quit").status_code == 403                      # kein Header: fremde Seite
+    assert client.post("/api/quit", headers={"x-fotocull": "ja"}).status_code == 403
+    fremd = TestClient(server.app, base_url="http://evil.example:8420")     # DNS-Rebinding
+    assert fremd.post("/api/quit", headers={"x-fotocull": "quit"}).status_code == 403
+    assert not called
+    assert client.post("/api/quit", headers={"x-fotocull": "quit"}).json() == {"ok": True} and called == [1]
+
+
 # ---------------------------------------------------------- Einstieg, Spec
 
 def _einstieg():
@@ -765,6 +950,54 @@ def test_einstieg_mit_argumenten_ist_die_kommandozeile(monkeypatch):
     monkeypatch.setattr(app_mod, "run", lambda *a: got.append("fenster"))
     mod.main()
     assert got == [["mcp"], ["--help"], "fenster"]
+
+
+def test_ein_ordner_als_argument_oeffnet_das_fenster_mit_diesem_shooting(monkeypatch, tmp_path):
+    from fotocull import cli
+
+    mod = _einstieg()
+    monkeypatch.setattr(cli, "main", lambda argv: pytest.fail("kein CLI fuer einen Ordner"))
+    opened: list = []
+    monkeypatch.setattr(app_mod, "run", lambda shoot=None, port=None: opened.append(shoot))
+    shoot = tmp_path / "2026 Hochzeit"
+    shoot.mkdir()
+    monkeypatch.setattr(sys, "argv", ["fotocull", str(shoot)])
+    mod.main()
+    monkeypatch.setattr(sys, "argv", ["fotocull", "-psn_0_42", str(shoot)])      # alter Finder-Start
+    mod.main()
+    assert opened == [shoot, shoot]
+
+
+def test_alles_andere_geht_an_die_kommandozeile(monkeypatch, tmp_path):
+    from fotocull import cli
+
+    mod = _einstieg()
+    got: list = []
+    monkeypatch.setattr(cli, "main", lambda argv: got.append(argv) or 0)
+    monkeypatch.setattr(app_mod, "run", lambda *a, **k: pytest.fail("kein Fenster"))
+    (tmp_path / "mcp").mkdir()
+    datei = tmp_path / "bild.ARW"
+    datei.write_bytes(b"x")
+    monkeypatch.chdir(tmp_path)                        # ein Ordner namens "mcp" neben dem Aufrufer
+    for argv in (["mcp"], ["ui"], ["index", str(tmp_path)], [str(tmp_path / "gibt-es-nicht")],
+                 [str(datei)], [str(tmp_path), str(tmp_path)], ["--help"]):
+        monkeypatch.setattr(sys, "argv", ["fotocull", *argv])
+        mod.main()
+    assert got == [["mcp"], ["ui"], ["index", str(tmp_path)], [str(tmp_path / "gibt-es-nicht")],
+                   [str(datei)], [str(tmp_path), str(tmp_path)], ["--help"]]
+
+
+def test_die_konsolen_exe_nimmt_auch_einen_ordner_als_kommandozeile(monkeypatch, tmp_path):
+    from fotocull import cli
+
+    mod = _einstieg()
+    got: list = []
+    monkeypatch.setattr(cli, "main", lambda argv: got.append(argv) or 0)
+    monkeypatch.setattr(app_mod, "run", lambda *a, **k: pytest.fail("die Konsolen-Exe oeffnet kein Fenster"))
+    monkeypatch.setattr(sys, "executable", r"C:\fotocull\fotocull-cli.exe")
+    monkeypatch.setattr(sys, "argv", ["fotocull-cli", str(tmp_path)])
+    mod.main()
+    assert got == [[str(tmp_path)]]
 
 
 def test_die_konsolen_exe_zeigt_ohne_argumente_die_hilfe(monkeypatch):
@@ -800,6 +1033,35 @@ def test_die_bauskripte_benennen_ihre_artefakte():
     assert "fotocull-$VERSION-linux-$ARCH.tar.gz" in (ROOT / "packaging/build-linux.sh").read_text("utf-8")
     ps = (ROOT / "packaging/build-windows.ps1").read_text("utf-8")
     assert "fotocull-$Version-windows-x64.zip" in ps and "app.css" in ps
+
+
+def test_der_workflow_passt_runner_architektur_und_actions_zusammen():
+    wf = (ROOT / ".github/workflows/build.yml").read_text("utf-8")
+    rows = re.findall(r"- name: (.+)\n\s+runner: (\S+).*\n\s+os: (\S+)\n\s+arch: (\S+)", wf)
+    assert {r[0]: r[1:] for r in rows} == {
+        "macOS Apple Silicon": ("macos-15", "macos", "arm64"),
+        "macOS Intel": ("macos-15-intel", "macos", "x86_64"),
+        "Windows x64": ("windows-2025", "windows", "x64"),
+        "Linux x64": ("ubuntu-22.04", "linux", "x64"),          # glibc 2.35, nicht 2.39 von 24.04
+    }
+    # Die Python-Architektur: arm64 nur fuer arm64, alles andere x64 (auch das Linux-x64 des Runners).
+    expr = re.search(r"architecture: \$\{\{ (.+?) \}\}", wf).group(1)
+    assert expr == "matrix.arch == 'arm64' && 'arm64' || 'x64'"
+    erwartet = {"macOS Apple Silicon": "arm64", "macOS Intel": "x64", "Windows x64": "x64", "Linux x64": "x64"}
+    for name, _runner, _os, arch in rows:                         # den Ausdruck je Zeile auswerten
+        gewaehlt = eval(expr.replace("matrix.arch", "arch").replace("&&", " and ").replace("||", " or "),
+                        {"arch": arch})
+        assert gewaehlt == erwartet[name], name
+    for action in ("checkout", "setup-python", "setup-node", "upload-artifact"):
+        assert f"actions/{action}@v7" in wf
+
+
+def test_die_bauskripte_lesen_die_version_ohne_den_pfad_in_python_zu_kleben():
+    for name in ("build-linux.sh", "build-dmg.sh", "build-windows.ps1"):
+        text = (ROOT / "packaging" / name).read_text("utf-8")
+        assert "sys.path.insert(0, sys.argv[1])" in text and "r'$Root'" not in text, name
+    ps = (ROOT / "packaging/build-windows.ps1").read_text("utf-8")
+    assert "IsNullOrWhiteSpace($Version)" in ps and "throw" in ps.split("IsNullOrWhiteSpace")[1][:200]
 
 
 def test_worker_wird_ueber_die_gruppenargumente_gestartet(monkeypatch):
