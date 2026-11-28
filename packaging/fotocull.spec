@@ -51,16 +51,14 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
-    # Das lokale Modell bleibt draussen: mlx-vlm zieht torch und transformers
-    # nach, das Bundle waere mehrere Gigabyte gross. `backends.available()`
-    # faengt den fehlenden Import ab, die App bietet `fastvlm` dann schlicht
-    # nicht an. Die Modelle der Messung (torch, pyiqa, ...) installiert die App
-    # auf Wunsch selbst in eine Laufzeit unter ~/.fotocull/runtime (installer.py);
-    # sie gehoeren nicht ins Bundle und bleiben hier ausgeschlossen.
+    # torch und Freunde bleiben draussen, das Bundle waere mehrere Gigabyte gross. Die
+    # Modelle der Messung (torch, pyiqa, onnxruntime, rawpy, ...) installiert die App auf
+    # Wunsch selbst in eine Laufzeit unter ~/.fotocull/runtime (installer.py); sie
+    # gehoeren nicht ins Bundle und bleiben hier ausgeschlossen.
     excludes=["tkinter", "pytest", "PyInstaller", "py2app", "numpy.tests",
               "mlx", "mlx_vlm", "torch", "timm", "transformers", "llguidance",
               # Das Extra `lokal`: auch wenn der Bau-venv es hat, kommt es nicht ins Bundle.
-              "torchvision", "pyiqa", "insightface", "onnxruntime", "kornia", "einops", "cv2"],
+              "torchvision", "pyiqa", "insightface", "onnxruntime", "kornia", "einops", "cv2", "rawpy"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

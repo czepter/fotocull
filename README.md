@@ -5,17 +5,29 @@ werden ein Vorschlag für 20–40 Highlights und einer für 400–700 Bilder der
 Vollauswahl. Das Ergebnis landet als XMP-Sidecar neben den Raws, sodass
 Lightroom es beim Import übernimmt.
 
-Entwurf: [docs/superpowers/specs/2026-08-30-fotocull-design.md](docs/superpowers/specs/2026-08-30-fotocull-design.md),
-Oberfläche: [docs/superpowers/specs/2026-08-30-fotocull-ui-flow.md](docs/superpowers/specs/2026-08-30-fotocull-ui-flow.md).
+**fotocull läuft ganz auf diesem Rechner**, wie [Facet](https://github.com/ncoevoet/facet):
+kein Konto, kein Schlüssel, kein Netz nach der Installation der Modelle. Bewertet wird
+mit Modellen, die auf den Bildern selbst rechnen (Ästhetik, offene Augen, Alter der
+Gesichter) und mit Texten, die gegen die Bildvektoren gehalten werden (Gefühl, Moment,
+Rolle, Tags). Ausgewählt wird im Code, nachvollziehbar.
+
+Maßgeblich: [docs/superpowers/specs/2026-11-28-lokale-modelle.md](docs/superpowers/specs/2026-11-28-lokale-modelle.md).
+Der frühere Entwurf ([2026-08-30](docs/superpowers/specs/2026-08-30-fotocull-design.md))
+bleibt als Geschichte stehen; die Oberfläche beschreibt
+[2026-08-30-fotocull-ui-flow.md](docs/superpowers/specs/2026-08-30-fotocull-ui-flow.md).
 
 ## Installation
 
+Als App (DMG): öffnen, einen Ordner wählen, dann **Einstellungen › Lokale Modelle ›
+Installieren** (siehe unten). Aus dem Quellbaum:
+
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -e '.[api,faces,desktop]'
+python3 -m venv .venv && .venv/bin/pip install -e '.[faces,desktop,lokal]'
 ```
 
 `faces` (Apple Vision) und `desktop` (pywebview) sind optional — ohne sie läuft
-alles weiter, nur ohne Gesichtserkennung beziehungsweise ohne eigenes Fenster.
+alles weiter, nur ohne Gesichtserkennung über Vision beziehungsweise ohne eigenes
+Fenster.
 
 ## Ablauf
 
@@ -31,114 +43,42 @@ fotocull status "/Volumes/foto/2026/08 Viola + Chris Hochzeit"
 `export` ist ohne `--write` ein Probelauf und schreibt nichts. `--list` gibt die
 Dateinamen für das Suchfeld in Lightroom aus — dort **Text → Dateiname →
 „Enthält eines"** benutzen, nicht „Enthält": das verknüpft mit UND und findet
-nichts.
+nichts. `--offline` sperrt nur noch die Installation und die Downloads der Modelle;
+alles andere braucht kein Netz.
 
-## Wer bewertet: API-Schlüssel, das eigene Claude-Abo, oder dieser Rechner
+Die Stufen: **0** Arbeitsbilder, **1** Technik, **1b** Messung (Modelle), **2** Serien,
+**2.5** Vorauswahl (Burst-Regel: offene Augen zuerst, dann nur Bilder, die sich
+unterscheiden), **3** Bewertung (Zero-Shot über die Vektoren: Gefühl, Moment, Rolle,
+Tags, Kinder), **4** Auswahl (Szenen, Quote je Phase, Establisher zuerst, MMR).
 
-Die Stufen 3 und 4 sind die einzigen, die das Netz brauchen — außer beim
-lokalen Modell, das gar nicht erst hinausgeht. Es gibt vier Wege:
+## Arbeitsbilder und der Adobe DNG Converter
 
-| Backend | Anmeldung | Kosten | Tempo |
-|---|---|---|---|
-| `api-batch` | `ANTHROPIC_API_KEY` | ~0,55 $ pro Hochzeit | Minuten bis Stunden |
-| `api` | `ANTHROPIC_API_KEY` | doppelt | sofort |
-| `claude-cli` | die installierte Claude-Anmeldung | kein Rechnungsposten | ~7 s pro Bild |
-| `fastvlm` | keine, rechnet hier | keine | ~4,5 s pro Bild, nur Stufe 3 |
+Modelle und Oberfläche sehen nie das Raw, sondern ein **Arbeitsbild**. Nach dem Öffnen
+eines Ordners wandelt fotocull jedes Raw einmal mit dem **Adobe DNG Converter** in ein
+kleines, verlustbehaftetes DNG (`-lossy -side 1600`) und nimmt dessen von Adobe gerechneten
+Preview. Diese DNGs liegen als Temp-Dateien in `~/.fotocull/<id>/dng/`, **nie im
+Shooting-Ordner**, und sind jederzeit neu zu erzeugen.
 
-`claude-cli` ruft das auf dem Rechner installierte `claude` im
-Nicht-interaktiven Modus auf und benutzt damit die Anmeldung, die dort schon
-liegt — also das Abo statt eines API-Schlüssels.
-
-```bash
-fotocull score "<shoot>" --backend claude-cli
-```
-
-oder dauerhaft in `<shoot>/fotocull.toml` beziehungsweise
-`~/.config/fotocull/fotocull.toml`:
-
-```toml
-[score]
-backend = "claude-cli"
-cli_model = "haiku"
-cli_batch = 6      # Bilder pro Aufruf
-cli_workers = 3    # gleichzeitige Aufrufe
-```
-
-Ohne Angabe gilt `auto`: mit gesetztem `ANTHROPIC_API_KEY` die Batch-API, sonst
-die installierte Claude-Umgebung.
-
-Was beim Abo-Weg anders ist:
-
-- **Kein Batch.** Die Batch-API gibt es nur über einen API-Schlüssel. Gemessen
-  am 2026-08-30 mit Claude Code 2.1.251: ein Bild pro Aufruf 10,5 s, sechs
-  Bilder pro Aufruf rund 6,7 s je Bild. Der Aufruf trägt rund 23k Cache-Token
-  Grundlast, unabhängig von der Zahl der Bilder — deshalb bündelt fotocull.
-  Für 1000 Repräsentanten bei drei gleichzeitigen Aufrufen sind das etwa
-  40 Minuten.
-- **Die Auswahl (Stufe 4) läuft ohne Bilder.** 150 Bilder in einer
-  CLI-Sitzung sprengen das Fenster; das Modell bekommt stattdessen die
-  Bewertungen, Phasen, Uhrzeiten und Begründungen aus Stufe 3 als Text. Beim
-  API-Backend gehen die Bilder mit.
-- **`fotocull status` weist keine Kosten aus**, sondern „über Abo, keine
-  Rechnung". Die Token stehen trotzdem da.
-- **Der API-Schlüssel wird bewusst aus der Umgebung des Unterprozesses
-  entfernt**, damit nicht doch der Schlüssel zahlt.
-
-## Lokal bewerten mit Apples FastVLM
-
-`fastvlm` rechnet Stufe 3 auf diesem Rechner. Kein Schlüssel, keine Rechnung,
-und kein Bild verlässt das Gerät. Es ist ein Modell von Apple, das über MLX auf
-der Apple-Silicon-GPU läuft.
-
-```bash
-pip install -e '.[local]'
-python -m mlx_vlm convert --hf-path apple/FastVLM-7B -q --q-bits 4 \
-  --mlx-path ~/Library/Caches/fotocull/models/FastVLM-7B-4bit
-fotocull score "<shoot>" --backend fastvlm
-```
-
-Das Umwandeln lädt einmalig rund 15 GB und legt 4,3 GB im Cache ab. Danach
-findet fotocull das Modell selbst, und die Oberfläche bietet `fastvlm` als
-vierte Möglichkeit an. Wer weniger Platz oder RAM hat, nimmt
-`apple/FastVLM-1.5B` ohne `-q` (3,2 GB, 3 s pro Bild) und trägt den Ordnernamen
-ein:
-
-```toml
-[score]
-backend = "fastvlm"
-local_model = "FastVLM-7B-4bit"   # Ordnername, Pfad, oder Kennung bei Hugging Face
-```
-
-Was dabei anders ist:
-
-- **Die Antwort wird beim Erzeugen auf das Schema gezwungen** (llguidance).
-  Ohne diesen Zwang schreibt ein Modell dieser Größe Fließtext statt JSON —
-  gemessen an FastVLM-1.5B waren vier von fünf Antworten Prosa. Mit Zwang
-  waren es acht von acht gültige Objekte, bei beiden Größen.
-- **Nur Stufe 3.** Die Highlight-Folge braucht ein Modell, das den ganzen Tag
-  als Erzählung sieht. Stufe 4 läuft weiter über `api` oder `claude-cli`.
-- **Das Urteil ist deutlich gröber als Haiku.** Gemessen an acht Bildern eines
-  Standesamts: die Werte streuen brauchbar (`emotion` 4–6, `composition` 7–9),
-  aber die Tags raten mit — `hug` für ein Paar, das nebeneinander steht. Die
-  Begründung kommt trotz deutscher Anweisung meist auf Englisch. Als
-  Vorsortierung ohne Netz taugt das, als Ersatz für die Cloud nicht.
-- **`auto` wählt es nie von selbst.** Sonst bewertet das kleine Modell eine
-  ganze Hochzeit, nur weil gerade kein Schlüssel gesetzt war. `fastvlm` muss
-  ausdrücklich gewählt werden.
-- **`--offline` blockiert es nicht**, denn es geht nicht ins Netz. Alle anderen
-  Backends bleiben unter `--offline` gesperrt.
-
-`--offline` lässt jeden Netzaufruf fehlschlagen, statt ihn still zu tun. Die
-Stufen 0–2 laufen ohnehin vollständig lokal und sind für sich brauchbar: wer
-`score` und `select` nicht aufruft, bekommt eine rein technische Vorauswahl
-ohne jede Datenübertragung.
+- **Das erste Öffnen einer Hochzeit dauert länger**: der Converter liest jedes Raw ganz
+  (rund 50 MB je Datei, über SMB spürbar), der frühere Weg nur den Preview. Dafür
+  bekommt fotocull Adobes Farbrendering und ein einheitliches Format für ARW, CR2, CR3
+  und DNG. Danach ist alles Zwischengespeichertes; ein zweiter Lauf wandelt nur, was neu
+  oder geändert ist. Wie lange es je Datei dauert, ist hier nicht gemessen (kein Converter
+  auf Linux).
+- **Ohne Converter** nimmt fotocull den eingebetteten Preview des Raws, mit Anmerkung.
+  Ist der Converter später da, wertet der nächste Lauf diese Bilder auf und misst sie neu;
+  Entscheidungen von Hand bleiben.
+- Unter macOS und Windows findet fotocull den Converter am üblichen Ort; unter Linux gibt
+  es keinen, ein Pfad in `dng.converter` (etwa ein wine-Aufruf) geht trotzdem. Die Karte
+  „Lokale Modelle“ zeigt „gefunden“ oder „fehlt“ und öffnet Adobes Download-Seite im
+  Browser; Adobes Installer lädt und startet fotocull nicht selbst.
 
 ## Lokale Modelle messen: Aufnahme für Aufnahme, ohne Netz
 
 Stufe 1b misst mit Modellen aus [Facet](https://github.com/ncoevoet/facet) (MIT),
 was Laplacian und pHash nicht sehen: Ästhetik, Bildaufbau, technische Qualität,
-offene Augen, Schärfe auf dem Motiv, Ähnlichkeit. Gemessen wird auf dem Preview,
-nie auf dem Raw. Ein Modell läuft nach dem anderen über alle Bilder und wird
+offene Augen, das Alter der Gesichter, Schärfe auf dem Motiv, Ähnlichkeit. Gemessen wird
+auf dem Arbeitsbild, nie auf dem Raw. Ein Modell läuft nach dem anderen über alle Bilder und wird
 danach entladen; ein Abbruch wirft keinen Durchgang weg, ein zweiter Lauf misst
 nur, was fehlt.
 
@@ -164,14 +104,15 @@ Gemessen wird dann in einem Unterprozess der Laufzeit; die Oberfläche merkt dav
 nichts. Der Weg über die Kommandozeile bleibt für Entwickler:
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -e '.[api,faces,desktop,lokal]'
+python3 -m venv .venv && .venv/bin/pip install -e '.[faces,desktop,lokal]'
 fotocull models --download      # Gewichte vorab laden, rund 7,5 GB
 fotocull models                 # Rechenwerk, Pakete, Gewichte, Lizenzen
 fotocull bench "<shoot>"        # Millisekunden je Bild und Durchgang auf diesem Rechner
 ```
 
-Das Extra `lokal` zieht torch, transformers, pyiqa, insightface, onnxruntime und
-Zubehör. Sind die Modelle da (Pakete oder Laufzeit), läuft die Messung im Scan mit (`measure.enabled =
+Das Extra `lokal` zieht torch, transformers, pyiqa, onnxruntime, rawpy und Zubehör. Das
+Paket `insightface` gehört **nicht** dazu (kein Rad für macOS arm64, braucht einen
+Compiler): fotocull rechnet die drei ONNX-Dateien aus `buffalo_l` selbst. Sind die Modelle da (Pakete oder Laufzeit), läuft die Messung im Scan mit (`measure.enabled =
 "auto"`). Fehlen Gewichte, wird der Durchgang mit einem Hinweis übersprungen;
 geladen wird nur ausdrücklich, mit `fotocull models --download` oder
 `fotocull measure --download`, nie still mitten im Scan.
@@ -184,7 +125,7 @@ fragt beim ersten Öffnen eines Ordners, auf der Kommandozeile setzt
 
 | | Durchgänge | Wertung | Serien | Highlights |
 |---|---|---|---|---|
-| **Hochzeit** | Gesichter, Gesichtsqualität, Motiv, Ästhetik, Qualität, Vektor | `0,35 emotion + 0,25 moment + 0,15 composition + 0,25 messung` | Zeit und Hash, dazu Vektor | Claude |
+| **Hochzeit** | Gesichter, Gesichtsqualität, Motiv, Ästhetik, Qualität, Vektor | `0,35 emotion + 0,25 moment + 0,15 composition + 0,25 messung` | Zeit und Hash, dazu Vektor | Szenen, Quote je Phase, Establisher zuerst, MMR, höchstens eins je Szene; Folge nach Aufnahmezeit |
 | **Portrait** | Gesichter, Gesichtsqualität, Ästhetik, Qualität, Bildaufbau, Vektor | Ästhetik, Augenschärfe, Gesichtsqualität, Bildaufbau, Qualität, Kontrast, Belichtung | Posen, bis zu `max_picks` je Serie nach Wertung | Wertung mit Vielfalt (MMR), ohne Modell |
 | **Landschaft** | Motiv, Ästhetik, Qualität, Bildaufbau, Vektor | Ästhetik, Dynamikumfang, Bildaufbau, Qualität, Motivschärfe, Kontrast | Belichtungsreihen; Vertreter ist der größte Dynamikumfang ohne ausgefressene Lichter | wie Portrait |
 
@@ -200,10 +141,15 @@ Highlight und kommt in die Vollauswahl nur, wenn seine Serie nichts anderes hat.
 In der Landschaft gibt es kein „kein Gesicht“. Was du von Hand entschieden hast,
 überlebt jeden erneuten Lauf der Stufen 1b bis 4.
 
-Für Portrait und Landschaft gibt es das Backend `lokal` (Stufe 3): es liest die
-Messung und rechnet ohne Modellaufruf, auch unter `--offline`. `auto` nimmt es
-dort, sobald gemessen wurde, bei der Hochzeit nie: ohne Sprachmodell fehlen
-Emotion, Moment, Rolle und Kinder im Bild.
+**Stufe 3 für alle Arbeitsweisen, ohne Modellaufruf** (`zeroshot.py`): Texte werden einmal
+mit dem SigLIP-2-Textturm eingebettet, auf der Platte zwischengespeichert (Schlüssel:
+Modell und Hash der Prompts) und gegen die gespeicherten Bildvektoren gehalten, kalibriert
+wie SigLIP selbst, mit Sigmoid und `logit_scale`/`logit_bias`. Daraus entstehen **Gefühl**
+und **Moment** (Kontrast gegen Neutral, im Shooting auf 0–10 gerankt; ohne Gesicht ist das
+Gefühl 0), die **Rolle** (Establisher, Anker, Detail, Klammer, mit den Messwerten
+verknüpft), bis zu drei **Tags** und **Kinder**: das Alter jedes Gesichts aus dem Modell
+`genderage`, ein Zero-Shot-Prompt als zweites Signal, wenn das Kind wegschaut; im Zweifel
+„Kind“.
 
 Mit den Vektoren kommen zwei Dinge in die Oberfläche: das Suchfeld
 (`GET /api/search?q=ringtausch`) und „Ähnliche“ (`GET /api/images/{id}/similar`)
@@ -211,7 +157,7 @@ im Einzelbild. Das Textmodell bleibt nach der ersten Suche geladen.
 
 ### Lizenz der Gewichte
 
-fotocull ist für den eigenen Gebrauch. Die Gewichte von InsightFace (Gesichter),
+fotocull ist für den eigenen Gebrauch. Die Gewichte von InsightFace (Gesichter und Alter),
 TOPIQ (Gesichtsqualität, Ästhetik) und LIQE (Qualität) sind **nur
 nicht-kommerziell** nutzbar, die von SAMP-Net (Bildaufbau) sind lizenzrechtlich
 ungeklärt. Wer fotocull oder seine Ergebnisse in ein verkauftes Produkt
@@ -221,14 +167,14 @@ Lizenz jedes Modells: [THIRD_PARTY.md](THIRD_PARTY.md), oder `fotocull models`.
 ### Auf dem Mac (M3) und auf der CPU
 
 Die torch-Durchgänge (Motiv, Ästhetik, Qualität, Bildaufbau, Vektor) rechnen auf
-`mps`. **Die Gesichter laufen auch auf dem Mac auf der CPU**: InsightFace zwingt
-seine ONNX-Sitzungen dort ohnehin auf die CPU, CoreML kommt nicht zum Einsatz
-(CUDA, wo vorhanden). `FOTOCULL_DEVICE=cpu` erzwingt die CPU für alles. Es ist immer nur ein Modell
+`mps`. **Die Gesichter laufen auch auf dem Mac auf der CPU**: CoreML kommt für den
+Detektor nicht zum Einsatz (CUDA, wo vorhanden). `FOTOCULL_DEVICE=cpu` erzwingt die CPU für alles. Es ist immer nur ein Modell
 geladen, deshalb reichen 18 GB gemeinsamer Speicher für jedes einzeln. Zahlen für
 den Mac stehen noch aus, `fotocull bench` misst sie dort.
 
-Gemessen auf **einer Linux-CPU mit 12 Kernen, ohne GPU** (Previews mit 1616 px,
-6 Bilder, nach einem Anlaufbild):
+Gemessen auf **einer Linux-CPU mit 12 Kernen, ohne GPU** (Arbeitsbilder mit 1616 px,
+6 Bilder, nach einem Anlaufbild; die Gesichter rechnen seitdem ohne das Paket, die Zahl
+von 272 ms stammt noch von früher):
 
 | Durchgang | ms je Bild | 3000 Bilder |
 |---|---|---|
@@ -254,7 +200,7 @@ Motiv für die Motivschärfe; wer es auf der CPU nicht abwarten will, lässt es 
 Das DMG bleibt schlank und ohne torch (PyInstaller schließt es mit Absicht aus).
 Die Modelle kommen aus der App selbst, siehe „Installieren aus der App“. Die
 `.py`-Quellen von fotocull liegen als Daten im Bundle (`fotocull-src`), damit der
-Worker der Laufzeit sie findet.
+Worker der Laufzeit sie findet. rawpy gehört zur Laufzeit.
 
 ## Oberfläche
 
@@ -279,8 +225,8 @@ packaging/build-dmg.sh
 
 Erzeugt `packaging/dist/fotocull.app` und daraus
 `packaging/dist/fotocull-0.1.0.dmg` (~33 MB). Die App bringt Python, Pillow,
-numpy, den Server und die Oberfläche mit; das installierte `claude` braucht sie
-weiterhin von außen, wenn über das Abo bewertet werden soll.
+numpy, den Server und die Oberfläche mit. Die Modelle installiert sie auf Wunsch selbst
+(siehe oben).
 
 Gebaut wird mit PyInstaller statt py2app, weil dessen Hooks für pyobjc,
 pywebview und uvicorn mitkommen — und genau daran hängt dieses Bundle.

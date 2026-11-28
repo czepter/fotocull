@@ -55,30 +55,62 @@ ein Test es merkt. Der Gewinn auf dem M3 liegt woanders:
 - **Messen statt schätzen:** `fotocull bench <shoot>` misst je Durchgang
   Millisekunden pro Bild auf dem Rechner, auf dem es läuft.
 
-## 3. Pixelquelle: vorgerenderte Sidecars statt Raw
+## 3. Arbeitsbilder: DNG-Sidecars mit dem Adobe DNG Converter
 
-Facet entwickelt volle Raws. fotocull **dekodiert nie Sensordaten**: die Modelle
-und die Oberfläche sehen einen fertig gerenderten JPEG-Preview.
+Facet entwickelt volle Raws. fotocull **dekodiert nie Sensordaten**: die Modelle und die
+Oberfläche sehen ein fertig gerendertes Arbeitsbild, und das Raw wird nur einmal gelesen.
 
-**Paarung.** Ein Raw (ARW, CR2, CR3) und eine Datei gleichen Namens (ohne
-Beachtung der Groß-/Kleinschreibung) mit der Endung `.JPG`, `.JPEG`, `.HEIC` oder
-`.DNG` im selben Ordner, oder in einem der Ordner aus `index.sidecar_folders`
-(Namen relativ, gesucht neben dem Ordner des Raws und unterhalb der Shooting-
-Wurzel; Vorgabe leer = nur derselbe Ordner), sind **ein Bild**. Das Raw ist der
-Master: `rel_path`, Entscheidungen und XMP bleiben am Raw. Ein DNG ohne Raw-Partner
-bleibt ein Master, ebenso ein Shooting nur aus JPEGs. Gepaart wird in beide
-Richtungen.
+**Ablauf.** Sobald ein Ordner gewählt ist, wandelt fotocull jedes Raw (ARW, CR2, CR3, DNG)
+mit dem **Adobe DNG Converter** in ein **verkleinertes, verlustbehaftetes DNG**
+(`-lossy -side 1600`, konfigurierbar mit `dng.side_px`; kleiner ist schneller). Diese
+DNG-Sidecars sind Temp-Dateien im Cache des Shootings (`~/.fotocull/<id>/dng/`), nie im
+Shooting-Ordner und nie etwas, das der Benutzer sieht. („Sidecar“ heißt in diesem Abschnitt
+immer dieses DNG; die XMP-Sidecars des Exports sind etwas anderes.) Das Arbeitsbild ist der
+**von Adobe gerechnete JPEG-Preview** in diesem DNG (`-p2`, volle Größe in der reduzierten
+Auflösung), gelesen mit dem vorhandenen TIFF/DNG-Parser, nach EXIF gedreht und auf
+`index.preview_px` (1536) lange Kante begrenzt, als JPEG q90 in `previews/`. Hat das DNG
+keinen brauchbaren Preview, rechnet **rawpy** das kleine DNG (nur wenn installiert).
 
-**Quelle des Previews**, in dieser Reihenfolge: JPEG/HEIC-Sidecar, dann der
-eingebettete Preview eines DNG-Sidecars (das größte JPEG darin), dann der
-eingebettete Preview des Raws. Der Cache bekommt jedes Bild auf eine lange Kante von
-`index.preview_px` (2048) skaliert und nach EXIF gedreht; Sonys 1616-px-Previews
-bleiben, wie sie sind. `image.preview_source` hält die Quelle fest
-(`sidecar-jpeg`, `sidecar-dng`, `embedded`), `image.sidecar_path` den Pfad. Eine
-neu hinzugekommene oder geänderte Sidecar-Datei (mtime, Größe) lässt beim nächsten
-Einlesen den Preview neu entstehen und verwirft Messung und Vektor dieses Bildes.
-HEIC braucht das optionale pillow-heif; ohne es wird die Datei mit Anmerkung
-übergangen.
+**Aufruf.** `<Converter> -lossy -side <px> -p2 -fl -mp -d <Ausgabeordner> <Raw> ...`, viele
+Dateien je Aufruf (der Start kostet einmal je Aufruf; `dng.batch`). `-mp` verarbeitet
+mehrere Dateien gleichzeitig und hält die Kerne schon beschäftigt, darum laufen die
+Aufrufe hintereinander. Der Converter benennt die Ausgabe nach dem Raw ohne Endung: ein
+Aufruf enthält deshalb nie zwei gleiche Namen (dieselbe Dateinummer in zwei
+Unterordnern), und jedes Ergebnis wird unter einem Namen aus dem Hash des Pfads im
+Shooting abgelegt. Als fertig gilt, was als Datei dasteht, nicht der Exit-Code (der
+Converter meldet Fehler still). Ein Abbruch beendet den Converter samt Kindprozessen.
+Die Flags stehen in Adobes „DNG Converter Command Line“; das PDF ließ sich nicht abrufen,
+`-fl`, `-mp`, `-d`, `-lossy`, `-p2` stehen in dokumentierten Beispielen, `-side` in
+Berichten von Anwendern.
+
+**Wo er liegt.** macOS `/Applications/Adobe DNG Converter.app/Contents/MacOS/Adobe DNG
+Converter`, Windows `C:\Program Files\Adobe\Adobe DNG Converter\Adobe DNG Converter.exe`,
+oder der Pfad aus `dng.converter`. Unter Linux gibt es keinen; ein eingestellter Pfad (etwa
+ein wine-Aufruf) gilt wie jeder andere. fotocull lädt und startet Adobes Installer nicht
+selbst (er braucht Administratorrechte und Adobes Bedingungen); die Karte „Lokale
+Modelle“ zeigt „gefunden“ oder „fehlt“ und öffnet Adobes Seite im Browser.
+
+**Ohne Converter** nimmt fotocull den eingebetteten Preview des Raws, mit Anmerkung
+(`image.preview_source = 'embedded'`; mit Converter `'adobe-dng'`). Ein späterer Lauf nach
+der Installation des Converters wertet diese Bilder auf und verwirft ihre Technik,
+Messung, Vektoren und Bewertung (Entscheidungen von Hand bleiben). Idempotent: ein Raw,
+dessen Arbeitsbild im Cache liegt und das sich nicht geändert hat (Größe, Zeit), wird
+übersprungen.
+
+**Kosten, ehrlich.** Der Converter muss jedes Raw ganz lesen (rund 50 MB je Datei, über
+SMB spürbar), der alte Weg las nur den Preview. Das erste Öffnen einer Hochzeit dauert
+deshalb länger, einmal. Dafür bekommt fotocull Adobes Farbrendering und ein einheitliches
+Format für ARW, CR2, CR3 und DNG. Die Zeit je Datei ließ sich hier nicht messen (kein
+Converter auf Linux).
+
+**Lage.** Adobe rechnet die Previews aufrecht, das DNG behält die Lage des Raws im IFD0.
+Ist sie eine Vierteldrehung und der Preview quer, wird sie noch angewandt; ist er schon
+hochkant, nicht. Die Drehung steckt danach im Bild, `image.orientation` steht auf 1.
+(Angenommen nach Adobes Verhalten, an einem echten Converter noch nicht geprüft.)
+
+**Öffnen und Messen.** Beim Öffnen eines Ordners startet Stufe 0 von selbst, mit
+Fortschritt je Datei, danach die Messung, wenn die Modelle installiert sind. Nicht in der
+Weiche und nicht im Schnellweg: dort beginnt der gewählte Auftrag selbst mit dem Einlesen.
 
 ## 4. Was aus Facet kommt
 
@@ -91,7 +123,7 @@ HEIC braucht das optionale pillow-heif; ohne es wird die Datei mit Anmerkung
 | `quality` | LIQE (pyiqa) | torch | technische Qualität 1..5 | nur nicht-kommerziell |
 | `composition` | SAMP-Net | torch | Bildaufbau | unklar |
 | `embedding` | SigLIP 2 so400m NaFlex | torch | 1152-d-Vektor | Apache-2.0 |
-| `vlm_tags` (optional) | Qwen3.5-2B | torch | Tags, Rolle, Kinder aus dem Bild | Apache-2.0 |
+| `vlm_tags` (optional, **noch nicht umgesetzt**) | Qwen3.5-2B | torch | Tags, Rolle, Kinder aus dem Bild | Apache-2.0 |
 
 Dazu ohne Modell: **Dynamikumfang** und **Kontrast** (numpy auf dem Preview).
 
@@ -108,7 +140,7 @@ Identifikation), Karten, Kapseln, Alben. Gewichte und Lizenzen: `THIRD_PARTY.md`
 ## 5. Pipeline
 
 ```
-Stufe 0   Index          Paarung Raw + Sidecar, Preview auf 2048 px
+Stufe 0   Index          Arbeitsbilder aus DNG-Sidecars (Adobe DNG Converter), 1536 px
 Stufe 1   Technik        Laplacian, Belichtung, Apple Vision, pHash
 Stufe 1b  Messung        lokale Modelle, je nach Arbeitsweise
 Stufe 2   Serien         Zeit + pHash, dazu Zeit + Kosinus
@@ -180,7 +212,7 @@ Textmodell lädt also nur beim ersten Mal. Kein weiterer Bilddurchlauf.
 - Ergebnis in die Spalten der Tabelle `score` (`emotion`, `moment`, `role`, `tags`,
   `minors`); `model` ist `siglip2-zeroshot@<Hash der Prompts>`. `composition` bleibt
   der Bildaufbau aus SAMP-Net.
-- **Optional `vlm_tags`**: ein kleines Sprachmodell (Qwen3.5-2B) beschreibt jedes Bild
+- **Optional `vlm_tags`** (Entwurf, nicht gebaut): ein kleines Sprachmodell (Qwen3.5-2B) beschreibt jedes Bild
   im Schema aus TAGS, Rolle und Minderjährigen. Vorgabe aus; ein Extra-Download in der
   Installationskarte. Liegt es vor, gehen seine Tags, Rolle und Minderjährigen vor, und
   Minderjährige verknüpft ein ODER mit dem Zero-Shot.
@@ -245,8 +277,8 @@ fotocull ui "<shoot>" --desktop
 ```
 
 Das Extra `lokal` zieht torch, torchvision, transformers, pyiqa, onnxruntime,
-opencv-python-headless, timm, einops, kornia und pillow-heif (optional). Das
-Paket `insightface` ist **nicht** mehr dabei. Das DMG bleibt schlank und ohne torch
+opencv-python-headless, timm, einops, kornia und rawpy (der Rückfall für DNG ohne
+Preview). Das Paket `insightface` ist **nicht** mehr dabei. Das DMG bleibt schlank und ohne torch
 (PyInstaller schließt es mit Absicht aus). Die Modelle kommen aus der App selbst:
 
 ### Installation in der App
@@ -328,8 +360,9 @@ was still falsch sein kann:
 - Perzentilrang unabhängig von der Skala; fehlendes Maß legt sein Gewicht um
 - Embedding-Regel nur innerhalb von `scene_seconds`; Burst-Regel behält nur sich
   unterscheidende Bilder
-- ARW + DNG ist ein Bild, ARW + JPG nimmt das JPG, ein neues Sidecar misst neu,
-  eine Entscheidung am ARW überlebt den Wechsel
+- Arbeitsbilder: Converter in Stapeln und kollisionsfrei benannt, idempotent, abbrechbar;
+  ohne Converter der eingebettete Preview mit Anmerkung; ein später installierter Converter
+  wertet auf und verwirft die Messung; nichts im Shooting-Ordner; Entscheidungen am Raw bleiben
 - Zero-Shot: Kalibrierung mit Sigmoid, Cache nach Prompt-Hash, „kein Gesicht ist 0“,
   Minderjährige im Zweifel wahr
 - Highlights: eines je Szene, Quote je Phase, Establisher zuerst, Folge nach Zeit
