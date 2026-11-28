@@ -26,7 +26,6 @@ from fotocull import runtime
 pytestmark = pytest.mark.network
 
 MEASURE = Path(__file__).parent.parent / "fotocull" / "measure"
-INTEL = (MEASURE / "requirements-lokal-macos-x86_64.txt", MEASURE / "overrides-lokal-macos-x86_64.txt")
 NORMAL = (MEASURE / "requirements-lokal.txt", MEASURE / "overrides-lokal.txt")
 
 
@@ -74,7 +73,6 @@ def compile_uv(tmp_path_factory):
 
 # (Name, Dateien, Plattform, torch-Backend, macOS-Mindestversion, Tag von torch)
 FAELLE = [
-    ("intel-mac", INTEL, "x86_64-apple-darwin", None, "13.0", None),
     ("apple-silicon-macos15", NORMAL, "aarch64-apple-darwin", None, "15.0", None),
     ("linux-cpu", NORMAL, "x86_64-unknown-linux-gnu", "cpu", None, "+cpu"),
     ("linux-cu132", NORMAL, "x86_64-unknown-linux-gnu", "cu132", None, "+cu132"),
@@ -96,11 +94,6 @@ def test_die_requirements_loesen_sich_zu_fertigen_raedern_auf(compile_uv, name, 
     # Ohne --no-build darf nichts anderes herauskommen: sonst ist die neueste Fassung eines
     # mitgezogenen Pakets hier nur Quelltext, und ihm fehlt ein Pin.
     assert compile_uv(files, platform, backend, False, macos) == wheels
-
-
-def test_der_intel_satz_pinnt_die_pakete_ohne_rad_fuer_macos_x86_64(compile_uv):
-    wheels = compile_uv(INTEL, "x86_64-apple-darwin", None, True, "13.0")
-    assert (wheels["llvmlite"], wheels["numba"], wheels["sentencepiece"]) == ("0.45.1", "0.62.1", "0.2.2")
 
 
 def test_apple_silicon_unter_macos_14_findet_kein_opencv_rad(compile_uv):

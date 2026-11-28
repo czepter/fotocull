@@ -227,13 +227,12 @@ Motiv für die Motivschärfe; wer es auf der CPU nicht abwarten will, lässt es 
 
 ### Plattformen und Rechenwerk
 
-fotocull gibt es als Paket für vier Systeme. Die Pakete bringen kein torch mit; die Modelle
+fotocull gibt es als Paket für drei Systeme. Die Pakete bringen kein torch mit; die Modelle
 installiert die App danach selbst (siehe oben) und wählt dabei den Paketsatz.
 
 | Paket | Rechenwerk der Modelle |
 |---|---|
 | macOS Apple Silicon (`fotocull-<version>-macos-arm64.dmg`) | Metal (MPS) |
-| macOS Intel (`fotocull-<version>-macos-x86_64.dmg`) | Prozessor; Metal nur mit einer dafür unterstützten AMD-Karte |
 | Windows x64 (`fotocull-<version>-windows-x64.zip`) | NVIDIA CUDA, wenn Karte und Treiber da sind, sonst Prozessor |
 | Linux x64 (`fotocull-<version>-linux-x86_64.tar.gz`) | NVIDIA CUDA, wenn Karte und Treiber da sind, sonst Prozessor |
 
@@ -263,16 +262,12 @@ dem Prozessor.
 **macOS Apple Silicon braucht macOS 15 oder neuer für die Modelle.** Die festgelegten Pakete
 gibt es dort erst ab macOS 14 (torch 2.15, torchvision, onnxruntime) und ab macOS 15 (OpenCV 5.1).
 Auf einem älteren macOS lehnt die Installation vorab ab und sagt es; die App selbst läuft ab
-macOS 13. Der Intel-Mac (älterer Satz) braucht nur macOS 13.
+macOS 13.
 
-**Intel-Mac.** PyTorch veröffentlicht für macOS x86_64 nichts nach torch 2.2.2. Die Laufzeit
-bekommt darum einen eigenen, älteren Satz (`fotocull/measure/requirements-lokal-macos-x86_64.txt`:
-torch 2.2.2, NumPy 1, transformers 4.57, onnxruntime 1.23). Geprüft ist, dass Motiv (BiRefNet),
-Ästhetik, Qualität, Gesichtsqualität, Bildaufbau, Vektor (SigLIP 2) und Gesichter damit
-laufen; die SigLIP-Vektoren sind identisch mit denen des neuen Satzes (Kosinus 1,0). **Nicht verfügbar ist die Bildbeschreibung
-(`vlm_tags`)**: Qwen3.5 braucht transformers ab 5.2 und damit torch ab 2.6. Die Karte
-„Lokale Modelle“ nennt das, die Installation lehnt sie ab, ein Lauf überspringt sie mit
-Hinweis. Auf dem Prozessor ist das Motiv auch hier langsam (siehe oben).
+**Intel-Macs werden nicht unterstützt.** PyTorch veröffentlicht für macOS x86_64 nichts nach
+torch 2.2.2, die festgelegten Modelle brauchen 2.15. Auf einem Intel-Mac lehnt die
+Installation der Modelle vorab ab (`fotocull models` und die Karte „Lokale Modelle“ sagen es
+ebenso); es gibt kein Paket dafür.
 
 **Windows.** `fotocull.exe` ist die Oberfläche (WebView2 des Systems, wie bei Edge). Für
 Kommandozeile und MCP-Server liegt daneben `fotocull-cli.exe`: ein Programm ohne Konsole hat
@@ -367,15 +362,14 @@ HTML.
 ## Als App bauen
 
 ```bash
-packaging/build-dmg.sh [arm64|x86_64]    # macOS; Standard: die Architektur des Rechners
+packaging/build-dmg.sh                   # macOS, nur Apple Silicon
 packaging/build-linux.sh                 # Linux x86_64, tar.gz
 packaging\build-windows.ps1              # Windows x64, zip (PowerShell)
 ```
 
 Gebaut wird je für das System, auf dem das Skript läuft; ein Cross-Build gibt es nicht.
-Für die jeweils andere Mac-Architektur braucht es ein Python dieser Architektur
-(`PYTHON=…`, auf Apple Silicon für Intel mit `arch -x86_64`). Die Workflow-Datei
-`.github/workflows/build.yml` baut alle vier Pakete (von Hand oder mit einem Tag `v*`) und
+Die Workflow-Datei
+`.github/workflows/build.yml` baut alle drei Pakete (von Hand oder mit einem Tag `v*`) und
 hängt sie als Artefakte an den Lauf; sie veröffentlicht nichts.
 
 Erzeugt am Beispiel macOS `packaging/dist/fotocull.app` und daraus

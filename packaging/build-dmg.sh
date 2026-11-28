@@ -1,10 +1,9 @@
 #!/bin/bash
 # Baut fotocull.app und packt sie in ein DMG.
 #
-# Aufruf: build-dmg.sh [arm64|x86_64]   (Standard: die Architektur dieses Rechners)
-# Das DMG heisst fotocull-<version>-macos-<arch>.dmg. PyInstaller baut nur fuer die
-# Architektur seines Python-Interpreters; fuer die andere (Intel auf einem Apple-Silicon-
-# Mac) laeuft dieses Skript unter `arch -x86_64` mit einem x86_64-Python (PYTHON=...).
+# Aufruf: build-dmg.sh
+# Das DMG heisst fotocull-<version>-macos-arm64.dmg. Nur Apple Silicon: Intel-Macs werden
+# nicht unterstuetzt (PyTorch gibt es fuer macOS x86_64 nicht in der benoetigten Fassung).
 #
 # Signieren und Notarisieren fehlen bewusst: beides braucht ein
 # Entwicklerzertifikat. Ohne das zeigt macOS beim ersten Start eine
@@ -14,16 +13,11 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$HERE")"
 PY="${PYTHON:-$ROOT/.venv/bin/python}"
-ARCH="${1:-$(uname -m)}"
-case "$ARCH" in
-  arm64|aarch64) ARCH=arm64 ;;
-  x86_64|x64|intel) ARCH=x86_64 ;;
-  *) echo "!!  Unbekannte Architektur '$ARCH' (arm64 oder x86_64)." >&2; exit 1 ;;
-esac
+ARCH=arm64
 PYARCH="$("$PY" -c 'import platform; print(platform.machine())')"
 if [ "$PYARCH" != "$ARCH" ]; then
-  echo "!!  $PY ist ein $PYARCH-Python, gewuenscht ist $ARCH. Ein Python der passenden" >&2
-  echo "    Architektur nehmen (PYTHON=...), fuer x86_64 auf Apple Silicon mit \`arch -x86_64\`." >&2
+  echo "!!  $PY ist ein $PYARCH-Python. fotocull baut nur fuer Apple Silicon (arm64);" >&2
+  echo "    Intel-Macs werden nicht unterstuetzt." >&2
   exit 1
 fi
 # Der Pfad geht als Argument hinein, nicht in den Python-Text: ein Anfuehrungszeichen im Pfad bricht ihn nicht.
@@ -59,7 +53,7 @@ done
 rm -rf "$MUELL"
 # dist und build ausdruecklich benennen: sonst legt PyInstaller sie relativ
 # zum Aufrufverzeichnis an, und das ist nicht immer dieses hier.
-FOTOCULL_ARCH="$ARCH" "$PY" -m PyInstaller --noconfirm --clean \
+"$PY" -m PyInstaller --noconfirm --clean \
   --distpath "$HERE/dist" --workpath "$HERE/build" "$HERE/fotocull.spec"
 
 echo "==> DMG-Inhalt zusammenstellen"

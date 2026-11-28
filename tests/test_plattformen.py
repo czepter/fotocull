@@ -1,4 +1,4 @@
-"""Plattformen: Intel-Mac, Windows, CUDA. Alles ohne die Hardware, mit vorgetaeuschtem
+"""Plattformen: Windows, CUDA, Intel-Mac (abgelehnt). Alles ohne die Hardware, mit vorgetaeuschtem
 platform.system()/machine() und ohne Netz."""
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from fotocull import app as app_mod
-from fotocull import config, installer, measure, runtime, server
+from fotocull import cli, config, installer, measure, runtime, server
 from fotocull.measure import remote
 
 ROOT = pathlib.Path(__file__).parent.parent
@@ -42,7 +42,6 @@ def rt(monkeypatch):
 
 @pytest.mark.parametrize("system,machine,target", [
     ("Darwin", "arm64", "aarch64-apple-darwin"),
-    ("Darwin", "x86_64", "x86_64-apple-darwin"),
     ("Linux", "x86_64", "x86_64-unknown-linux-gnu"),
     ("Windows", "AMD64", "x86_64-pc-windows-msvc"),
     ("Windows", "x86_64", "x86_64-pc-windows-msvc"),
@@ -50,6 +49,12 @@ def rt(monkeypatch):
 def test_uv_ziel_je_plattform(monkeypatch, system, machine, target):
     pretend(monkeypatch, system, machine)
     assert runtime.uv_target() == target and target in runtime.UV_SHA256
+
+
+def test_intel_mac_hat_kein_uv(monkeypatch):
+    pretend(monkeypatch, "Darwin", "x86_64")
+    assert runtime.uv_target() is None
+    assert not any("apple-darwin" in t and t.startswith("x86_64") for t in runtime.UV_SHA256)
 
 
 def test_windows_auf_arm_hat_kein_geprueftes_uv(monkeypatch):
@@ -196,19 +201,15 @@ def test_kill_group_eines_beendeten_prozesses_tut_nichts(monkeypatch):
 # ------------------------------------------------- Requirements je Plattform
 
 def test_requirements_dateien_je_plattform(monkeypatch):
-    pretend(monkeypatch, "Darwin", "x86_64")
-    assert runtime.requirements_path().name == "requirements-lokal-macos-x86_64.txt"
-    assert runtime.overrides_path().name == "overrides-lokal-macos-x86_64.txt"
-    intel_hash = runtime.requirements_hash()
     for system, machine in (("Darwin", "arm64"), ("Linux", "x86_64"), ("Windows", "AMD64")):
         pretend(monkeypatch, system, machine)
         assert runtime.requirements_path().name == "requirements-lokal.txt"
         assert runtime.overrides_path().name == "overrides-lokal.txt"
-        assert runtime.requirements_hash() != intel_hash
+    assert not list((ROOT / "fotocull/measure").glob("*macos-x86_64*"))
 
 
 def test_der_hash_deckt_die_pins_der_gewaehlten_dateien_ab(monkeypatch, tmp_path):
-    pretend(monkeypatch, "Darwin", "x86_64")
+    pretend(monkeypatch, "Linux", "x86_64")
     req, over = tmp_path / "requirements-x.txt", tmp_path / "overrides-x.txt"
     monkeypatch.setattr(runtime, "requirements_path", lambda: req)
     monkeypatch.setattr(runtime, "overrides_path", lambda: over)
@@ -234,19 +235,9 @@ def test_der_hash_deckt_die_pins_der_gewaehlten_dateien_ab(monkeypatch, tmp_path
 
 def test_der_hash_der_echten_dateien_aendert_sich_nicht_durch_kommentare():
     """Die ausgelieferten Dateien: ein Kommentar mehr darf keine Aktualisierung ausloesen."""
-    lines = runtime._requirement_lines(ROOT / "fotocull/measure/requirements-lokal-macos-x86_64.txt")
+    lines = runtime._requirement_lines(ROOT / "fotocull/measure/requirements-lokal.txt")
     assert lines and all(not ln.startswith("#") for ln in lines)
-    assert "torch==2.2.2" in lines and "sentencepiece==0.2.2" in lines
-
-
-def test_der_intel_satz_ist_gepinnt_und_hat_torch_2_2_mit_numpy_1():
-    text = (ROOT / "fotocull/measure/requirements-lokal-macos-x86_64.txt").read_text("utf-8")
-    pins = dict(ln.split("==") for ln in text.splitlines() if ln and not ln.startswith("#"))
-    assert pins["torch"] == "2.2.2" and pins["torchvision"] == "0.17.2"
-    assert pins["numpy"].startswith("1.") and pins["transformers"].startswith("4.")
-    over = (ROOT / "fotocull/measure/overrides-lokal-macos-x86_64.txt").read_text("utf-8")
-    assert f"transformers=={pins['transformers']}" in over          # pyiqa verlangt >=5
-    assert 'opencv-python ; sys_platform == "never"' in over
+    assert "torch==2.15.0" in lines
 
 
 def test_der_zustand_nennt_das_gemerkte_torch_backend(rt, monkeypatch):
@@ -564,18 +555,14 @@ def test_ohne_probleme_ist_der_hinweis_leer(rt, monkeypatch):
 
 
 def test_mac_bekommt_kein_torch_backend(rt, monkeypatch):
-    for machine in ("arm64", "x86_64"):
-        runtime.remove()
-        cmds = _build(rt, monkeypatch, "Darwin", machine, "", "3.12.3\n2.2.2\n")
-        installs = [c for c in cmds if c[1:3] == ["pip", "install"]]
-        assert installs and all("--torch-backend" not in c for c in installs)
-        want = "requirements-lokal-macos-x86_64.txt" if machine == "x86_64" else "requirements-lokal.txt"
-        assert pathlib.Path(installs[-1][installs[-1].index("-r") + 1]).name == want
-        assert json.loads(runtime.marker_path().read_text())["torch_backend"] == "pypi"
+    cmds = _build(rt, monkeypatch, "Darwin", "arm64", "", "3.12.3\n2.15.0\n")
+    installs = [c for c in cmds if c[1:3] == ["pip", "install"]]
+    assert installs and all("--torch-backend" not in c for c in installs)
+    assert pathlib.Path(installs[-1][installs[-1].index("-r") + 1]).name == "requirements-lokal.txt"
+    assert json.loads(runtime.marker_path().read_text())["torch_backend"] == "pypi"
 
 
-@pytest.mark.parametrize("system,machine", [("Darwin", "arm64"), ("Darwin", "x86_64"),
-                                            ("Linux", "x86_64"), ("Windows", "AMD64")])
+@pytest.mark.parametrize("system,machine", [("Darwin", "arm64"), ("Linux", "x86_64"), ("Windows", "AMD64")])
 def test_jeder_installationsaufruf_nimmt_nur_fertige_raeder(rt, monkeypatch, system, machine):
     """--no-build auf jeder Plattform: fehlt ein Rad, weicht der Aufloeser aus, statt zu bauen."""
     cmds = _build(rt, monkeypatch, system, machine, "torch==2.15.0+cpu\n", "3.12.3\n2.15.0+cpu\n")
@@ -594,8 +581,6 @@ def test_rechenwerk_in_worten_je_plattform(rt, monkeypatch):
     monkeypatch.setattr(measure, "mode", lambda: "runtime")
     pretend(monkeypatch, "Darwin", "arm64")
     assert "Metal" in measure.device_words()
-    pretend(monkeypatch, "Darwin", "x86_64")
-    assert "dem Prozessor" in measure.device_words() and "Metal" not in measure.device_words()
     pretend(monkeypatch, "Linux", "x86_64")
     monkeypatch.setattr(runtime, "state", lambda: {"state": "ready", "torch_backend": "cu132"})
     assert "NVIDIA" in measure.device_words()
@@ -603,80 +588,46 @@ def test_rechenwerk_in_worten_je_plattform(rt, monkeypatch):
     assert "auf dem Prozessor." in measure.device_words()
 
 
-# -------------------------------------------- Intel-Mac: was nicht laeuft
+# -------------------------------------------- Intel-Mac: wird nicht unterstuetzt
 
-def test_bildbeschreibung_ist_auf_dem_intel_mac_nicht_verfuegbar(monkeypatch):
+def test_intel_mac_wird_vorab_abgelehnt(monkeypatch):
     pretend(monkeypatch, "Darwin", "x86_64")
-    assert "Qwen3.5" in measure.REGISTRY["vlm_tags"].unsupported()
-    row = next(r for r in measure.info(config.load()) if r["name"] == "vlm_tags")
-    assert row["unsupported"] and "nicht verfügbar" in row["unsupported"]
-    assert all(not r["unsupported"] for r in measure.info(config.load()) if r["name"] != "vlm_tags")
+    assert runtime.intel_mac()
+    assert "Intel-Macs werden nicht unterstützt" in runtime.install_block()
     for system, machine in (("Darwin", "arm64"), ("Linux", "x86_64"), ("Windows", "AMD64")):
         pretend(monkeypatch, system, machine)
-        assert measure.REGISTRY["vlm_tags"].unsupported() == ""
+        assert not runtime.intel_mac() and runtime.install_block() == ""
 
 
-def test_installation_der_bildbeschreibung_wird_auf_dem_intel_mac_abgelehnt(monkeypatch):
+def test_installation_und_bau_lehnen_den_intel_mac_ab(monkeypatch, rt):
     pretend(monkeypatch, "Darwin", "x86_64")
-    cfg = config.load()
-    with pytest.raises(ValueError, match="nicht verfügbar"):
-        installer.plan(cfg, ["vlm_tags"])
-    # ohne Auswahl: alle ausser den optionalen, also nichts Falsches
-    assert "vlm_tags" not in installer.plan(cfg)["passes"]
+    started = []
+    monkeypatch.setattr(runtime, "ensure_uv", lambda *a, **k: started.append("uv"))
+    with pytest.raises(runtime.InstallError, match="Intel-Macs werden nicht unterstützt"):
+        runtime.build(lambda e: None, threading.Event())
+    # auch wenn schon eine Laufzeit oder die Pakete da waeren: die Installation fragt vorab
+    monkeypatch.setattr(measure, "mode", lambda: "inprocess")
+    with pytest.raises(runtime.InstallError, match="Intel-Macs werden nicht unterstützt"):
+        installer.run(None, config.load(), lambda e: None, threading.Event())
+    assert started == []
 
 
-def test_ein_lauf_ueberspringt_vlm_tags_mit_hinweis_statt_abzustuerzen(previews, monkeypatch):
-    shoot, con, ids = previews
+def test_api_und_cli_nennen_den_intel_mac_als_nicht_unterstuetzt(monkeypatch, capsys):
     pretend(monkeypatch, "Darwin", "x86_64")
-    cfg = config.load(shoot)
-    cfg["measure"]["passes"] = ["vlm_tags"]
-    got, notes = measure.run(shoot, con, cfg, allow_download=False)
-    assert got == 0 and any("vlm_tags übersprungen" in n and "Intel-Mac" in n for n in notes)
+    client = TestClient(server.app)
+    models = client.get("/api/models").json()
+    assert "Intel-Macs werden nicht unterstützt" in models["platform"]["blocked"]
+    res = client.post("/api/models/install", json={"accept_licence": True, "passes": None})
+    assert res.status_code == 400 and "Intel-Macs werden nicht unterstützt" in res.json()["detail"]
+    assert cli.main(["models"]) == 0
+    assert "Intel-Macs werden nicht unterstützt" in capsys.readouterr().out
 
 
-def test_der_zusatz_wird_nicht_in_die_passes_eingeschaltet(monkeypatch):
+def test_der_zusatz_bleibt_in_den_passes_wenn_eingeschaltet(monkeypatch):
     cfg = config.load()
     cfg["measure"]["vlm_tags"] = True
     pretend(monkeypatch, "Linux", "x86_64")
     assert "vlm_tags" in measure.passes_for("hochzeit", cfg)
-    pretend(monkeypatch, "Darwin", "x86_64")
-    assert "vlm_tags" not in measure.passes_for("hochzeit", cfg)
-
-
-def test_api_nennt_plattform_und_lehnt_den_schalter_auf_dem_intel_mac_ab(monkeypatch):
-    pretend(monkeypatch, "Darwin", "x86_64")
-    client = TestClient(server.app)
-    models = client.get("/api/models").json()
-    assert models["platform"]["intel_mac"] and "torch 2.2" in models["platform"]["note"]
-    vlm = next(p for p in models["passes"] if p["name"] == "vlm_tags")
-    assert vlm["unsupported"]
-    assert client.post("/api/models/vlm", json={"enabled": True}).status_code == 400
-    pretend(monkeypatch, "Linux", "x86_64")
-    assert client.get("/api/models").json()["platform"]["note"] == ""
-
-
-def test_torch_2_2_bekommt_die_kleine_nachruestung_fuer_den_bildprozessor():
-    from fotocull.measure import embedding
-
-    class Compiler:
-        pass
-
-    class Torch:
-        compiler = Compiler()
-
-    embedding._torch_compat(Torch)
-    assert Torch.compiler.is_compiling() is False
-    called = []
-
-    class Neu:
-        class compiler:
-            @staticmethod
-            def is_compiling():
-                called.append(1)
-                return True
-
-    embedding._torch_compat(Neu)
-    assert Neu.compiler.is_compiling() is True            # ein vorhandenes bleibt, wie es ist
 
 
 # ------------------------------------------------- Fenster oder Browser
@@ -1017,19 +968,19 @@ def test_die_konsolen_exe_zeigt_ohne_argumente_die_hilfe(monkeypatch):
 
 def test_die_spec_ist_plattformuebergreifend():
     spec = (ROOT / "packaging" / "fotocull.spec").read_text("utf-8")
-    assert "FOTOCULL_ARCH" in spec and "target_arch=ARCH" in spec
+    assert "FOTOCULL_ARCH" not in spec and "target_arch" not in spec and "x86_64" not in spec
     assert spec.count("BUNDLE(") == 1 and "\nif MAC:\n    app = BUNDLE(" in spec      # nur auf macOS
     assert 'name="fotocull-cli"' in spec and "console=True" in spec
     assert '"objc"' in spec.split("if MAC:")[1].split("if WINDOWS")[0]       # pyobjc nur auf dem Mac
     for name in ("torch", "transformers", "onnxruntime"):
         assert f'"{name}"' in spec.split("excludes=")[1]
-    for datei in ("requirements-lokal-macos-x86_64.txt", "overrides-lokal-macos-x86_64.txt"):
+    for datei in ("requirements-lokal.txt", "overrides-lokal.txt"):
         assert datei in spec
 
 
 def test_die_bauskripte_benennen_ihre_artefakte():
     dmg = (ROOT / "packaging/build-dmg.sh").read_text("utf-8")
-    assert "fotocull-$VERSION-macos-$ARCH.dmg" in dmg and 'FOTOCULL_ARCH="$ARCH"' in dmg
+    assert "fotocull-$VERSION-macos-$ARCH.dmg" in dmg and "FOTOCULL_ARCH" not in dmg
     assert "fotocull-$VERSION-linux-$ARCH.tar.gz" in (ROOT / "packaging/build-linux.sh").read_text("utf-8")
     ps = (ROOT / "packaging/build-windows.ps1").read_text("utf-8")
     assert "fotocull-$Version-windows-x64.zip" in ps and "app.css" in ps
@@ -1040,14 +991,13 @@ def test_der_workflow_passt_runner_architektur_und_actions_zusammen():
     rows = re.findall(r"- name: (.+)\n\s+runner: (\S+).*\n\s+os: (\S+)\n\s+arch: (\S+)", wf)
     assert {r[0]: r[1:] for r in rows} == {
         "macOS Apple Silicon": ("macos-15", "macos", "arm64"),
-        "macOS Intel": ("macos-15-intel", "macos", "x86_64"),
         "Windows x64": ("windows-2025", "windows", "x64"),
         "Linux x64": ("ubuntu-22.04", "linux", "x64"),          # glibc 2.35, nicht 2.39 von 24.04
     }
     # Die Python-Architektur: arm64 nur fuer arm64, alles andere x64 (auch das Linux-x64 des Runners).
     expr = re.search(r"architecture: \$\{\{ (.+?) \}\}", wf).group(1)
     assert expr == "matrix.arch == 'arm64' && 'arm64' || 'x64'"
-    erwartet = {"macOS Apple Silicon": "arm64", "macOS Intel": "x64", "Windows x64": "x64", "Linux x64": "x64"}
+    erwartet = {"macOS Apple Silicon": "arm64", "Windows x64": "x64", "Linux x64": "x64"}
     for name, _runner, _os, arch in rows:                         # den Ausdruck je Zeile auswerten
         gewaehlt = eval(expr.replace("matrix.arch", "arch").replace("&&", " and ").replace("||", " or "),
                         {"arch": arch})

@@ -4,7 +4,6 @@
 # aus verschiedenen Quellen (runtime.torch_backend): macOS vom PyPI, Windows und Linux
 # vom PyTorch-Index mit CUDA (+cuNNN) oder CPU (+cpu). Die Pins gelten fuer alle
 # diese Fassungen: eine Version ohne lokalen Zusatz passt auf jeden Zusatz.
-# Intel-Mac: requirements-lokal-macos-x86_64.txt.
 pillow==13.0.0
 numpy==2.5.4
 torch==2.15.0

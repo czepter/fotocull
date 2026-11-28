@@ -1506,8 +1506,6 @@ def api_models() -> dict:
                                   if rt["state"] != "none" else 0},
         # Welcher Paketsatz auf diesem Rechner gebaut wird; "note" nennt Einschraenkungen.
         "platform": {"system": platform.system(), "machine": platform.machine(),
-                     "intel_mac": runtime.intel_mac(),
-                     "note": runtime.INTEL_MAC_NOTE if runtime.intel_mac() else "",
                      # Nicht installierbar (macOS zu alt fuer die Pakete): der Text sagt warum.
                      "blocked": runtime.install_block()},
         # NVIDIA-Karte da, aber die Modelle rechnen auf dem Prozessor (Treiber unter 580).
@@ -1540,8 +1538,6 @@ def api_models_vlm(body: VlmBody) -> dict:
     um eingeschaltet zu werden). Gilt fuer alle Shootings; gemessen wird beim naechsten Lauf."""
     cfg = config.load()
     p = measure._make(measure.REGISTRY["vlm_tags"], weights.models_dir(cfg), cfg)
-    if body.enabled and p.unsupported():
-        raise HTTPException(400, p.unsupported())
     if body.enabled and not p.cached():
         raise HTTPException(400, "Die Bildbeschreibung ist nicht installiert.")
     config.save(config.USER_CONFIG, "measure", {"vlm_tags": body.enabled})
@@ -1559,7 +1555,7 @@ def api_models_install(body: InstallBody) -> dict:
         raise HTTPException(400, str(exc)) from exc
     if cfg.get("offline"):
         raise HTTPException(400, "--offline ist gesetzt: Die Installation braucht das Netz.")
-    if runtime.install_block() and installer.plan(cfg, body.passes)["needs_runtime"]:
+    if runtime.install_block() and (runtime.intel_mac() or installer.plan(cfg, body.passes)["needs_runtime"]):
         raise HTTPException(400, runtime.install_block())       # vorab, nicht als Fehler von uv
     with state.lock:
         old = _install_state()

@@ -108,9 +108,8 @@ def test_apple_silicon_unter_macos_15_wird_vorab_abgelehnt(monkeypatch, mac, blo
         assert "macOS 15" in text and "torch" in text.lower() or "PyTorch" in text
 
 
-def test_intel_mac_und_andere_systeme_sind_nicht_betroffen(monkeypatch):
-    for system, machine, mac in (("Darwin", "x86_64", "13.0"), ("Linux", "x86_64", ""),
-                                 ("Windows", "AMD64", "")):
+def test_andere_systeme_sind_nicht_betroffen(monkeypatch):
+    for system, machine, mac in (("Linux", "x86_64", ""), ("Windows", "AMD64", "")):
         pretend(monkeypatch, system, machine, mac)
         assert runtime.install_block() == "", system
 
@@ -126,9 +125,7 @@ def test_die_raeder_der_pins_haben_die_gemerkte_mindestversion():
     for name, (version, _need) in runtime.MAC_ARM_WHEELS.items():
         assert pins[name] == version, f"{name} wurde auf {pins[name]} gesetzt: MAC_ARM_MIN pruefen"
     assert runtime.MAC_ARM_MIN == 15
-    # Der Intel-Satz hat seine Mindestversion im Bundle selbst.
     assert '"LSMinimumSystemVersion": "13.0"' in (ROOT / "packaging" / "fotocull.spec").read_text("utf-8")
-    assert runtime.MAC_INTEL_MIN == 13
 
 
 def test_installation_wird_vorab_abgelehnt_nicht_als_aufloesungsfehler(monkeypatch):

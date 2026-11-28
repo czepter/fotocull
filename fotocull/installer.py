@@ -27,12 +27,6 @@ def pass_names(passes: list[str] | None) -> list[str]:
     unknown = wanted - set(measure.REGISTRY)
     if unknown:
         raise ValueError(f"Unbekannte Durchgänge: {', '.join(sorted(unknown))}")
-    for name in sorted(wanted):                     # ein Durchgang, den dieses System nicht kann
-        reason = measure.REGISTRY[name].unsupported()
-        if reason and passes:
-            raise ValueError(f"{name}: {reason}")
-        if reason:
-            wanted.discard(name)
     return [n for n in measure.REGISTRY if n in wanted and measure.REGISTRY[n].size_mb]
 
 
@@ -55,8 +49,10 @@ def run(passes: list[str] | None, cfg: dict, progress: Progress,
     ``runtime.Cancelled`` oder ``measure.Busy``."""
     if cfg.get("offline"):
         raise runtime.InstallError("--offline ist gesetzt: Die Installation braucht das Netz.")
+    # Ein Intel-Mac scheitert immer, auch mit eigenen Paketen; sonst nur dort, wo die Laufzeit
+    # gebaut werden muesste (macOS zu alt fuer die Raeder).
     p = plan(cfg, passes)
-    if p["needs_runtime"] and runtime.install_block():
+    if runtime.install_block() and (p["needs_runtime"] or runtime.intel_mac()):
         raise runtime.InstallError(runtime.install_block())
     models = weights.models_dir(cfg)
     with measure.exclusive():

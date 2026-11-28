@@ -5,11 +5,11 @@ py2app waere der naheliegende Weg gewesen; PyInstaller bringt die Hooks fuer
 pyobjc, pywebview und uvicorn mit, und genau daran haengt dieses Bundle.
 
 Gebaut wird immer fuer das System, auf dem PyInstaller laeuft; es gibt kein Cross-Build.
-Umgebungsvariable (nur macOS): ``FOTOCULL_ARCH`` = ``arm64`` oder ``x86_64`` (Standard:
-die des Rechners). Der Python-Interpreter des Bau-venv muss dazu passen.
+macOS: nur Apple Silicon (arm64); Intel-Macs werden nicht unterstuetzt.
 """
 
 import os
+import platform
 import sys
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
@@ -21,17 +21,14 @@ ROOT = os.path.dirname(SPECPATH)  # noqa: F821 - von PyInstaller gesetzt
 
 MAC = sys.platform == "darwin"
 WINDOWS = sys.platform == "win32"
-ARCH = os.environ.get("FOTOCULL_ARCH") or None
-if ARCH is not None and (not MAC or ARCH not in ("arm64", "x86_64")):
-    raise SystemExit("FOTOCULL_ARCH gilt nur auf macOS und ist arm64 oder x86_64.")
+if MAC and platform.machine() != "arm64":
+    raise SystemExit("Das macOS-Bundle gibt es nur fuer Apple Silicon (arm64); Intel-Macs werden nicht unterstuetzt.")
 
 datas = [(os.path.join(ROOT, "fotocull", "static"), "fotocull/static"),
          # Die Requirements der Laufzeit, die die App fuer die lokalen Modelle baut
          # (fotocull/runtime.py liest sie aus dem Bundle).
-         # Alle Varianten: runtime.py waehlt zur Laufzeit je nach Rechner (Intel-Mac: eigener Satz).
          *[(os.path.join(ROOT, "fotocull", "measure", f), "fotocull/measure") for f in (
-             "requirements-lokal.txt", "overrides-lokal.txt",
-             "requirements-lokal-macos-x86_64.txt", "overrides-lokal-macos-x86_64.txt")]]
+             "requirements-lokal.txt", "overrides-lokal.txt")]]
 
 # Die .py-Quellen von fotocull als Daten (Resources/fotocull-src/fotocull/...): der
 # Worker der Laufzeit ist ein eigener Python-Prozess ausserhalb des Bundles und
@@ -88,7 +85,7 @@ pyz = PYZ(a.pure)
 # stdio. Windows: die GUI-Exe hat keine brauchbare Standardein-/-ausgabe, darum liegt daneben
 # fotocull-cli.exe (Konsole) fuer Kommandozeile und MCP. Linux: eine Konsolen-Exe.
 exes = [EXE(pyz, a.scripts, [], exclude_binaries=True, name="fotocull",
-            console=not (MAC or WINDOWS), target_arch=ARCH, codesign_identity=None,
+            console=not (MAC or WINDOWS), codesign_identity=None,
             entitlements_file=None)]
 if WINDOWS:
     exes.append(EXE(pyz, a.scripts, [], exclude_binaries=True, name="fotocull-cli",

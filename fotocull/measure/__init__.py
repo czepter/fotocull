@@ -66,7 +66,7 @@ def passes_for(genre: str | None, cfg: dict | None = None) -> list[str]:
         GENRE_PASSES.get((genre or DEFAULT_GENRE).lower(), GENRE_PASSES[DEFAULT_GENRE]))
     # Nur fuer die Hochzeit: der Prompt kennt Brautpaar, Ringe und Torte, nichts sonst.
     if (((cfg or {}).get("measure") or {}).get("vlm_tags") and "vlm_tags" not in names
-            and (genre or DEFAULT_GENRE).lower() == "hochzeit" and not VlmTags.unsupported()):
+            and (genre or DEFAULT_GENRE).lower() == "hochzeit"):
         names.append("vlm_tags")             # der optionale Durchgang, mit der Installation eingeschaltet
     return [n for n in REGISTRY if n in names]
 
@@ -116,10 +116,7 @@ def device_words(cfg: dict | None = None) -> str:
         wo = {"mps": "dem Apple-Grafikprozessor (Metal)", "cuda": "der NVIDIA-Grafikkarte",
               "cpu": "dem Prozessor"}[device_mod.pick().torch]
     elif platform.system() == "Darwin":
-        # PyPI-torch: auf Apple Silicon Metal; der Intel-Mac bekommt nur torch 2.2 und rechnet
-        # auf dem Prozessor (Metal nur mit einer unterstuetzten AMD-Karte, das prueft der Worker).
-        wo = ("dem Prozessor" if runtime.intel_mac()
-              else "dem Apple-Grafikprozessor (Metal)")
+        wo = "dem Apple-Grafikprozessor (Metal)"      # PyPI-torch auf Apple Silicon
     else:
         backend = (runtime.state().get("torch_backend") or "")
         if backend.startswith("cu"):
@@ -333,9 +330,6 @@ def _run(shoot: Path, con: sqlite3.Connection, cfg: dict,
         todo = _pending(con, p)
         if not todo:
             continue
-        if p.unsupported():
-            notes.append(f"{name} übersprungen: {p.unsupported()}")
-            continue
         absent = p.missing()
         if absent:
             notes.append(f"{name} übersprungen: Paket {', '.join(absent)} fehlt. "
@@ -452,8 +446,7 @@ def info(cfg: dict | None = None,
         p = _make(cls, models, cfg or {})
         out.append({"name": name, "optional": p.optional, "licence": p.licence, "model": p.model_id,
                     "source": p.source, "size": p.size, "size_mb": p.size_mb,
-                    "missing": absent_packages(p), "cached": p.cached(),
-                    "unsupported": p.unsupported()})
+                    "missing": absent_packages(p), "cached": p.cached()})
     return out
 
 
@@ -489,9 +482,6 @@ def download_locked(cfg, registry=None, progress=None, passes=None, cancel=None)
         if cancel is not None and cancel.is_set():
             raise runtime.Cancelled()
         p = _make(cls, models, cfg)
-        if p.unsupported():
-            notes.append(f"{name} übersprungen: {p.unsupported()}")
-            continue
         absent = p.missing()
         if absent:
             notes.append(f"{name} übersprungen: Paket {', '.join(absent)} fehlt. {INSTALL_HINT}.")

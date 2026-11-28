@@ -23,7 +23,7 @@ import json
 import re
 from pathlib import Path
 
-from .. import prompts, runtime
+from .. import prompts
 from .base import Pass, hf_cached, offline_guard, open_rgb, set_torch_dirs
 from .device import Device, clear_cache
 
@@ -110,12 +110,6 @@ class VlmTags(Pass):
         import hashlib
 
         return f"qwen3.5-2b@{hashlib.sha256(PROMPT.encode()).hexdigest()[:8]}"
-
-    @classmethod
-    def unsupported(cls) -> str:
-        # Qwen3_5ForConditionalGeneration gibt es erst ab transformers 5.2, und das verlangt
-        # torch >= 2.6; der Intel-Mac bekommt von PyTorch nur 2.2.
-        return runtime.INTEL_MAC_NOTE if runtime.intel_mac() else ""
 
     def __init__(self, models_dir: Path | None = None, options: dict | None = None):
         super().__init__(models_dir, options)

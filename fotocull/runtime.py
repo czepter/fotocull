@@ -36,7 +36,6 @@ from . import __version__, db
 UV_VERSION = "0.13.10"
 UV_TARGETS = {
     ("Darwin", "arm64"): "aarch64-apple-darwin",
-    ("Darwin", "x86_64"): "x86_64-apple-darwin",
     ("Linux", "x86_64"): "x86_64-unknown-linux-gnu",
     ("Linux", "aarch64"): "aarch64-unknown-linux-gnu",
     # platform.machine() meldet unter Windows "AMD64"; je nach Python-Bau auch "x86_64".
@@ -45,7 +44,6 @@ UV_TARGETS = {
 }
 UV_SHA256 = {
     "aarch64-apple-darwin": "e419bf07533bdbf48795fc793601c834dd79db57a8c49ce8e25cfe3a8639958d",
-    "x86_64-apple-darwin": "153e03197588204c04fc4c81cc4bafbfa4280222a385e4ee36a87aeec0ae63b4",
     "x86_64-unknown-linux-gnu": "bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c",
     "aarch64-unknown-linux-gnu": "14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2",
     # Windows: ein .zip mit uv.exe, uvw.exe, uvx.exe (die .sha256-Datei des Release-Assets).
@@ -93,7 +91,8 @@ def is_windows() -> bool:
 
 
 def intel_mac() -> bool:
-    """Intel-Mac (auch ein x86_64-Prozess unter Rosetta): PyTorch gibt es dort nur bis 2.2.x."""
+    """Intel-Mac (auch ein x86_64-Prozess unter Rosetta). Dort gibt es keine Laufzeit: PyTorch
+    veroeffentlicht fuer macOS x86_64 nichts nach 2.2.x."""
     return platform.system() == "Darwin" and platform.machine() == "x86_64"
 
 
@@ -114,11 +113,9 @@ def _package_dir() -> Path:
     return Path(__file__).parent
 
 
-# Intel-Mac: eigener, aelterer Satz (torch 2.2.2 ist die letzte Fassung mit macOS-x86_64-Raedern).
-INTEL_MAC_SUFFIX = "-macos-x86_64"
-INTEL_MAC_NOTE = ("Auf dem Intel-Mac läuft ein älterer Paketsatz (torch 2.2): "
-                  "Bildbeschreibung (Qwen3.5) braucht neuere Pakete und ist hier nicht verfügbar. "
-                  "Alle anderen Durchgänge laufen, auf dem Prozessor.")
+INTEL_MAC_NOTE = ("Intel-Macs werden nicht unterstützt: PyTorch gibt es für macOS x86_64 nur bis "
+                  "Version 2.2, die gepinnten Modelle brauchen 2.15. fotocull läuft auf Macs mit "
+                  "Apple Silicon, unter Windows und unter Linux.")
 
 
 # ------------------------------------------------------------------ NVIDIA und macOS
@@ -135,10 +132,6 @@ CUDA_MIN_DRIVER = 580
 MAC_ARM_WHEELS = {"torch": ("2.15.0", 14), "torchvision": ("0.29.2", 14),
                   "onnxruntime": ("1.32.0", 14), "opencv-python-headless": ("5.1.0.95", 15)}
 MAC_ARM_MIN = max(v[1] for v in MAC_ARM_WHEELS.values())
-# Der Intel-Mac nutzt den aelteren Satz (torch 2.2.2: macosx_10_9; onnxruntime 1.23.2 und
-# OpenCV 4.11: macosx_13_0). Das ist die Mindestversion des Bundles (LSMinimumSystemVersion):
-# dort braucht es keine eigene Pruefung.
-MAC_INTEL_MIN = 13
 
 
 def apple_silicon() -> bool:
@@ -161,7 +154,10 @@ def mac_version() -> tuple[int, int] | None:
 
 def install_block() -> str:
     """Warum sich die Laufzeit auf diesem Rechner gar nicht bauen laesst (deutscher Text),
-    sonst ``""``. Heute: Apple Silicon mit einem macOS, fuer das es die Raeder nicht gibt."""
+    sonst ``""``: ein Intel-Mac, oder Apple Silicon mit einem macOS, fuer das es die Raeder
+    nicht gibt."""
+    if intel_mac():
+        return INTEL_MAC_NOTE
     version = mac_version()
     if not apple_silicon() or version is None or version[0] >= MAC_ARM_MIN:
         return ""
@@ -212,16 +208,12 @@ def gpu_note(backend: str | None) -> str:
             "Prozessor. Nach einem Treiber-Update die Laufzeit entfernen und neu installieren.")
 
 
-def _variant() -> str:
-    return INTEL_MAC_SUFFIX if intel_mac() else ""
-
-
 def requirements_path() -> Path:
-    return _package_dir() / "measure" / f"requirements-lokal{_variant()}.txt"
+    return _package_dir() / "measure" / "requirements-lokal.txt"
 
 
 def overrides_path() -> Path:
-    return _package_dir() / "measure" / f"overrides-lokal{_variant()}.txt"
+    return _package_dir() / "measure" / "overrides-lokal.txt"
 
 
 def _requirement_lines(path: Path) -> list[str]:
@@ -624,8 +616,7 @@ CUDA_CHECK_FAILED = "CUDA-Erkennung fehlgeschlagen, läuft auf dem Prozessor"
 def torch_backend(uv: Path, py: Path, env: dict, progress: Progress | None = None,
                   cancel: threading.Event | None = None) -> tuple[str | None, str]:
     """Welche torch-Fassung gehoert auf diesen Rechner? Gibt ``(backend, hinweis)`` zurueck.
-    ``backend`` ist ``None`` auf dem Mac (das PyPI-Rad, Metal inklusive; Intel-Mac siehe
-    requirements-lokal-macos-x86_64.txt), sonst ein Wert aus ``TORCH_BACKENDS``. ``hinweis`` ist
+    ``backend`` ist ``None`` auf dem Mac (das PyPI-Rad, Metal inklusive), sonst ein Wert aus ``TORCH_BACKENDS``. ``hinweis`` ist
     leer oder ein deutscher Satz, wenn die Erkennung scheiterte oder etwas Ungeprueftes fand:
     dann steht ``cpu`` da und der Text gehoert in die Markierung und die Oberflaeche.
 
@@ -707,7 +698,7 @@ def build(progress: Progress, cancel: threading.Event, offline: bool = False,
     backend, backend_note = torch_backend(uv, py, env, progress, cancel)
     # Jeder Aufruf, der torch oder torchvision beruehren kann, bekommt dasselbe --torch-backend.
     # --no-build: nur fertige Raeder. Fehlt fuer die neueste Fassung eines Pakets ein Rad
-    # (macOS x86_64: llvmlite, numba, sentencepiece), weicht der Aufloeser auf eine aeltere
+    # (llvmlite, numba, sentencepiece), weicht der Aufloeser auf eine aeltere
     # aus, statt einen Compiler zu verlangen, den ein normaler Rechner nicht hat.
     base = [str(uv), "pip", "install", "--no-build", "--python", str(py), "--color", "never",
             *(["--torch-backend", backend] if backend else [])]
