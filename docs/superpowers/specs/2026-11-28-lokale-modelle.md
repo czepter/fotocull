@@ -10,8 +10,11 @@ dieses Entwurfs (Index, Preview, XMP-Export, Oberfläche) gilt weiter.
 
 fotocull arbeitet **ganz lokal**, wie Facet (MIT, github.com/czepter/facet, Fork von
 ncoevoet/facet): kein Claude, kein API-Schlüssel, kein Abo, kein FastVLM. Nach der
-Installation der Modelle braucht fotocull **kein Netz** mehr. `--offline` sperrt
-nur noch die Installation und die Downloads.
+Installation der Modelle braucht fotocull **kein Netz** mehr. Nur die Installation und der
+ausdrückliche Download (`fotocull models --download`) berühren das Netz; **jedes andere Laden
+eines Modells ist lokal** (`HF_HUB_OFFLINE`, `local_files_only`, gesperrter torch.hub-Download
+im Durchgang), auch ohne `--offline`: ein bewegter `main`-Zweig lädt nie still neue Dateien.
+`--offline` sperrt zusätzlich die Installation und die Downloads.
 
 Bewertet wird in drei Schichten, die alle auf dem Preview laufen:
 
@@ -34,10 +37,9 @@ Die Zeit einer Hochzeit (3000 Raws) geht in drei Posten:
 
 1. Preview lesen über SMB — begrenzt durch die Latenz pro Dateiöffnung
    (Design 2026-08-30, Abschnitt 3). Eine andere Sprache ändert daran nichts.
-2. Modellrechnung — läuft in nativen Kernen: Metal über torch MPS, die
-   MLX für das Sprachmodell. Aus
+2. Modellrechnung — läuft in nativen Kernen: Metal über torch MPS, CUDA oder die CPU. Aus
    Rust würden dieselben Kerne aufgerufen.
-3. Claude — Netz.
+3. Die Installation der Modelle — Netz, einmalig. Danach rechnet alles lokal.
 
 Was Python selbst kostet, ist der Klebstoff dazwischen, geschätzt unter 5 %.
 Ein Rewrite in Rust müsste jede Vorverarbeitung (Skalierung, Normierung,

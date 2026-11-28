@@ -62,9 +62,10 @@ def _acquire_locked(device: Device, models_dir: Path, offline: bool):
     kwargs = {"cache_dir": cache}
     if device.torch == "cuda":
         kwargs["dtype"] = torch.float16       # sonst liegt kurz die float32-Kopie auf der Karte
+    kwargs["local_files_only"] = bool(offline)
     with offline_guard(offline):
         model = AutoModel.from_pretrained(MODEL, **kwargs).to(device.torch).eval()
-        processor = AutoProcessor.from_pretrained(MODEL, cache_dir=cache)
+        processor = AutoProcessor.from_pretrained(MODEL, cache_dir=cache, local_files_only=bool(offline))
     _loaded.update(device=device.torch, model=model, processor=processor)
     return model, processor
 
@@ -86,7 +87,8 @@ def encode_text(texts: list[str], models_dir: Path | None = None,
                 device: Device | None = None, offline: bool = False) -> np.ndarray:
     """Textvektoren (n, 1152), float32, L2-normiert, im Raum der Bildvektoren."""
     with _lock:
-        return _encode_text(texts, models_dir, device, offline)
+        # Textvektoren brauchen installierte Gewichte; geladen wird hier nie aus dem Netz.
+        return _encode_text(texts, models_dir, device, True)
 
 
 def encode_prompts(texts: list[str], models_dir: Path | None = None,
@@ -99,9 +101,9 @@ def encode_prompts(texts: list[str], models_dir: Path | None = None,
 
         if mode() == "runtime":
             vecs, scale, bias = remote.encode_prompts(
-                [t.lower() for t in texts], models_dir or weights.models_dir(), offline)
+                [t.lower() for t in texts], models_dir or weights.models_dir(), True)
             return np.asarray(vecs, dtype=np.float32), scale, bias
-        vecs = _encode_text(texts, models_dir, None, offline)
+        vecs = _encode_text(texts, models_dir, None, True)
         model = _loaded["model"]
         return vecs, float(model.logit_scale.exp().item()), float(model.logit_bias.item())
 
@@ -112,7 +114,7 @@ def _encode_text(texts, models_dir, device, offline) -> np.ndarray:
     if device is None and mode() == "runtime":
         # Die App hat keine Pakete: ein langlebiger Worker haelt SigLIP geladen.
         return np.asarray(remote.encode_text(
-            [t.lower() for t in texts], models_dir or weights.models_dir(), offline),
+            [t.lower() for t in texts], models_dir or weights.models_dir(), True),
             dtype=np.float32)
     device = device or pick()
     model, processor = _acquire(device, models_dir or weights.models_dir(), offline)

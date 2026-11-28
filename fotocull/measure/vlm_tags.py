@@ -28,7 +28,9 @@ from .base import Pass, hf_cached, offline_guard, open_rgb, set_torch_dirs
 from .device import Device, clear_cache
 
 MODEL = "Qwen/Qwen3.5-2B"
-ROLES = ("establisher", "anchor", "detail", "bracket")
+# Keine 'bracket': eine Klammer ist die Regel ueber mehrere Bilder (zeroshot.brackets), nie die
+# Antwort zu einem einzelnen.
+ROLES = ("establisher", "anchor", "detail")
 MAX_PIXELS = 512 * 28 * 28
 MAX_NEW_TOKENS = 80
 
@@ -37,7 +39,7 @@ PROMPT = (
     '{"tags": [...], "role": "...", "minors": true|false}\n'
     "- tags: up to 3 of exactly these words: " + ", ".join(prompts.TAGS) + ".\n"
     "- role: one of establisher (wide view of a place), anchor (people or a moment), "
-    "detail (close-up of an object), bracket (one of several similar shots of an object).\n"
+    "detail (close-up of an object).\n"
     "- minors: true if any child or teenager is visible, even small or from behind; "
     "when unsure, true."
 )
@@ -75,13 +77,27 @@ def parse_answer(text: str) -> dict:
     return out
 
 
+def cpu_dtype(torch):
+    """Auf der CPU bfloat16, wenn sie es rechnet (halber Speicher gegen float32), sonst
+    float16, sonst float32. Gepruft wird mit einer kleinen Matrixmultiplikation."""
+    for dtype in (torch.bfloat16, torch.float16):
+        try:
+            a = torch.ones((8, 8), dtype=dtype)
+            (a @ a).float().sum().item()
+            return dtype
+        except Exception:                                    # noqa: BLE001
+            continue
+    return torch.float32
+
+
 class VlmTags(Pass):
     name = "vlm_tags"
     licence = "Apache-2.0 (Qwen3.5)"
     optional = True
 
     source = f"Hugging Face {MODEL}"
-    size = "rund 4,6 GB; auf der CPU einige Sekunden je Bild, auf Metal oder CUDA weniger"
+    size = ("rund 4,6 GB Gewichte; Arbeitsspeicher rund 5 GB mit bfloat16, rund 9 GB in float32 "
+            "(CPU ohne bfloat16); auf der CPU rund 18 s je Bild, auf Metal oder CUDA weniger")
     size_mb = 4600
     columns = ("vlm_tags", "vlm_role", "vlm_minors")
     packages = (("transformers", "transformers"), ("torch", "torch"),
@@ -111,12 +127,12 @@ class VlmTags(Pass):
 
         self.device = device
         cache = str(self.models_dir / "huggingface" / "hub")
-        dtype = torch.float32 if device.torch == "cpu" else torch.bfloat16
+        dtype = cpu_dtype(torch) if device.torch == "cpu" else torch.bfloat16
         with offline_guard(self._offline):
             self.model = Qwen3_5ForConditionalGeneration.from_pretrained(
-                MODEL, dtype=dtype, cache_dir=cache).to(device.torch).eval()
+                MODEL, dtype=dtype, cache_dir=cache, local_files_only=self._offline).to(device.torch).eval()
             self.processor = AutoProcessor.from_pretrained(
-                MODEL, cache_dir=cache, max_pixels=MAX_PIXELS)
+                MODEL, cache_dir=cache, max_pixels=MAX_PIXELS, local_files_only=self._offline)
 
     def _answer(self, path: Path) -> str:
         import torch

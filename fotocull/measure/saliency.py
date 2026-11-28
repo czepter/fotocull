@@ -65,7 +65,8 @@ class Saliency(Pass):
         # Der Quellcode des Netzes liegt im Modell-Repository, nicht in transformers.
         with offline_guard(self._offline):
             self.model = AutoModelForImageSegmentation.from_pretrained(
-                MODEL, trust_remote_code=True, cache_dir=str(self._hub()))
+                MODEL, trust_remote_code=True, cache_dir=str(self._hub()),
+                local_files_only=self._offline)
         if device.torch not in ("cuda", "mps"):
             self.model = self.model.float()
         self.model.to(device.torch).eval()

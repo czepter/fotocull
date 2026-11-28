@@ -40,9 +40,13 @@ class Pass:
         # Der Abschnitt [measure] der Konfiguration, soweit ein Durchgang ihn liest.
         self.options = options or {}
 
+    # Netz gibt es nur im ausdruecklichen Herunterladen (``fetch``): jedes andere Laden liest
+    # den Cache und nichts sonst. Ein bewegter ``main``-Zweig laedt so nie still neue Dateien.
+    _net = False
+
     @property
     def _offline(self) -> bool:
-        return bool(self.options.get("offline"))
+        return bool(self.options.get("offline")) or not self._net
 
     def missing(self) -> list[str]:
         out = []
@@ -70,7 +74,11 @@ class Pass:
 
     def fetch(self, device: Device) -> None:
         """Gewichte vorab holen: laden und gleich wieder freigeben."""
-        self.load(device)
+        self._net = not self.options.get("offline")
+        try:
+            self.load(device)
+        finally:
+            self._net = False
         self.unload()
 
 
@@ -115,6 +123,19 @@ def offline_guard(offline: bool):
     keys = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
     before = {k: os.environ.get(k) for k in keys}
     os.environ.update(dict.fromkeys(keys, "1"))
+    # torch.hub (pyiqa, SAMP-Net, facexlib) kennt die Umgebungsvariablen nicht: sein Download
+    # wird solange gesperrt. Fehlt eine Datei, ist das ein klarer Fehler statt eines Zugriffs.
+    patched: list[tuple[object, str, object]] = []
+
+    def _no_net(*_a, **_k):
+        raise ConnectionError("Offline: Gewichte werden nur beim Installieren geladen")
+
+    import sys
+    for modname in ("torch.hub", "pyiqa.utils.download_util"):
+        mod = sys.modules.get(modname)
+        if mod is not None and hasattr(mod, "download_url_to_file"):
+            patched.append((mod, "download_url_to_file", mod.download_url_to_file))
+            mod.download_url_to_file = _no_net
     consts = None
     try:
         import huggingface_hub.constants as consts  # type: ignore[no-redef]
@@ -125,6 +146,8 @@ def offline_guard(offline: bool):
     try:
         yield
     finally:
+        for mod, attr, orig in patched:
+            setattr(mod, attr, orig)
         for k, v in before.items():
             if v is None:
                 os.environ.pop(k, None)
