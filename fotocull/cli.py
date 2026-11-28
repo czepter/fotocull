@@ -16,15 +16,26 @@ def _progress(done: int, total: int, current: str) -> None:
         print(file=sys.stderr)
 
 
+def _load(args) -> dict:
+    """Konfiguration des Shootings; ``--genre`` wird dort festgehalten, damit die
+    folgenden Stufen dieselbe Arbeitsweise sehen."""
+    cfg = config.load(args.shoot)
+    genre = getattr(args, "genre", None)
+    if genre:
+        config.save(args.shoot / "fotocull.toml", "shoot", {"genre": genre})
+        cfg["shoot"]["genre"] = genre
+    return cfg
+
+
 def cmd_scan(args) -> int:
     shoot = args.shoot
-    cfg = config.load(shoot)
+    cfg = _load(args)
     con = db.connect(shoot)
     total, notes = index.run(shoot, con, cfg, _progress)
     print(f"Eingelesen: {total} neu")
     measured, tnotes = technical.run(shoot, con, cfg, _progress)
     print(f"Technik: {measured} auf Schärfe geprüft")
-    if cfg["measure"]["enabled"]:
+    if measure.is_enabled(cfg):
         gemessen, mnotes = measure.run(shoot, con, cfg, _progress)
         print(f"Messung: {gemessen} Messungen")
         tnotes = [*tnotes, *mnotes]
@@ -37,11 +48,12 @@ def cmd_scan(args) -> int:
 
 
 def cmd_measure(args) -> int:
-    cfg = config.load(args.shoot)
+    cfg = _load(args)
     if args.passes:
         cfg["measure"]["passes"] = args.passes.split(",")
     con = db.connect(args.shoot, create=False)
-    gemessen, notes = measure.run(args.shoot, con, cfg, _progress, genre=args.genre)
+    gemessen, notes = measure.run(args.shoot, con, cfg, _progress, genre=args.genre,
+                                  allow_download=args.download)
     con.close()
     print(f"Messung: {gemessen} Messungen")
     for note in notes:
@@ -91,11 +103,16 @@ def cmd_bench(args) -> int:
                   f"{row['ms_per_image']:>9.0f} {minutes:>9.0f} min")
         else:
             print(f"{row['name']:12s} {'-':>6s} {'-':>8s} {'-':>9s}  {row.get('note', '')}")
+    slow = next((r for r in result["passes"] if r["name"] == "saliency"
+                 and r.get("ms_per_image", 0) > 5000), None)
+    if slow and result["device"].startswith("torch cpu"):
+        print("\nBiRefNet auf der CPU braucht bei 1024 px rund 15 s je Bild. "
+              "Mit `saliency_px = 512` im Abschnitt [measure] geht es etwa viermal schneller.")
     return 0
 
 
 def cmd_score(args) -> int:
-    cfg = config.load(args.shoot)
+    cfg = _load(args)
     if args.offline:
         cfg["offline"] = True
     con = db.connect(args.shoot, create=False)
@@ -115,7 +132,7 @@ def cmd_collect(args) -> int:
 
 
 def cmd_select(args) -> int:
-    cfg = config.load(args.shoot)
+    cfg = _load(args)
     if args.offline:
         cfg["offline"] = True
     con = db.connect(args.shoot, create=False)
@@ -190,7 +207,8 @@ def cmd_status(args) -> int:
     print("\nLäufe:")
     for row in con.execute("SELECT * FROM run ORDER BY id"):
         billed = {"claude-cli": "über Abo, keine Rechnung",
-                  "fastvlm": "lokal, keine Rechnung"}.get(
+                  "fastvlm": "lokal, keine Rechnung",
+                  "lokal": "lokal, keine Rechnung"}.get(
                       row["backend"], f"{row['cost_usd']:.3f} $")
         print(f"  {row['id']:>3} {row['stage']:7s} {row['backend'] or '-':10s} {row['state']:12s} "
               f"{row['done']}/{row['items']:<5} {row['input_tokens']}+{row['output_tokens']} Token  {billed}")
@@ -220,13 +238,18 @@ def main(argv: list[str] | None = None) -> int:
         p.set_defaults(func=func)
         return p
 
-    add("scan", cmd_scan, "einlesen, auf Schärfe prüfen, Serien bilden")
+    GENRES = sorted(measure.GENRE_PASSES)
+    genre_help = "Arbeitsweise dieses Shootings (wird in <shoot>/fotocull.toml gemerkt)"
+
+    p = add("scan", cmd_scan, "einlesen, auf Schärfe prüfen, messen, Serien bilden")
+    p.add_argument("--genre", choices=GENRES, help=genre_help)
 
     p = add("measure", cmd_measure, "lokale Modelle messen lassen (Stufe 1b)")
-    p.add_argument("--genre", choices=sorted(measure.GENRE_PASSES),
-                   help="Durchgänge dieser Arbeitsweise (sonst aus der Konfiguration)")
+    p.add_argument("--genre", choices=GENRES, help=genre_help)
     p.add_argument("--passes", metavar="NAMEN",
                    help="kommagetrennt, ersetzt die Durchgänge der Arbeitsweise")
+    p.add_argument("--download", action="store_true",
+                   help="fehlende Gewichte laden (sonst wird der Durchgang übersprungen)")
 
     p = add("bench", cmd_bench, "Millisekunden je Bild und Durchgang auf diesem Rechner")
     p.add_argument("-n", type=int, default=12, help="so viele Previews messen (Vorgabe 12)")
@@ -242,14 +265,16 @@ def main(argv: list[str] | None = None) -> int:
                    help="Zustand mit dieser Kennung übernehmen, ohne Rückfrage")
 
     p = add("score", cmd_score, "bewerten")
-    p.add_argument("--backend", choices=["api-batch", "api", "claude-cli", "fastvlm"],
+    p.add_argument("--genre", choices=GENRES, help=genre_help)
+    p.add_argument("--backend", choices=["api-batch", "api", "claude-cli", "fastvlm", "lokal"],
                    help="claude-cli nimmt die Anmeldung auf diesem Rechner, "
-                        "fastvlm rechnet lokal ohne Netz")
+                        "fastvlm rechnet lokal ohne Netz, lokal liest die Messung (Stufe 1b)")
 
     p = add("collect", cmd_collect, "Ergebnisse eines eingereichten Batches einsammeln")
     p.add_argument("run_id", type=int)
 
     p = add("select", cmd_select, "auswählen")
+    p.add_argument("--genre", choices=GENRES, help=genre_help)
     p.add_argument("--highlights", type=int, default=30)
     p.add_argument("--full", type=int, default=550)
     p.add_argument("--backend", choices=["api", "claude-cli"])

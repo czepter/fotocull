@@ -19,13 +19,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import (backends, cluster, config, db, export, index, measure, score, select,
-               shortlist, technical)
+               shortlist, technical, wertung)
+from .measure import weights
 
 STATIC = Path(__file__).parent / "static"
 RECENT = db.STATE / "recent.json"
@@ -517,6 +519,15 @@ def api_config(shoot: str | None = Query(None)) -> dict:
     offen = state.shoots.get(str(Path(shoot).expanduser().resolve())) if shoot else None
     cfg = offen.cfg if offen else config.load()
     lokal = (offen.path / "fotocull.toml") if offen else None
+    gemessen = False
+    if offen and db.db_path(offen.path).exists():
+        con = offen.con(create=False)
+        try:
+            gemessen = con.execute("SELECT 1 FROM measure LIMIT 1").fetchone() is not None
+        except sqlite3.Error:
+            pass
+        finally:
+            con.close()
     return {
         "tables": {t: dict(cfg[t]) for t in TABELLEN},
         "defaults": {t: dict(config.DEFAULTS[t]) for t in TABELLEN},
@@ -526,7 +537,7 @@ def api_config(shoot: str | None = Query(None)) -> dict:
         # sonst wundert man sich, warum der globale Wert nicht wirkt.
         "local": {t: sorted(config.read_table(lokal, t)) if lokal else [] for t in TABELLEN},
         "paths": {"global": str(config.USER_CONFIG), "shoot": str(lokal) if lokal else None},
-        "backends": backends.available(),
+        "backends": backends.available(gemessen),
         "backend_names": {k: v for k, v in backends.NAMEN.items()},
         "local_models": backends.local_models(),
         "shoot": offen.key if offen else None,
@@ -581,6 +592,10 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
             (int(shoot.cfg["shortlist"]["max_candidates"]),
              max(2, int(shoot.cfg["shortlist"].get("min_group", 2))))).fetchone()[0],
         "scored": con.execute("SELECT COUNT(*) FROM score").fetchone()[0],
+        "measured": con.execute("SELECT COUNT(*) FROM measure").fetchone()[0],
+        "embedded": con.execute("SELECT COUNT(*) FROM embedding").fetchone()[0],
+        "eyes_closed": con.execute(
+            "SELECT COUNT(*) FROM technical WHERE verdict = 'eyes'").fetchone()[0],
         "seen": con.execute("SELECT COUNT(*) FROM image WHERE seen_at IS NOT NULL").fetchone()[0],
         "human": con.execute("SELECT COUNT(*) FROM decision WHERE source='human'").fetchone()[0],
         "highlight": con.execute("SELECT COUNT(*) FROM decision WHERE tier='highlight'").fetchone()[0],
@@ -609,8 +624,16 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
         "disk_phases": disk_phases(shoot.path, shoot.cfg),
         "mode": read_mode(shoot.path),
         "offline": shoot.cfg.get("offline", False),
-        "backends": backends.available(),
+        "backends": backends.available(counts["measured"] > 0),
         "backend_choice": shoot.cfg["score"]["backend"],
+        "genre": shoot.cfg["shoot"]["genre"],
+        # Steht die Arbeitsweise in <shoot>/fotocull.toml? Wenn nicht, fragt die
+        # Oberflaeche beim Oeffnen.
+        "genre_set": bool(config.read_table(shoot.path / "fotocull.toml", "shoot").get("genre")),
+        "measure": {"enabled": measure.is_enabled(shoot.cfg),
+                    "passes": measure.passes_for(shoot.cfg["shoot"]["genre"], shoot.cfg),
+                    "missing": sorted({n for r in measure.info(shoot.cfg)
+                                       if r["missing"] for n in r["missing"]})},
         "cluster": shoot.cfg["cluster"],
         "cluster_local": sorted(
             config.read_table(shoot.path / "fotocull.toml", "cluster")),
@@ -618,10 +641,46 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
     }
 
 
+# Alles, was eine Kachel braucht. Gemeinsam fuer die Liste, die Suche und "Aehnliche".
+TILE_SELECT = """SELECT i.id, i.filename, i.phase, i.captured_at, i.preview_sha1, i.seen_at,
+                   d.tier, d.source, d.rank,
+                   s.emotion, s.moment, s.composition, s.role, s.tags,
+                   t.verdict, t.sharpness, t.face_count, t.face_quality,
+                   me.score AS measure_score, me.aesthetic, me.main_eyes_closed,
+                   (SELECT cluster_id FROM cluster_member WHERE image_id = i.id)
+                       AS cluster_id,
+                   (SELECT COUNT(*) FROM cluster_member m
+                    WHERE m.cluster_id = (SELECT cluster_id FROM cluster_member
+                                          WHERE image_id = i.id)) AS cluster_size,
+                   EXISTS(SELECT 1 FROM cluster c WHERE c.representative = i.id) AS is_rep
+            FROM image i
+            LEFT JOIN decision d ON d.image_id = i.id
+            LEFT JOIN score s ON s.image_id = i.id
+            LEFT JOIN technical t ON t.image_id = i.id
+            LEFT JOIN measure me ON me.image_id = i.id"""
+
+
+def _tiles(con: sqlite3.Connection, ids: list[int], similarity: dict[int, float]) -> list[dict]:
+    """Kacheln zu ``ids`` in genau dieser Reihenfolge, mit ihrer Aehnlichkeit."""
+    if not ids:
+        return []
+    found = {r["id"]: dict(r) for r in con.execute(
+        f"{TILE_SELECT} WHERE i.id IN ({','.join('?' * len(ids))})", ids)}
+    out = []
+    for i in ids:
+        if i in found:
+            item = found[i]
+            item["tags"] = json.loads(item["tags"] or "[]")
+            item["similarity"] = round(similarity[i], 4)
+            out.append(item)
+    return out
+
+
 @app.get("/api/images")
 def api_images(
     phase: str | None = None, tier: str | None = None, tag: str | None = None,
     verdict: str | None = None, seen: bool | None = None, role: str | None = None,
+    eyes_closed: bool | None = None,
     sort: str = "time", limit: int = 2000, offset: int = 0,
     shoot: Shoot = Depends(current),
 ) -> list[dict]:
@@ -644,6 +703,9 @@ def api_images(
         # keine Rolle - es gehoert unter keinen der vier Chips.
         where.append("s.image_id IS NOT NULL AND IFNULL(s.role,'anchor') = ?")
         args.append(role)
+    if eyes_closed:
+        # Augen zu: die Ampel der Stufe 1/1b, oder die Messung selbst.
+        where.append("(t.verdict = 'eyes' OR me.main_eyes_closed = 1)")
     if seen is not None:
         where.append("i.seen_at IS NOT NULL" if seen else "i.seen_at IS NULL")
     # 'sequence' ist die Reportage-Reihenfolge aus Stufe 4: Establisher
@@ -651,23 +713,11 @@ def api_images(
     # Ungewaehlte Bilder haben keinen Rang. Sie kommen hinter die Folge, sonst
     # stuenden sie in SQLite als NULL davor und die Sequenz begaenne mit dem,
     # was gerade nicht ausgewaehlt ist.
-    order = {"score": "s.emotion DESC, s.moment DESC",
+    order = {"score": "s.emotion DESC, s.moment DESC, me.score DESC",
+             "measure": "me.score IS NULL, me.score DESC",
              "sequence": "d.rank IS NULL, d.rank, i.captured_at"}.get(sort, "i.captured_at")
     rows = con.execute(
-        f"""SELECT i.id, i.filename, i.phase, i.captured_at, i.preview_sha1, i.seen_at,
-                   d.tier, d.source, d.rank,
-                   s.emotion, s.moment, s.composition, s.role, s.tags,
-                   t.verdict, t.sharpness, t.face_count, t.face_quality,
-                   (SELECT cluster_id FROM cluster_member WHERE image_id = i.id)
-                       AS cluster_id,
-                   (SELECT COUNT(*) FROM cluster_member m
-                    WHERE m.cluster_id = (SELECT cluster_id FROM cluster_member
-                                          WHERE image_id = i.id)) AS cluster_size,
-                   EXISTS(SELECT 1 FROM cluster c WHERE c.representative = i.id) AS is_rep
-            FROM image i
-            LEFT JOIN decision d ON d.image_id = i.id
-            LEFT JOIN score s ON s.image_id = i.id
-            LEFT JOIN technical t ON t.image_id = i.id
+        f"""{TILE_SELECT}
             WHERE {' AND '.join(where)}
             ORDER BY {order} LIMIT ? OFFSET ?""",
         (*args, limit, offset),
@@ -686,11 +736,16 @@ def api_image(image_id: int, shoot: Shoot = Depends(current)) -> dict:
     con = shoot.con()
     row = con.execute(
         """SELECT i.*, d.tier, d.source, d.rank, s.emotion, s.moment, s.composition,
-                  s.role, s.tags, t.*
+                  s.role, s.tags, t.*,
+                  me.faces, me.face_ratio, me.eyes_closed, me.main_eyes_closed,
+                  me.eye_sharpness, me.face_iqa, me.subject_sharpness, me.subject_ratio,
+                  me.aesthetic, me.quality, me.composition AS composition_measure,
+                  me.dynamic_range, me.contrast, me.score AS measure_score
            FROM image i
            LEFT JOIN decision d ON d.image_id = i.id
            LEFT JOIN score s ON s.image_id = i.id
            LEFT JOIN technical t ON t.image_id = i.id
+           LEFT JOIN measure me ON me.image_id = i.id
            WHERE i.id = ?""", (image_id,)).fetchone()
     if row is None:
         con.close()
@@ -710,6 +765,71 @@ def api_image(image_id: int, shoot: Shoot = Depends(current)) -> dict:
     item["siblings"] = siblings
     item["labels"] = technical.labels_of(item, shoot.cfg)
     return item
+
+
+class GenreBody(BaseModel):
+    genre: str
+
+
+@app.post("/api/shoot/genre")
+def api_genre(body: GenreBody, shoot: Shoot = Depends(current)) -> dict:
+    """Arbeitsweise dieses Shootings festhalten (in <shoot>/fotocull.toml). Die
+    Wertung folgt ihr beim naechsten Lauf; die Messung selbst bleibt gueltig."""
+    if body.genre not in measure.GENRE_PASSES:
+        raise HTTPException(400, f"Unbekannte Arbeitsweise: {body.genre}")
+    config.save(shoot.path / "fotocull.toml", "shoot", {"genre": body.genre})
+    shoot.cfg["shoot"]["genre"] = body.genre
+    con = shoot.con()
+    try:
+        wertung.refresh(con, shoot.cfg)
+    finally:
+        con.close()
+    return {"genre": body.genre, "passes": measure.passes_for(body.genre, shoot.cfg)}
+
+
+def _embeddings_or_409(con: sqlite3.Connection):
+    ids, matrix = measure.embeddings(con)
+    if not ids:
+        raise HTTPException(409, "Noch keine Embeddings: erst messen "
+                                 "(Stufe 1b, Durchgang embedding)")
+    return ids, matrix
+
+
+@app.get("/api/search")
+def api_search(q: str = Query(..., min_length=1), limit: int = 60,
+               shoot: Shoot = Depends(current)) -> list[dict]:
+    """Textsuche: der Text wird mit SigLIP 2 gerechnet und nach Kosinus gegen die
+    Bildvektoren sortiert. Das Textmodell bleibt nach dem ersten Aufruf geladen."""
+    con = shoot.con()
+    try:
+        ids, matrix = _embeddings_or_409(con)
+        try:
+            if not measure.Embedding(weights.models_dir(shoot.cfg)).cached():
+                raise HTTPException(503, "Das Textmodell fehlt: `fotocull models --download`")
+            vec = measure.embedding.encode_text([q], weights.models_dir(shoot.cfg))[0]
+        except ImportError as exc:
+            raise HTTPException(503, f"Paket fehlt ({measure.INSTALL_HINT}): {exc.name}") from exc
+        sims = matrix @ vec
+        order = np.argsort(-sims)[:max(1, min(limit, 500))]
+        return _tiles(con, [ids[i] for i in order], {ids[i]: float(sims[i]) for i in order})
+    finally:
+        con.close()
+
+
+@app.get("/api/images/{image_id}/similar")
+def api_similar(image_id: int, limit: int = 24,
+                shoot: Shoot = Depends(current)) -> list[dict]:
+    """Die naechsten Bilder im ganzen Shooting, nicht nur in der Serie."""
+    con = shoot.con()
+    try:
+        ids, matrix = _embeddings_or_409(con)
+        if image_id not in ids:
+            raise HTTPException(404, "Fuer dieses Bild gibt es keinen Vektor")
+        sims = matrix @ matrix[ids.index(image_id)]
+        order = [i for i in np.argsort(-sims) if ids[i] != image_id][:max(1, min(limit, 500))]
+        return _tiles(con, [ids[i] for i in order], {ids[i]: float(sims[i]) for i in order})
+    finally:
+        con.close()
 
 
 # EXIF-Lage 1..8 auf die Operationen von Pillow. Der eingebettete Preview
@@ -833,7 +953,7 @@ GRENZEN: dict[str, dict[str, tuple]] = {
 # vorbehalten - `index` etwa aendert man nicht zwischen zwei Klicks.
 TABELLEN = ("shortlist", "score", "select", "cluster", "technical")
 
-BACKENDS = ("auto", "api-batch", "api", "claude-cli", "fastvlm")
+BACKENDS = ("auto", "api-batch", "api", "claude-cli", "fastvlm", "lokal")
 
 
 def _wert(table: str, key: str, roh):
@@ -912,7 +1032,7 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
             # Die Messung steht vor dem Clustern: die Embedding-Regel der Serien
             # braucht ihre Vektoren. Ohne die Pakete bleibt es bei einer Anmerkung.
             modelled = 0
-            if cfg["measure"]["enabled"]:
+            if measure.is_enabled(cfg):
                 modelled, mnotes = measure.run(shoot.path, con, cfg, job.progress)
                 job.notes += mnotes
             images, groups = cluster.run(con, cfg)
@@ -945,7 +1065,8 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
                           "full": gewaehlt["full"]}
         elif job.stage == "measure":
             modelled, mnotes = measure.run(shoot.path, con, cfg, job.progress,
-                                           genre=params.get("genre"))
+                                           genre=params.get("genre"),
+                                           allow_download=bool(params.get("download")))
             job.notes += mnotes
             job.result = {"modelled": modelled}
         elif job.stage == "cluster":
