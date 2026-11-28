@@ -1277,7 +1277,8 @@ def api_models() -> dict:
         "mode": mode, "runtime": {**rt, "size_mb": round(runtime.dir_mb(runtime.runtime_dir()))
                                   if rt["state"] != "none" else 0},
         "device": measure.device_words(cfg), "passes": rows, "plan": plan,
-        "total_mb": sum(r["size_mb"] for r in rows),
+        "total_mb": sum(r["size_mb"] for r in rows if not r["optional"]),
+        "vlm_on": bool((cfg.get("measure") or {}).get("vlm_tags")),
         "free_mb": round(runtime.free_mb(weights.models_dir(cfg))),
         "offline": bool(cfg.get("offline")),
         "uv_ok": bool(runtime.find_uv() or runtime.uv_target() in runtime.UV_SHA256),
@@ -1291,6 +1292,22 @@ def api_models() -> dict:
         "install": inst.payload() if inst else None,
         "installed": measure.mode() != "missing" and all(r["cached"] for r in rows),
     }
+
+
+class VlmBody(BaseModel):
+    enabled: bool
+
+
+@app.post("/api/models/vlm")
+def api_models_vlm(body: VlmBody) -> dict:
+    """Den optionalen Durchgang vlm_tags ein- oder ausschalten (er muss installiert sein,
+    um eingeschaltet zu werden). Gilt fuer alle Shootings; gemessen wird beim naechsten Lauf."""
+    cfg = config.load()
+    p = measure._make(measure.REGISTRY["vlm_tags"], weights.models_dir(cfg), cfg)
+    if body.enabled and not p.cached():
+        raise HTTPException(400, "Die Bildbeschreibung ist nicht installiert.")
+    config.save(config.USER_CONFIG, "measure", {"vlm_tags": body.enabled})
+    return {"vlm_on": body.enabled}
 
 
 @app.post("/api/models/install")

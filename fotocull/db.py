@@ -140,6 +140,10 @@ CREATE TABLE IF NOT EXISTS measure (
   aesthetic         REAL,      -- 1..10 (AVA)
   quality           REAL,      -- 1..5
   composition       REAL,      -- SAMP-Net, roh 1..5
+  -- vlm_tags (optional): JSON-Liste der Tags, Rolle, Minderjaehrige
+  vlm_tags          TEXT,
+  vlm_role          TEXT,
+  vlm_minors        INTEGER,
   -- ohne Modell
   dynamic_range     REAL,      -- 0..1
   contrast          REAL,      -- 0..1
@@ -457,7 +461,8 @@ def _migrate(con: sqlite3.Connection) -> None:
         con.execute("ALTER TABLE cluster_member ADD COLUMN pick_rank INTEGER")
     have = {r["name"] for r in con.execute("PRAGMA table_info(measure)")}
     for col, typ in (("main_eyes_closed", "INTEGER"), ("min_age", "INTEGER"),
-                     ("score", "REAL"), ("score_genre", "TEXT")):
+                     ("score", "REAL"), ("score_genre", "TEXT"),
+                     ("vlm_tags", "TEXT"), ("vlm_role", "TEXT"), ("vlm_minors", "INTEGER")):
         if have and col not in have:
             # Indizes aus der ersten Fassung der Messung: leer, bis Stufe 1b neu laeuft.
             con.execute(f"ALTER TABLE measure ADD COLUMN {col} {typ}")

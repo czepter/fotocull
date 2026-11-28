@@ -94,11 +94,14 @@ DEFAULTS: dict[str, Any] = {
         # Eingabegroesse von BiRefNet. Auf der CPU kostet 1024 px rund 15 s je Bild;
         # 512 ist der Ausweg dort. Teil der Modellkennung: eine Aenderung misst neu.
         "saliency_px": 1024,
+        # Optionaler Durchgang vlm_tags (Qwen3.5-2B): Tags, Rolle und Minderjaehrige aus dem
+        # Bild. Aus, bis er installiert wird; dann ersetzt er Tags und Rolle des Zero-Shot.
+        "vlm_tags": False,
         "passes": [],                # leer = die Durchgaenge der Arbeitsweise
         "models_dir": "",            # leer = ~/.fotocull/models
         # Bilder je Buendel. Saliency nimmt ~2,4 GB Aktivierungen je Bild.
         "batch": {"faces": 1, "face_iqa": 1, "saliency": 2, "aesthetic": 4,
-                  "quality": 1, "composition": 8, "embedding": 8, "tonal": 16},
+                  "quality": 1, "composition": 8, "embedding": 8, "tonal": 16, "vlm_tags": 1},
     },
     # Arbeitsweise des Shootings (Design 2026-11-28, Abschnitt 5). Pro Shooting in
     # <shoot>/fotocull.toml; die Oberflaeche fragt beim ersten Oeffnen.

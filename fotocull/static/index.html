@@ -583,7 +583,16 @@ function modelleKarteHtml(m) {
       </div>
     </div>
     <div id="modellFortschritt">${laeuft ? fortschrittInstall(m.install) : ''}</div>
-    <div class="flex flex-col gap-1.5">${m.passes.map(zeile).join('')}</div>
+    <div class="flex flex-col gap-1.5">${m.passes.filter(p => !p.optional).map(zeile).join('')}</div>
+    ${m.passes.filter(p => p.optional).map(p => `<div class="row justify-between gap-4 pt-2 border-t border-line">
+      <div class="min-w-0">
+        <div class="text-[13px]">Zusatz: Bildbeschreibung (Qwen3.5-2B) · ${gb(p.size_mb)} · ${esc(p.licence)}</div>
+        <div class="path">Liest Tags, Rolle und Kinder aus dem Bild selbst und geht den Zero-Shot-Werten vor. Aus, bis du sie installierst; auf dem Prozessor einige Sekunden je Bild.${
+          p.cached ? (m.vlm_on ? ' Eingeschaltet.' : ' Installiert, ausgeschaltet.') : ''}</div>
+      </div>
+      ${p.cached ? `<button class="btn shrink-0" id="mVlmSchalter">${m.vlm_on ? 'Ausschalten' : 'Einschalten'}</button>`
+        : `<button class="btn shrink-0" id="mVlmInstall" ${m.offline ? 'disabled title="Offline"' : ''}>Installieren</button>`}
+    </div>`).join('')}
     <div class="row justify-between gap-4 pt-2 border-t border-line">
       <div class="min-w-0">
         <div class="text-[13px]">Adobe DNG Converter: <b>${m.dng.found ? 'gefunden' : 'fehlt'}</b></div>
@@ -602,6 +611,12 @@ function modelleKarteHtml(m) {
 
 function bindeModelle() {
   $('#mInstall')?.addEventListener('click', () => installDialog());
+  $('#mVlmInstall')?.addEventListener('click', () => installDialog(['vlm_tags']));
+  $('#mVlmSchalter')?.addEventListener('click', async () => {
+    try { await api('/api/models/vlm', {method:'POST', body: JSON.stringify({enabled: !modelle.vlm_on})}, null); }
+    catch (e) { toast(e.message); }
+    ladeModelle().then(erneuereKarte);
+  });
   $('#mDngSeite')?.addEventListener('click', () =>
     api('/api/dng/download-page', {method:'POST'}, null).catch(e => toast(e.message)));
   $('#mAbbruch')?.addEventListener('click', () => fetch('/api/models/install', {method:'DELETE'}));
@@ -654,17 +669,19 @@ async function installDialog(passes) {
   const m = await ladeModelle();
   const plan = m.plan;
   const wahl = passes || null;
+  const zusatz = wahl ? m.passes.filter(p => wahl.includes(p.name) && !p.cached) : null;
+  const mb = zusatz ? zusatz.reduce((s, p) => s + p.size_mb, 0) + (plan.needs_runtime ? plan.runtime_mb : 0) : plan.download_mb;
   const veil = document.createElement('div');
   veil.className = 'fixed inset-0 flex items-center justify-center z-50 bg-[rgba(12,10,9,0.7)]';
   veil.innerHTML = `<div class="card p-5 flex flex-col gap-3.5 w-[460px] max-w-[92vw]">
     <div class="text-[17px] font-semibold">Lokale Modelle installieren</div>
-    <div class="text-[13px]">Download: rund <b>${gb(plan.download_mb)}</b>${plan.needs_runtime
+    <div class="text-[13px]">Download: rund <b>${gb(mb)}</b>${plan.needs_runtime
       ? ` (davon ${gb(plan.runtime_mb)} Pakete in einer eigenen Laufzeit unter <span class="path">~/.fotocull/runtime</span>)` : ''}.
       Frei: ${gb(m.free_mb)}.</div>
-    <div class="card p-3 text-[13px] bg-surf2">Vier der Modelle (Gesichter, Gesichtsqualität, Ästhetik, Qualität)
+    <div class="card p-3 text-[13px] bg-surf2">${zusatz ? 'Qwen3.5-2B steht unter der Apache-2.0-Lizenz und darf auch kommerziell genutzt werden.' : `Vier der Modelle (Gesichter, Gesichtsqualität, Ästhetik, Qualität)
       dürfen <b>nur nicht-kommerziell</b> genutzt werden, die Lizenz des Bildaufbau-Modells ist ungeklärt.
       Für dieses Programm im eigenen Gebrauch ist das in Ordnung; wer Ergebnisse oder fotocull verkauft,
-      muss sie ersetzen.</div>
+      muss sie ersetzen.`}</div>
     <label class="flex items-center gap-2 text-[13px] cursor-pointer">
       <input type="checkbox" id="iLizenz">Ich habe den Hinweis gelesen.</label>
     <div class="flex justify-end gap-2.5">

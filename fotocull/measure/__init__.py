@@ -34,11 +34,12 @@ from .faces import Faces
 from .quality import Quality
 from .saliency import Saliency
 from .tonal import Tonal
+from .vlm_tags import VlmTags
 
 # In dieser Reihenfolge laufen sie: das leichte Tonal zuerst, damit auch ein
 # abgebrochener Lauf ohne Modelle schon etwas gemessen hat.
 REGISTRY: dict[str, type[Pass]] = {c.name: c for c in (
-    Tonal, Faces, FaceIQA, Saliency, Aesthetic, Quality, Composition, Embedding)}
+    Tonal, Faces, FaceIQA, Saliency, Aesthetic, Quality, Composition, Embedding, VlmTags)}
 
 # Durchgaenge je Arbeitsweise (Abschnitt 5). `tonal` kostet nichts und liefert
 # Dynamikumfang und Kontrast, die die Landschaftswertung und das Portrait
@@ -64,6 +65,8 @@ def passes_for(genre: str | None, cfg: dict | None = None) -> list[str]:
     chosen = ((cfg or {}).get("measure") or {}).get("passes") or []
     names = [n for n in chosen if n in REGISTRY] if chosen else list(
         GENRE_PASSES.get((genre or DEFAULT_GENRE).lower(), GENRE_PASSES[DEFAULT_GENRE]))
+    if ((cfg or {}).get("measure") or {}).get("vlm_tags") and "vlm_tags" not in names:
+        names.append("vlm_tags")             # der optionale Durchgang, mit der Installation eingeschaltet
     return [n for n in REGISTRY if n in names]
 
 
@@ -401,7 +404,7 @@ def info(cfg: dict | None = None,
     out = []
     for name, cls in (REGISTRY if registry is None else registry).items():
         p = _make(cls, models, cfg or {})
-        out.append({"name": name, "licence": p.licence, "model": p.model_id,
+        out.append({"name": name, "optional": p.optional, "licence": p.licence, "model": p.model_id,
                     "source": p.source, "size": p.size, "size_mb": p.size_mb,
                     "missing": absent_packages(p), "cached": p.cached()})
     return out
@@ -434,6 +437,8 @@ def download_locked(cfg, registry=None, progress=None, passes=None, cancel=None)
     for name, cls in (REGISTRY if registry is None else registry).items():
         if passes is not None and name not in passes:
             continue
+        if passes is None and cls.optional:
+            continue                     # ein optionaler Durchgang nur auf ausdruecklichen Wunsch
         if cancel is not None and cancel.is_set():
             raise runtime.Cancelled()
         p = _make(cls, models, cfg)

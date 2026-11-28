@@ -14,7 +14,7 @@ from __future__ import annotations
 import threading
 from typing import Callable
 
-from . import measure, runtime
+from . import config, measure, runtime
 from .measure import weights
 
 Progress = Callable[[dict], None]
@@ -22,7 +22,8 @@ Progress = Callable[[dict], None]
 
 def pass_names(passes: list[str] | None) -> list[str]:
     """Die Durchgaenge mit Gewichten, in Registry-Reihenfolge; ohne Angabe alle."""
-    wanted = set(passes) if passes else set(measure.REGISTRY)
+    # Ohne Angabe alle ausser den optionalen: der Zusatz kommt nur auf ausdruecklichen Wunsch.
+    wanted = set(passes) if passes else {n for n, c in measure.REGISTRY.items() if not c.optional}
     unknown = wanted - set(measure.REGISTRY)
     if unknown:
         raise ValueError(f"Unbekannte Durchgänge: {', '.join(sorted(unknown))}")
@@ -56,6 +57,8 @@ def run(passes: list[str] | None, cfg: dict, progress: Progress,
         elif p["weights_mb"]:
             runtime.check_disk(p["weights_mb"], packages_mb=0)
         notes = _weights(p["passes"], cfg, models, progress, cancel)
+    if passes and "vlm_tags" in passes and not notes:
+        config.save(config.USER_CONFIG, "measure", {"vlm_tags": True})   # der Zusatz laeuft ab jetzt mit
     return {"mode": measure.mode(), "installed": p["passes"], "notes": notes}
 
 

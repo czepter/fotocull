@@ -30,6 +30,7 @@ class Pass:
     size: str = ""
     size_mb: int = 0                 # grobe Groesse der Gewichte, fuer Platzpruefung und Fortschritt
     columns: tuple[str, ...] = ()
+    optional: bool = False           # nicht bei den Durchgaengen einer Arbeitsweise, nur auf Wunsch
     # (Importname, pip-Name). find_spec laedt das Paket nicht.
     packages: tuple[tuple[str, str], ...] = ()
     batch: int = 4

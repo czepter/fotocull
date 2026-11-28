@@ -157,6 +157,16 @@ Mit den Vektoren kommen zwei Dinge in die Oberfläche: das Suchfeld
 (`GET /api/search?q=ringtausch`) und „Ähnliche“ (`GET /api/images/{id}/similar`)
 im Einzelbild. Das Textmodell bleibt nach der ersten Suche geladen.
 
+### Optional: Bildbeschreibung (`vlm_tags`)
+
+Ein kleines Sprachmodell (Qwen3.5-2B, Apache-2.0, rund 4,6 GB) kann jedes Arbeitsbild lesen und
+Tags, Rolle und Minderjährige selbst benennen. Es ist **aus**, bis du es in den Einstellungen
+unter „Lokale Modelle“ als Zusatz installierst (die Installation schaltet es ein, ein Knopf
+schaltet es wieder aus; Konfiguration `measure.vlm_tags`). Seine Tags und seine Rolle gehen den
+Zero-Shot-Werten vor; Kinder werden mit dem Zero-Shot und der Gesichtsmessung verodert. Auf dem
+Prozessor kostet es rund 18 Sekunden je Bild, auf Metal oder CUDA deutlich weniger. Ungültige
+Antworten werden verworfen, nicht zurechtgebogen.
+
 ### Lizenz der Gewichte
 
 fotocull ist für den eigenen Gebrauch. Die Gewichte von InsightFace (Gesichter und Alter),

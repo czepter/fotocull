@@ -46,6 +46,7 @@ Lizenztext von Facet (Datei `LICENSE` im Repository):
 | `faces` | InsightFace buffalo_l (SCRFD, 106 Landmarks, Alter; `buffalo_l.zip` mit fester SHA-256) | https://github.com/deepinsight/insightface | nur nicht-kommerziell |
 | `face_iqa` | TOPIQ-NR-Face | pyiqa, https://github.com/chaofengc/IQA-PyTorch | nur nicht-kommerziell |
 | `saliency` | BiRefNet_dynamic | https://huggingface.co/ZhengPeng7/BiRefNet_dynamic | MIT |
+| `vlm_tags` (optional) | Qwen3.5-2B | https://huggingface.co/Qwen/Qwen3.5-2B | Apache-2.0 |
 | `aesthetic` | TOPIQ-IAA | pyiqa | nur nicht-kommerziell |
 | `quality` | LIQE | pyiqa | nur nicht-kommerziell |
 | `composition` | SAMP-Net und U2-Net-P | Facet-Release `model-weights-v1` | unklar, nur fuer den eigenen Gebrauch |

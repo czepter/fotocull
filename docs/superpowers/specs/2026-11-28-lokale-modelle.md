@@ -144,7 +144,7 @@ Weiche und nicht im Schnellweg: dort beginnt der gewählte Auftrag selbst mit de
 | `quality` | LIQE (pyiqa) | torch | technische Qualität 1..5 | nur nicht-kommerziell |
 | `composition` | SAMP-Net | torch | Bildaufbau | unklar |
 | `embedding` | SigLIP 2 so400m NaFlex | torch | 1152-d-Vektor | Apache-2.0 |
-| `vlm_tags` (optional, **noch nicht umgesetzt**) | Qwen3.5-2B | torch | Tags, Rolle, Kinder aus dem Bild | Apache-2.0 |
+| `vlm_tags` (optional, Vorgabe aus) | Qwen3.5-2B | torch | Tags, Rolle, Kinder aus dem Bild | Apache-2.0 |
 
 Dazu ohne Modell: **Dynamikumfang** und **Kontrast** (numpy auf dem Preview).
 
@@ -252,10 +252,26 @@ Textmodell lädt also nur beim ersten Mal. Kein weiterer Bilddurchlauf.
 - Ergebnis in die Spalten der Tabelle `score` (`emotion`, `moment`, `role`, `tags`,
   `minors`); `model` ist `siglip2-zeroshot@<Hash der Prompts>`. `composition` bleibt
   der Bildaufbau aus SAMP-Net.
-- **Optional `vlm_tags`** (Entwurf, nicht gebaut): ein kleines Sprachmodell (Qwen3.5-2B) beschreibt jedes Bild
-  im Schema aus TAGS, Rolle und Minderjährigen. Vorgabe aus; ein Extra-Download in der
-  Installationskarte. Liegt es vor, gehen seine Tags, Rolle und Minderjährigen vor, und
-  Minderjährige verknüpft ein ODER mit dem Zero-Shot.
+- **Optional `vlm_tags`** (gebaut, `measure/vlm_tags.py`): ein kleines Sprachmodell (Qwen3.5-2B,
+  Apache-2.0, rund 4,6 GB, transformers auf Metal, CUDA oder CPU) liest jedes Arbeitsbild und
+  antwortet mit einem JSON-Objekt: bis zu drei der 17 TAGS, eine der vier Rollen
+  (establisher, anchor, detail, bracket) und Ja/Nein für Minderjährige („im Zweifel ja“).
+  Aufruf wie in Facets VLM-Tagger (Chat-Vorlage ohne Denkmodus, greedy, begrenzte Bildtoken).
+  Eine Grammatik, die die Ausgabe erzwingt, gibt es in transformers nicht ohne Zusatzpaket;
+  darum wird **streng gelesen**: was nicht im Vokabular steht, fällt weg (kein Editierabstand,
+  keine Korrektur), ein Feld in falscher Form gilt als unbeantwortet, ein unlesbares Ganzes
+  ist ein Messwert ohne Felder. Es ist ein Messdurchgang wie die anderen: eigener Eintrag in
+  `measure.passes` (Kennung enthält den Hash des Prompts), idempotent, Spalten `vlm_tags`,
+  `vlm_role`, `vlm_minors`. Er gehört zu keiner Arbeitsweise und ist aus
+  (`measure.vlm_tags = false`); die Installationskarte bietet ihn als Zusatz mit Größe und
+  Lizenz an, die Installation schaltet ihn ein, ein Schalter in der Karte wieder aus.
+  Liegt eine Antwort vor, gehen seine Tags und seine Rolle vor (ein unbeantwortetes Feld lässt
+  den Zero-Shot gelten), Minderjährige verknüpft ein ODER mit dem Zero-Shot und der
+  Gesichtsmessung. Eine neue Antwort macht die Bewertung des Bildes veraltet
+  (`score.bases`). Gemessen am Wikimedia-Beispiel (5 Bilder, CPU, 8 Kerne): rund 18 s je Bild
+  nach 3 s Laden; das Modell füllt die Tag-Liste gern mit `detail` und `candid` auf, trifft
+  Kind, Ring und Kuss aber. Für 3000 Bilder sind das auf der CPU rund 15 Stunden: sinnvoll
+  nur auf Metal oder CUDA oder für die Vorauswahl.
 
 ### Stufe 4 — Auswahl
 

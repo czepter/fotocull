@@ -15,6 +15,7 @@ gerankt: die Skala des Modells ist beliebig, die Reihenfolge nicht.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from typing import Callable
@@ -140,6 +141,22 @@ def minors_of(min_age: int | None, p_child: float, z: dict) -> bool:
     return p_child >= z["child_threshold"]
 
 
+def vlm_of(row: dict | None) -> dict | None:
+    """Die Antwort des optionalen Durchgangs ``vlm_tags`` zu einem Bild, oder ``None``, wenn er
+    dieses Bild nicht gemessen hat. Felder, die das Modell nicht gueltig beantwortet hat, sind
+    ``None``."""
+    if not row or "vlm_tags" not in (row.get("passes") or {}):
+        return None
+    raw = row.get("vlm_tags")
+    try:
+        tags = None if raw is None else [t for t in json.loads(raw) if t in prompts.TAGS]
+    except ValueError:
+        tags = None
+    minors = row.get("vlm_minors")
+    return {"tags": tags, "role": row.get("vlm_role"),
+            "minors": None if minors is None else bool(minors)}
+
+
 def analyse(con: sqlite3.Connection, cfg: dict, ps: dict) -> dict[int, dict]:
     """Alle Bilder mit Vektor: emotion, moment, role, tags, minors (``score``-Felder).
     Rangen ueber das ganze Shooting, nicht nur die Bilder dieses Laufs."""
@@ -187,10 +204,20 @@ def analyse(con: sqlite3.Connection, cfg: dict, ps: dict) -> dict[int, dict]:
         thr = {t: prompts.TAG_THRESHOLD.get(t, z["tag_threshold"]) for t in tag_names}
         hits = sorted(((float(p_tag[t][k]), t) for t in tag_names if p_tag[t][k] >= thr[t]),
                       reverse=True)
+        tags = [t for _p, t in hits[:3]]
+        minors = minors_of(get(i, "min_age"), float(p_child[k]), z)
+        v = vlm_of(m.get(i))
+        if v:
+            # Der optionale Durchgang vlm_tags: seine Tags und seine Rolle gehen vor, was er
+            # nicht beantwortet hat, bleibt beim Zero-Shot. Minderjaehrige: ODER, im Zweifel wahr.
+            if v["tags"] is not None:
+                tags = v["tags"]
+            if v["role"] is not None:
+                role = v["role"]
+            minors = minors or v["minors"] is True
         out[i] = {
             "emotion": int(round(e)), "moment": int(round(float(mom[k]))), "role": role,
-            "tags": [t for _p, t in hits[:3]],
-            "minors": minors_of(get(i, "min_age"), float(p_child[k]), z),
+            "tags": tags, "minors": minors,
         }
     return out
 

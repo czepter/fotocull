@@ -43,14 +43,18 @@ def bases(con: sqlite3.Connection) -> dict[int, str]:
     vec = {r["image_id"]: (r["model"], r["vector"][:32]) for r in con.execute(
         "SELECT image_id, model, vector FROM embedding")}
     out: dict[int, str] = {}
-    for r in con.execute("SELECT image_id, passes, faces, min_age FROM measure"):
+    for r in con.execute("SELECT image_id, passes, faces, min_age, vlm_tags, vlm_role, vlm_minors "
+                         "FROM measure"):
         try:
             passes = json.loads(r["passes"] or "{}")
         except ValueError:
             passes = {}
         v = vec.get(r["image_id"], (None, b""))
-        blob = json.dumps([passes.get("faces"), passes.get("embedding"), r["faces"], r["min_age"],
-                           v[0], v[1].hex()])
+        parts = [passes.get("faces"), passes.get("embedding"), r["faces"], r["min_age"],
+                 v[0], v[1].hex()]
+        if "vlm_tags" in passes:             # nur mit dem Zusatz: sonst bleibt die Grundlage wie sie war
+            parts += [passes["vlm_tags"], r["vlm_tags"], r["vlm_role"], r["vlm_minors"]]
+        blob = json.dumps(parts)
         out[r["image_id"]] = hashlib.sha1(blob.encode()).hexdigest()[:12]
     return out
 
