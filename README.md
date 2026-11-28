@@ -247,6 +247,14 @@ derzeit nur für CUDA 13.2 (Treiber ab 580); ältere Treiber bekommen den Prozes
 Pins auf eine ältere CUDA-Fassung passen. Erzwingen:
 `FOTOCULL_TORCH_BACKEND=cpu` (oder `cu132`) vor dem Start der App; neu installieren, wenn
 eine Karte dazukommt (Einstellungen › Lokale Modelle › Entfernen, dann Installieren).
+Ist eine NVIDIA-Karte da, aber der Treiber älter als 580, steht auf der Karte „Lokale Modelle“
+(und bei `fotocull models`) ein Hinweis mit Karte und Treiber: die Modelle laufen dann auf
+dem Prozessor.
+
+**macOS Apple Silicon braucht macOS 15 oder neuer für die Modelle.** Die festgelegten Pakete
+gibt es dort erst ab macOS 14 (torch 2.15, torchvision, onnxruntime) und ab macOS 15 (OpenCV 5.1).
+Auf einem älteren macOS lehnt die Installation vorab ab und sagt es; die App selbst läuft ab
+macOS 13. Der Intel-Mac (älterer Satz) braucht nur macOS 13.
 
 **Intel-Mac.** PyTorch veröffentlicht für macOS x86_64 nichts nach torch 2.2.2. Die Laufzeit
 bekommt darum einen eigenen, älteren Satz (`fotocull/measure/requirements-lokal-macos-x86_64.txt`:

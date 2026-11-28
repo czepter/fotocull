@@ -1482,7 +1482,11 @@ def api_models() -> dict:
         # Welcher Paketsatz auf diesem Rechner gebaut wird; "note" nennt Einschraenkungen.
         "platform": {"system": platform.system(), "machine": platform.machine(),
                      "intel_mac": runtime.intel_mac(),
-                     "note": runtime.INTEL_MAC_NOTE if runtime.intel_mac() else ""},
+                     "note": runtime.INTEL_MAC_NOTE if runtime.intel_mac() else "",
+                     # Nicht installierbar (macOS zu alt fuer die Pakete): der Text sagt warum.
+                     "blocked": runtime.install_block()},
+        # NVIDIA-Karte da, aber die Modelle rechnen auf dem Prozessor (Treiber unter 580).
+        "gpu_note": measure.gpu_note(),
         "device": measure.device_words(cfg), "passes": rows, "plan": plan,
         "total_mb": sum(r["size_mb"] for r in rows if not r["optional"]),
         "vlm_on": bool((cfg.get("measure") or {}).get("vlm_tags")),
@@ -1530,6 +1534,8 @@ def api_models_install(body: InstallBody) -> dict:
         raise HTTPException(400, str(exc)) from exc
     if cfg.get("offline"):
         raise HTTPException(400, "--offline ist gesetzt: Die Installation braucht das Netz.")
+    if runtime.install_block() and installer.plan(cfg, body.passes)["needs_runtime"]:
+        raise HTTPException(400, runtime.install_block())       # vorab, nicht als Fehler von uv
     with state.lock:
         old = _install_state()
         if old and old.state == "läuft":

@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import cluster, config, db, export, index, lock, measure, score, select, server, technical
+from . import cluster, config, db, export, index, lock, measure, runtime, score, select, server, technical
 
 
 def _progress(done: int, total: int, current: str) -> None:
@@ -87,7 +87,11 @@ def cmd_models(args) -> int:
           f"Laufzeit unter ~/.fotocull/runtime, missing = nichts installiert)")
     print(f"Gewichte:   {measure.weights.models_dir(cfg)}")
     print("Gesichter (InsightFace) rechnen auf der CPU, auch auf dem Mac; "
-          "die torch-Durchgänge auf dem Rechenwerk oben.\n")
+          "die torch-Durchgänge auf dem Rechenwerk oben.")
+    for hint in (runtime.install_block(), measure.gpu_note()):
+        if hint:
+            print(f"Hinweis:    {hint}")
+    print()
     for row in measure.info(cfg):
         state = ("auf diesem System nicht verfügbar: " + row["unsupported"] if row["unsupported"]
                  else "Paket fehlt: " + ", ".join(row["missing"]) if row["missing"]

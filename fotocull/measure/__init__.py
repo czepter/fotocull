@@ -132,6 +132,23 @@ def device_words(cfg: dict | None = None) -> str:
     return f"Die Modelle rechnen auf {wo}.{rest}"
 
 
+def gpu_note() -> str:
+    """Ein Hinweis, wenn eine NVIDIA-Karte da ist, die Modelle aber auf dem Prozessor rechnen
+    (Treiber unter 580, siehe ``runtime.gpu_note``). Aendert nichts am Verhalten."""
+    if platform.system() == "Darwin":
+        return ""
+    if mode() == "inprocess":
+        try:
+            backend = "cu" if device_mod.pick().torch == "cuda" else "cpu"
+        except (RuntimeError, ValueError, ImportError):
+            backend = "cpu"
+    else:
+        backend = runtime.state().get("torch_backend")
+        if backend == "pypi":
+            backend = None
+    return runtime.gpu_note(backend)
+
+
 # Es laeuft schon eine Messung oder Installation - in diesem Prozess oder, ueber die
 # Dateisperre (lock.py), in einem anderen. Dieselbe Klasse wie ``lock.Busy``.
 Busy = lock.Busy

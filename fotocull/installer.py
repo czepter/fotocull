@@ -56,6 +56,8 @@ def run(passes: list[str] | None, cfg: dict, progress: Progress,
     if cfg.get("offline"):
         raise runtime.InstallError("--offline ist gesetzt: Die Installation braucht das Netz.")
     p = plan(cfg, passes)
+    if p["needs_runtime"] and runtime.install_block():
+        raise runtime.InstallError(runtime.install_block())
     models = weights.models_dir(cfg)
     with measure.exclusive():
         if p["needs_runtime"]:               # auch die Aktualisierung einer veralteten Laufzeit

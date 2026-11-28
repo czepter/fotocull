@@ -608,6 +608,8 @@ function modelleKarteHtml(m) {
       ${!m.dng.found && m.dng.supported ? '<button class="btn shrink-0" id="mDngSeite">Download-Seite öffnen</button>' : ''}
     </div>
     ${m.platform?.note ? `<div class="muted">${esc(m.platform.note)}</div>` : ''}
+    ${m.platform?.blocked ? `<div class="muted"><b>${esc(m.platform.blocked)}</b></div>` : ''}
+    ${m.gpu_note ? `<div class="muted">${esc(m.gpu_note)}</div>` : ''}
     ${m.runtime.torch_backend ? `<div class="muted">Pakete: torch ${esc(m.runtime.torch || '')} ${
       m.runtime.torch_backend === 'cpu' ? '(Prozessor)'
       : m.runtime.torch_backend.startsWith('cu') ? `(NVIDIA CUDA, ${esc(m.runtime.torch_backend)})` : ''}</div>` : ''}

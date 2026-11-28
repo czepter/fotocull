@@ -115,6 +115,97 @@ INTEL_MAC_NOTE = ("Auf dem Intel-Mac läuft ein älterer Paketsatz (torch 2.2): 
                   "Alle anderen Durchgänge laufen, auf dem Prozessor.")
 
 
+# ------------------------------------------------------------------ NVIDIA und macOS
+
+# torch 2.15.0 gibt es fuer Linux und Windows nur mit CUDA 13.2 (cu132) und fuer den Prozessor.
+# cu132 verlangt einen NVIDIA-Treiber ab 580; ein aelterer bekommt von uv still torch fuer den
+# Prozessor (``--torch-backend auto`` nimmt den hoechsten Index, den der Treiber kann).
+CUDA_MIN_DRIVER = 580
+
+# Mindestversion von macOS fuer die gepinnten Raeder auf Apple Silicon (requirements-lokal.txt),
+# je Paket das kleinste ``macosx_N_0_arm64`` auf PyPI fuer Python 3.12. Gilt, bis die Pins
+# wechseln (ein Test haelt die Pins fest). uv nimmt nur Raeder bis zur laufenden Version und
+# bricht sonst mit einem Aufloesungsfehler ab oder versucht, OpenCV zu bauen.
+MAC_ARM_WHEELS = {"torch": ("2.15.0", 14), "torchvision": ("0.29.2", 14),
+                  "onnxruntime": ("1.32.0", 14), "opencv-python-headless": ("5.1.0.95", 15)}
+MAC_ARM_MIN = max(v[1] for v in MAC_ARM_WHEELS.values())
+# Der Intel-Mac nutzt den aelteren Satz (torch 2.2.2: macosx_10_9; onnxruntime 1.23.2 und
+# OpenCV 4.11: macosx_13_0). Das ist die Mindestversion des Bundles (LSMinimumSystemVersion):
+# dort braucht es keine eigene Pruefung.
+MAC_INTEL_MIN = 13
+
+
+def apple_silicon() -> bool:
+    return platform.system() == "Darwin" and platform.machine() == "arm64"
+
+
+def mac_version() -> tuple[int, int] | None:
+    """Die laufende macOS-Version, oder ``None``, wenn sie sich nicht sicher sagen laesst
+    (nicht macOS; ``10.16`` ist die Notversion, die ein aelteres Python unter macOS 11 und neuer
+    meldet)."""
+    if platform.system() != "Darwin":
+        return None
+    parts = platform.mac_ver()[0].split(".")
+    try:
+        major, minor = int(parts[0]), int(parts[1]) if len(parts) > 1 else 0
+    except (ValueError, IndexError):
+        return None
+    return None if (major, minor) == (10, 16) or major < 10 else (major, minor)
+
+
+def install_block() -> str:
+    """Warum sich die Laufzeit auf diesem Rechner gar nicht bauen laesst (deutscher Text),
+    sonst ``""``. Heute: Apple Silicon mit einem macOS, fuer das es die Raeder nicht gibt."""
+    version = mac_version()
+    if not apple_silicon() or version is None or version[0] >= MAC_ARM_MIN:
+        return ""
+    wheels = ", ".join(f"{name} {ver}" for name, (ver, need) in MAC_ARM_WHEELS.items()
+                       if need > version[0])
+    return (f"Die lokalen Modelle brauchen auf einem Apple-Silicon-Mac macOS {MAC_ARM_MIN} oder neuer "
+            f"(PyTorch 2.15 und onnxruntime ab macOS 14, OpenCV 5.1 ab macOS 15). Dieser Mac hat macOS "
+            f"{version[0]}.{version[1]}; für {wheels} gibt es hier kein Paket. "
+            "Nach einem Update von macOS lässt sich installieren.")
+
+
+_gpu_cache: dict = {}
+
+
+def nvidia_gpu() -> dict | None:
+    """Die erste NVIDIA-Karte mit Treiber (``nvidia-smi``), sonst ``None`` (keine Karte, kein
+    Treiber, nicht auffindbar). Kurz zwischengespeichert: die Oberflaeche fragt oft."""
+    now = time.monotonic()
+    if _gpu_cache and now - _gpu_cache["at"] < 30:
+        return _gpu_cache["value"]
+    value = None
+    if platform.system() != "Darwin":
+        try:
+            res = subprocess.run(
+                ["nvidia-smi", "--query-gpu=name,driver_version", "--format=csv,noheader"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+                **({"creationflags": _NO_WINDOW} if is_windows() else {}))
+            line = res.stdout.strip().splitlines()[0] if res.returncode == 0 and res.stdout.strip() else ""
+            name, _, driver = (part.strip() for part in line.partition(","))
+            if name and re.match(r"^\d+", driver):
+                value = {"name": name, "driver": driver, "driver_major": int(driver.split(".")[0])}
+        except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+            value = None
+    _gpu_cache.update(at=now, value=value)
+    return value
+
+
+def gpu_note(backend: str | None) -> str:
+    """Ein deutscher Hinweis, wenn eine NVIDIA-Karte da ist, die Modelle aber auf dem Prozessor
+    rechnen (oder rechnen werden): der Treiber ist aelter als ``CUDA_MIN_DRIVER``. ``backend`` ist
+    das gebaute torch-Backend (``cpu``, ``cu132``) oder ``None``, solange noch nichts gebaut ist:
+    dann gilt die Vorhersage nach dem Treiber. Sonst ``""``."""
+    gpu = nvidia_gpu()
+    if gpu is None or (backend or "").startswith("cu") or gpu["driver_major"] >= CUDA_MIN_DRIVER:
+        return ""                                  # CUDA, oder der Treiber ist neu genug
+    return (f"NVIDIA-Grafikkarte gefunden ({gpu['name']}, Treiber {gpu['driver']}). Die Modelle "
+            f"brauchen für CUDA einen Treiber ab Version {CUDA_MIN_DRIVER}; bis dahin rechnen sie auf dem "
+            "Prozessor. Nach einem Treiber-Update die Laufzeit entfernen und neu installieren.")
+
+
 def _variant() -> str:
     return INTEL_MAC_SUFFIX if intel_mac() else ""
 
@@ -523,6 +614,8 @@ def build(progress: Progress, cancel: threading.Event, offline: bool = False,
     venv schon (Aktualisierung), wird es weiterbenutzt."""
     if offline:
         raise InstallError("--offline ist gesetzt: Die Installation braucht das Netz.")
+    if install_block():
+        raise InstallError(install_block())
     check_disk(weights_mb)
     root = runtime_dir()
     root.mkdir(parents=True, exist_ok=True)
