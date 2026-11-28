@@ -353,6 +353,15 @@ def test_mac_bekommt_kein_torch_backend(rt, monkeypatch):
         assert json.loads(runtime.marker_path().read_text())["torch_backend"] == "pypi"
 
 
+@pytest.mark.parametrize("system,machine", [("Darwin", "arm64"), ("Darwin", "x86_64"),
+                                            ("Linux", "x86_64"), ("Windows", "AMD64")])
+def test_jeder_installationsaufruf_nimmt_nur_fertige_raeder(rt, monkeypatch, system, machine):
+    """--no-build auf jeder Plattform: fehlt ein Rad, weicht der Aufloeser aus, statt zu bauen."""
+    cmds = _build(rt, monkeypatch, system, machine, "torch==2.15.0+cpu\n", "3.12.3\n2.15.0+cpu\n")
+    installs = [c for c in cmds if c[1:3] == ["pip", "install"]]
+    assert installs and all("--no-build" in c for c in installs)
+
+
 def test_der_alte_nvidia_smi_weg_ist_weg():
     assert not hasattr(runtime, "wants_cpu_torch")
     assert "--index-url" not in (ROOT / "fotocull/runtime.py").read_text("utf-8")

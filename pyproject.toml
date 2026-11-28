@@ -39,3 +39,8 @@ include = ["fotocull*"]
 
 [tool.setuptools.package-data]
 fotocull = ["static/*", "measure/*.txt"]
+
+[tool.pytest.ini_options]
+markers = [
+    "network: braucht Netz und das gepinnte uv (FOTOCULL_TEST_UV oder uv im PATH); ohne beides uebersprungen",
+]

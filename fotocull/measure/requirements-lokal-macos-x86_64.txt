@@ -8,6 +8,10 @@
 #                    (siehe overrides-lokal-macos-x86_64.txt)
 #   onnxruntime 1.23.2, opencv-python-headless 4.11.0.86, kornia 0.8.3: neuere haben kein
 #                    Rad fuer macOS x86_64 oder verlangen NumPy 2 / ein neueres torch
+# Mitgezogene Pakete ohne Rad fuer macOS x86_64 (numba/llvmlite ueber pyiqa -> facexlib,
+# sentencepiece ueber transformers): jeweils die neueste Fassung mit Rad. Ohne diese Pins
+# nimmt der Aufloeser die neuesten (llvmlite 0.50, numba 0.68, sentencepiece 0.2.3), die es
+# dort nur als Quelltext gibt; der Aufruf laeuft mit --no-build und wuerde sonst nichts finden.
 # Nicht moeglich: vlm_tags (Qwen3.5 braucht transformers>=5.2, also torch>=2.6).
 # Ein anderer Hash dieser Datei heisst in der App "Aktualisierung noetig".
 pillow==13.0.0
@@ -21,3 +25,6 @@ opencv-python-headless==4.11.0.86
 timm==1.0.31
 einops==0.8.2
 kornia==0.8.3
+llvmlite==0.45.1
+numba==0.62.1
+sentencepiece==0.2.2

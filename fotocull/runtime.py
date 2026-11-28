@@ -632,7 +632,10 @@ def build(progress: Progress, cancel: threading.Event, offline: bool = False,
              env, progress, cancel, "Laufzeit laden: Python", watch=root, expect_mb=60)
     backend = torch_backend(uv, py, env)
     # Jeder Aufruf, der torch oder torchvision beruehren kann, bekommt dasselbe --torch-backend.
-    base = [str(uv), "pip", "install", "--python", str(py), "--color", "never",
+    # --no-build: nur fertige Raeder. Fehlt fuer die neueste Fassung eines Pakets ein Rad
+    # (macOS x86_64: llvmlite, numba, sentencepiece), weicht der Aufloeser auf eine aeltere
+    # aus, statt einen Compiler zu verlangen, den ein normaler Rechner nicht hat.
+    base = [str(uv), "pip", "install", "--no-build", "--python", str(py), "--color", "never",
             *(["--torch-backend", backend] if backend else [])]
     label = {"cpu": " (Prozessor)", None: ""}.get(backend, f" (NVIDIA CUDA, {backend})")
     _run([*base, "-r", str(requirements_path()), "--override", str(overrides_path())],
