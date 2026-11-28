@@ -45,7 +45,7 @@ def migrate_recent() -> None:
 
 # Die Stufen heissen in der Oberflaeche anders als im Code. Der Server braucht
 # die Namen nur fuer Fehlermeldungen, die der Nutzer liest.
-STUFEN = {"scan": "Einlesen", "prepare": "Arbeitsbilder", "measure": "Messen",
+STUFEN = {"scan": "Einlesen", "prepare": "Arbeitsbilder", "measure": "Messen", "rescore": "Neu bewerten",
           "cluster": "Serien", "shortlist": "Vorauswahl", "score": "Bewerten",
           "select": "Auswählen", "export": "Exportieren", "quick": "Schnellauswahl"}
 
@@ -580,7 +580,9 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
         # nie gelaufen ist, der Repraesentant. Genau das, was Stufe 3 bewertet.
         "picked": con.execute(
             "SELECT COUNT(*) FROM cluster_member WHERE pick_rank IS NOT NULL").fetchone()[0],
-        "to_score": con.execute(f"SELECT COUNT(*) FROM ({score.PICKED})").fetchone()[0],
+        # Was (neu) bewertet werden muss: unbewertet, von einem anderen Modell oder veraltet.
+        "to_score": len(score.pending(con)),
+        "dng_failed": con.execute("SELECT COUNT(*) FROM dng_state WHERE state = 'failed'").fetchone()[0],
         "open_groups": con.execute(
             """SELECT COUNT(*) FROM (
                  SELECT c.id FROM cluster c JOIN cluster_member m ON m.cluster_id = c.id
@@ -1045,7 +1047,8 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
     con = shoot.con()
     try:
         if job.stage == "scan":
-            total, notes = index.run(shoot.path, con, cfg, job.progress)
+            total, notes = index.run(shoot.path, con, cfg, job.progress,
+                                     retry_failed=bool(params.get("retry")))
             job.notes += [f"{n.rel_path}: {n.reason}" for n in notes]
             measured, tnotes = technical.run(shoot.path, con, cfg, job.progress)
             job.notes += tnotes
@@ -1062,7 +1065,8 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
             # Beim Oeffnen eines Ordners: Arbeitsbilder (Stufe 0), Technik, und - wenn die
             # Modelle da sind - die Messung. Ohne Gruppieren: dessen Regler bleiben beim
             # Benutzer. Idempotent, ein zweiter Lauf kostet nur, was neu ist.
-            total, notes = index.run(shoot.path, con, cfg, job.progress)
+            total, notes = index.run(shoot.path, con, cfg, job.progress,
+                                     retry_failed=bool(params.get("retry")))
             job.notes += [f"{n.rel_path}: {n.reason}" for n in notes]
             measured, tnotes = technical.run(shoot.path, con, cfg, job.progress)
             job.notes += tnotes
@@ -1110,6 +1114,9 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
             job.result = shortlist.run(shoot.path, con, cfg, None, job.progress)
         elif job.stage == "score":
             job.result = score.run(shoot.path, con, cfg, job.progress)
+        elif job.stage == "rescore":
+            # "Neu bewerten": die Bewertungen des Modells weg, Entscheidungen von Hand bleiben.
+            job.result = score.run(shoot.path, con, cfg, job.progress, rescore=True)
         elif job.stage == "select":
             job.result = select.run(shoot.path, con, cfg,
                                     int(params.get("highlights", 30)),
@@ -1129,14 +1136,21 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
 
 @app.post("/api/jobs")
 def api_job(body: JobBody, shoot: Shoot = Depends(current)) -> dict:
-    if state.job_of(shoot):
-        raise HTTPException(400, "In diesem Shooting läuft schon etwas")
-    notes = apply_cluster_params(shoot, body.params) if body.stage in ("scan", "cluster") else []
+    # Pruefen und eintragen in einem Zug unter dem Schloss: zwei gleichzeitige Anfragen
+    # (ein Doppelklick, ein zweiter Tab) duerfen nicht beide "frei" sehen.
     with state.lock:
+        if state.job_of(shoot):
+            raise HTTPException(400, "In diesem Shooting läuft schon etwas")
         job = Job(id=state.next_job, stage=body.stage, shoot=shoot.key)
-        job.notes += notes
         state.jobs[job.id] = job
         state.next_job += 1
+    try:
+        if body.stage in ("scan", "cluster"):
+            job.notes += apply_cluster_params(shoot, body.params)
+    except BaseException:
+        with state.lock:
+            state.jobs.pop(job.id, None)
+        raise
     threading.Thread(target=_run_job, args=(job, shoot, body.params), daemon=True).start()
     return {"id": job.id, "stage": job.stage, "shoot": job.shoot}
 

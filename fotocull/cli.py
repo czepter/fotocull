@@ -33,7 +33,7 @@ def cmd_scan(args) -> int:
     shoot = args.shoot
     cfg = _load(args)
     con = db.connect(shoot)
-    total, notes = index.run(shoot, con, cfg, _progress)
+    total, notes = index.run(shoot, con, cfg, _progress, retry_failed=args.retry_dng)
     print(f"Eingelesen: {total} neu")
     measured, tnotes = technical.run(shoot, con, cfg, _progress)
     print(f"Technik: {measured} auf Schärfe geprüft")
@@ -124,7 +124,7 @@ def cmd_score(args) -> int:
     if args.offline:
         cfg["offline"] = True
     con = db.connect(args.shoot, create=False)
-    result = score.run(args.shoot, con, cfg, _progress)
+    result = score.run(args.shoot, con, cfg, _progress, rescore=args.neu)
     con.close()
     print(json.dumps(result, ensure_ascii=False, indent=1))
     return 0
@@ -230,6 +230,8 @@ def main(argv: list[str] | None = None) -> int:
     genre_help = "Arbeitsweise dieses Shootings (wird in <shoot>/fotocull.toml gemerkt)"
 
     p = add("scan", cmd_scan, "einlesen, auf Schärfe prüfen, messen, Serien bilden")
+    p.add_argument("--retry-dng", action="store_true",
+                   help="Raws, deren Wandlung mit dem Adobe DNG Converter scheiterte, neu versuchen")
     p.add_argument("--genre", choices=GENRES, help=genre_help)
 
     p = add("measure", cmd_measure, "lokale Modelle messen lassen (Stufe 1b)")
@@ -255,6 +257,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="Zustand mit dieser Kennung übernehmen, ohne Rückfrage")
 
     p = add("score", cmd_score, "bewerten (lokal, Zero-Shot über die Vektoren)")
+    p.add_argument("--neu", action="store_true",
+                   help="alle Bewertungen des Modells verwerfen und neu rechnen (Entscheidungen "
+                        "von Hand bleiben)")
     p.add_argument("--genre", choices=GENRES, help=genre_help)
 
     p = add("select", cmd_select, "auswählen")

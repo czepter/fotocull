@@ -23,7 +23,7 @@ import numpy as np
 
 from . import db, measure, prompts, wertung
 from .measure import weights
-from .score import store
+from .score import bases, store
 
 MIN_ADULT = 18
 
@@ -204,6 +204,7 @@ def run(con: sqlite3.Connection, cfg: dict, rows: list[sqlite3.Row],
     result = analyse(con, cfg, prompt_set(cfg)) if measure.embeddings(con)[0] else {}
     comp = wertung.parts_of(wertung.load_rows(con), cfg)
     scored, errors = 0, []
+    basis = bases(con)
     for done, r in enumerate(rows, start=1):
         data = result.get(r["id"])
         if data is None:
@@ -211,7 +212,7 @@ def run(con: sqlite3.Connection, cfg: dict, rows: list[sqlite3.Row],
         else:
             c = (comp.get(r["id"]) or {}).get("composition")
             data = {**data, "composition": None if c is None else int(round(10 * c))}
-            store(con, r["id"], data, model)
+            store(con, r["id"], data, model, basis.get(r["id"]))
             scored += 1
         if progress:
             progress(done, len(rows), r["filename"])

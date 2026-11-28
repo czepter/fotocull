@@ -61,7 +61,7 @@ const VERDIKT = {ok:'in Ordnung', soft:'unscharf', dark:'zu dunkel', eyes:'Augen
 const ROLLE = {establisher:'Establisher', anchor:'Anker', detail:'Detail',
                bracket:'Klammer'};
 const STUFE = {scan:'Einlesen', measure:'Messen', cluster:'Serien', shortlist:'Vorauswahl',
-               score:'Bewerten', prepare:'Arbeitsbilder', measure:'Messen',
+               score:'Bewerten', rescore:'Neu bewerten', prepare:'Arbeitsbilder', measure:'Messen',
                select:'Auswählen', export:'Exportieren',
                quick:'Schnellauswahl'};
 const ARBEITSWEISE = {hochzeit:'Hochzeit', portrait:'Portrait', landschaft:'Landschaft'};
@@ -389,7 +389,11 @@ async function openShoot(path, view = 'overview') {
   // Die Arbeitsbilder (Stufe 0) entstehen beim Oeffnen, ohne dass jemand etwas drueckt.
   // Nicht in der Weiche und nicht im Schnellweg: dort faengt der gewaehlte Auftrag selbst
   // mit dem Einlesen an, und zwei Auftraege im selben Shooting gehen nicht.
-  if (ansicht === 'overview' && !shoot.job && shoot.counts.images < shoot.counts.on_disk)
+  // Und nicht, solange die Antwort einen Fund anbietet (Uebernehmen, Zusammenfuehren): dann
+  // soll der Benutzer zuerst entscheiden, sonst waere das Einlesen schon gelaufen.
+  const entscheidung = (shoot.orphans?.length || 0) + (shoot.nested?.length || 0) > 0;
+  if (ansicht === 'overview' && !shoot.job && !entscheidung
+      && shoot.counts.images < shoot.counts.on_disk)
     startJob('prepare', {});
 }
 
@@ -763,7 +767,9 @@ async function renderOverview() {
                     c.technical < c.images ? `${c.technical} auf Schärfe geprüft` : null,
                     c.clusters ? `${c.clusters} Serien` : null].filter(Boolean).join(' · ')
                  : `${c.on_disk} Raw warten`,
-        '<button class="btn" id="jScan">Einlesen</button>')}
+        `<div class="flex items-center gap-2.5">${c.dng_failed
+          ? `<button class="btn" id="jRetry" title="${c.dng_failed} Raws, deren Wandlung mit dem Adobe DNG Converter scheiterte">Erneut versuchen</button>` : ''}
+          <button class="btn" id="jScan">Einlesen</button></div>`)}
     ${stage('measure', 'Messen',
         c.measured ? `${c.measured} von ${c.images} gemessen${c.embedded ? ` · ${c.embedded} Vektoren` : ''}${
                        c.eyes_closed ? ` · ${c.eyes_closed} mit geschlossenen Augen` : ''}`
@@ -798,7 +804,10 @@ async function renderOverview() {
         `<button class="btn" id="jShortlist" ${c.clusters ? '' : 'disabled'}>Vorauswahl</button>`)}
     ${stage('score', 'Bewerten', c.scored ? `${c.scored} von ${c.to_score} bewertet`
                                          : `${c.to_score} Bilder warten`,
-        `<button class="btn" id="jScore" ${c.clusters ? '' : 'disabled'}>Bewerten</button>`)}
+        `<div class="flex items-center gap-2.5">
+           <button class="btn" id="jRescore" ${c.scored ? '' : 'disabled'}
+                   title="Verwirft alle Bewertungen des Modells und rechnet sie neu. Entscheidungen von Hand bleiben.">Neu bewerten</button>
+           <button class="btn" id="jScore" ${c.clusters ? '' : 'disabled'}>Bewerten</button></div>`)}
     ${stage('select', 'Auswählen', `${c.highlight} Highlights · ${c.full} in der Vollauswahl`,
         `<div class="flex items-end gap-2.5">
            <label class="flex flex-col gap-1"><span class="path text-center">Highlights</span>
@@ -848,6 +857,7 @@ async function renderOverview() {
       .catch(e => toast(e.message)));
   $('#jShortlist').onclick = () => startJob('shortlist', {});
   $('#jScan').onclick = () => startJob('scan', {});
+  if ($('#jRetry')) $('#jRetry').onclick = () => startJob('scan', {retry: true});
   if ($('#jMeasure')) $('#jMeasure').onclick = () => startJob('measure', {});
   $('#main').querySelectorAll('[data-install]').forEach(el => el.onclick = () => installDialog());
   $('#main').querySelectorAll('[data-genre]').forEach(el => el.onclick = () =>
@@ -859,6 +869,10 @@ async function renderOverview() {
        scope: $('#cLocal').checked ? 'shoot' : 'global'});
   $('#btnSettings2').onclick = () => setView('settings');
   $('#jScore').onclick = () => startJob('score', {});
+  $('#jRescore').onclick = () => {
+    if (confirm('Alle Bewertungen des Modells verwerfen und neu rechnen? Entscheidungen von Hand bleiben.'))
+      startJob('rescore', {});
+  };
   $('#jSelect').onclick = () => startJob('select',
       {highlights:+$('#nHigh').value, full:+$('#nFull').value});
   $('#jGrid').onclick = () => setView('grid');
@@ -1232,7 +1246,7 @@ function tileHtml(img, i) {
   // So ist ohne Lesen sichtbar, was bewertet ist und wie hoch.
   const farbe = img.tier === 'highlight' ? 'bg-hl' : img.tier === 'full' ? 'bg-full' : 'bg-dim';
   return `<div class="tile ${marks}" data-i="${i}">
-    <img loading="lazy" class="w-full h-full object-cover block" src="${mitShoot(`/api/preview/${img.id}?w=320`)}" alt="">
+    <img loading="lazy" class="w-full h-full object-cover block" src="${mitShoot(`/api/preview/${img.id}?w=320&v=${img.preview_sha1}`)}" alt="">
     <div class="absolute top-0 inset-x-0 h-1 bg-[rgba(12,10,9,0.55)]">
       ${note != null ? `<div class="h-1 ${farbe}" style="width:${10*note}%"></div>` : ''}</div>
     ${img.role && img.role !== 'anchor'
@@ -1353,7 +1367,7 @@ function stripHtml(cur) {
       return `<div class="relative w-24 h-16 shrink-0 rounded-sm overflow-hidden cursor-pointer bg-surf2
         ${serie ? 'ring-2 ring-inset ring-hl' : 'opacity-45'} ${i === S.cursor ? 'tile-sel' : ''}"
         data-i="${i}" title="${esc(it.filename)}">
-        <img loading="lazy" class="w-full h-full object-cover block" src="${mitShoot(`/api/preview/${it.id}?w=160`)}" alt="">
+        <img loading="lazy" class="w-full h-full object-cover block" src="${mitShoot(`/api/preview/${it.id}?w=160&v=${it.preview_sha1}`)}" alt="">
         ${it.tier ? `<div class="absolute bottom-0 inset-x-0 h-1 ${
           it.tier === 'highlight' ? 'bg-hl' : it.tier === 'full' ? 'bg-full' : 'bg-line2'}"></div>` : ''}
       </div>`;
@@ -1375,7 +1389,7 @@ async function renderSingle() {
   $('#main').innerHTML = `<div class="flex grow min-h-0">
     <div class="grow min-w-0 flex flex-col bg-stage">
       <div class="grow min-h-0 flex items-center justify-center p-4">
-        <img class="max-w-full max-h-full object-contain" src="${mitShoot(`/api/preview/${img.id}?w=1600`)}" alt="">
+        <img class="max-w-full max-h-full object-contain" src="${mitShoot(`/api/preview/${img.id}?w=1600&v=${img.preview_sha1}`)}" alt="">
       </div>
       ${stripHtml(img)}
     </div>
@@ -1457,7 +1471,7 @@ async function renderCompare() {
   const items = await Promise.all(ids.map(id => api(`/api/images/${id}`)));
   $('#main').innerHTML = `<div class="grid grid-cols-2 gap-4 p-6">
     ${items.map(it => `<figure class="m-0 flex flex-col gap-1.5" data-id="${it.id}">
-      <img class="w-full h-[300px] object-contain rounded-sm bg-stage" src="${mitShoot(`/api/preview/${it.id}?w=900`)}" alt="">
+      <img class="w-full h-[300px] object-contain rounded-sm bg-stage" src="${mitShoot(`/api/preview/${it.id}?w=900&v=${it.preview_sha1}`)}" alt="">
       <figcaption class="flex items-center justify-between gap-3">
         <span class="path truncate">${esc(it.filename)}</span>
         <span class="muted whitespace-nowrap">${esc((it.captured_at||'').slice(11))} · ${it.tier||'–'}</span>
@@ -1482,7 +1496,7 @@ async function renderHighlights() {
     <div class="muted mb-3">Ziehen sortiert um. Diese Reihenfolge steht später im Export.</div>
     <div class="grid gap-5" id="hl" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))">
       ${items.map((it,i) => `<div class="tile tile-highlight" draggable="true" data-id="${it.id}">
-        <img class="w-full h-full object-cover block" src="${mitShoot(`/api/preview/${it.id}?w=320`)}" alt="">
+        <img class="w-full h-full object-cover block" src="${mitShoot(`/api/preview/${it.id}?w=320&v=${it.preview_sha1}`)}" alt="">
         <div class="absolute top-1.5 left-1.5"><div class="badge bg-hl text-ink0">${it.rank ?? i+1}</div></div>
         <div class="tile-bar"><span>${esc((it.captured_at||'').slice(11,16))}</span>
           <span class="truncate">${esc(it.phase||'')}</span></div>
