@@ -410,10 +410,13 @@ def connect(shoot: Path, create: bool = True) -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA foreign_keys=ON")
-    if create:
-        con.executescript(SCHEMA)
-        _migrate(con)
-        con.commit()
+    # Auch ein vorhandener Index (create=False) bekommt neue Tabellen und
+    # Spalten: sonst scheitert `measure` oder `score` an einem Shooting, das vor
+    # der Messung eingelesen wurde, mit "no such table". Ein fehlender Index
+    # wurde oben schon abgewiesen, hier entsteht also kein neuer Zustand.
+    con.executescript(SCHEMA)
+    _migrate(con)
+    con.commit()
     return con
 
 
