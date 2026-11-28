@@ -18,6 +18,17 @@ desktop = ["pywebview>=5"]
 # Prozessor des Modells nach, mlx rechnet.
 local = ["mlx-vlm>=0.6", "llguidance>=1.0", "torch>=2.2", "timm>=1.0"]
 
+# Stufe 1b: lokale Messmodelle (torch, pyiqa, InsightFace, SigLIP 2, BiRefNet).
+# Auf macOS bringt das PyPI-Rad von torch MPS mit und das von onnxruntime den
+# CoreML-Provider. insightface und pyiqa ziehen `opencv-python` nach; auf einem
+# Linux-Rechner ohne Bildschirm fehlt dafuer libGL - dann nach der Installation
+# `pip install --force-reinstall opencv-python-headless`.
+lokal = [
+    "torch>=2.4", "torchvision>=0.19", "transformers>=4.53", "pyiqa>=0.1.13",
+    "insightface>=0.7.3", "onnxruntime>=1.18", "opencv-python-headless>=4.9",
+    "timm>=1.0", "einops>=0.8", "kornia>=0.7",
+]
+
 [project.scripts]
 fotocull = "fotocull.cli:main"
 
