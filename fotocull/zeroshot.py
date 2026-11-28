@@ -224,15 +224,28 @@ def analyse(con: sqlite3.Connection, cfg: dict, ps: dict) -> dict[int, dict]:
 
 
 def run(con: sqlite3.Connection, cfg: dict, rows: list[sqlite3.Row],
-        progress: Callable[[int, int, str], None] | None = None) -> dict:
+        progress: Callable[[int, int, str], None] | None = None, replace: bool = False) -> dict:
     """Die ``rows`` (noch unbewertete Bilder) bewerten. ``composition`` ist der Bildaufbau
     aus SAMP-Net, als Rang im Shooting auf 0..10."""
     model = f"siglip2-zeroshot@{prompts.prompt_hash()}"
     # Ohne Bildvektoren gibt es nichts zu halten: das Textmodell wird gar nicht erst geladen.
     result = analyse(con, cfg, prompt_set(cfg)) if measure.embeddings(con)[0] else {}
     comp = wertung.parts_of(wertung.load_rows(con), cfg)
+    basis = bases(con, cfg)
+    # Alles in einer Transaktion: erst nach dem letzten Bild festgeschrieben. Bricht ein Aufruf
+    # des Fortschritts (Abbruch) oder ein Fehler ab, bleiben die alten Bewertungen.
+    try:
+        scored, errors = _store_all(con, rows, result, comp, basis, model, progress, replace)
+    except BaseException:
+        con.rollback()
+        raise
+    con.commit()
+    return {"scored": scored, "errors": errors, "model": model,
+            "note": f"{len(rows) - scored} ohne Vektor" if errors else ""}
+
+
+def _store_all(con, rows, result, comp, basis, model, progress, replace):
     scored, errors = 0, []
-    basis = bases(con)
     for done, r in enumerate(rows, start=1):
         data = result.get(r["id"])
         if data is None:
@@ -244,6 +257,7 @@ def run(con: sqlite3.Connection, cfg: dict, rows: list[sqlite3.Row],
             scored += 1
         if progress:
             progress(done, len(rows), r["filename"])
-    con.commit()
-    return {"scored": scored, "errors": errors, "model": model,
-            "note": f"{len(rows) - scored} ohne Vektor" if errors else ""}
+    if replace:                       # Neu bewerten: was nicht neu gerechnet wurde, fliegt raus
+        keep = [r["id"] for r in rows if r["id"] in result]
+        con.execute(f"DELETE FROM score WHERE image_id NOT IN ({','.join('?' * len(keep))})", keep)
+    return scored, errors

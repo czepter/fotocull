@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import prompts, wertung
+from . import config, measure, prompts, wertung
 
 
 def now() -> str:
@@ -36,36 +36,61 @@ def current_model() -> str:
     return f"siglip2-zeroshot@{prompts.prompt_hash()}"
 
 
-def bases(con: sqlite3.Connection) -> dict[int, str]:
-    """Woraus die Bewertung je Bild entsteht: Gesichtsmessung (Modell, Anzahl, juengstes
-    Alter) und Bildvektor (Modell, Anfang der Zahlen). Aendert sich eines davon - ein
-    neues Arbeitsbild, ein anderes Modell, eine Nachmessung - ist die Bewertung veraltet."""
+def _config_part(cfg: dict | None) -> list:
+    """Was an den Schwellen und Prompts haengt: Prompt-Hash, die Zahlen von ``zeroshot`` und die
+    Schwellen einzelner Tags. Ohne ``cfg`` gelten die Vorgaben. Aendert sich eines, ist die
+    Bewertung veraltet."""
+    z = (cfg or config.load()).get("zeroshot") or {}
+    return [prompts.prompt_hash(), sorted((k, v) for k, v in z.items()),
+            sorted(prompts.TAG_THRESHOLD.items())]
+
+
+def bases(con: sqlite3.Connection, cfg: dict | None = None) -> dict[int, str]:
+    """Woraus die Bewertung je Bild entsteht. Aendert sich eines davon, ist sie veraltet:
+
+    - Gesichtsmessung (Modell, Anzahl, juengstes Alter, Anteil) und Bildvektor (Modell, Anfang
+      der Zahlen);
+    - was die Rolle bestimmt: Motivanteil, Bildaufbau, Gesichtsanteil;
+    - was die Klammer bestimmt: die Serie des Bildes, seine Phase und, wer in dieser Phase
+      noch ohne Gesicht ist (die Klammer vergleicht gegen die anderen Bilder der Phase);
+    - Schwellen und Prompts (``_config_part``);
+    - mit dem Zusatz ``vlm_tags`` seine Antwort.
+
+    Alles Eingaben, nie Ausgaben der Bewertung: ein zweiter Lauf ohne Aenderung findet nichts."""
     vec = {r["image_id"]: (r["model"], r["vector"][:32]) for r in con.execute(
         "SELECT image_id, model, vector FROM embedding")}
+    rows = con.execute(
+        """SELECT m.image_id, m.passes, m.faces, m.min_age, m.face_ratio, m.subject_ratio,
+                  m.composition, m.vlm_tags, m.vlm_role, m.vlm_minors, i.phase,
+                  (SELECT cluster_id FROM cluster_member WHERE image_id = m.image_id) AS cl
+           FROM measure m JOIN image i ON i.id = m.image_id""").fetchall()
+    faceless: dict = {}
+    for r in rows:
+        if r["faces"] == 0:
+            faceless.setdefault(r["phase"], []).append((r["image_id"], r["cl"]))
+    digest = {ph: hashlib.sha1(json.dumps(sorted(members), default=str).encode()).hexdigest()[:8]
+              for ph, members in faceless.items()}
+    conf = _config_part(cfg)
     out: dict[int, str] = {}
-    for r in con.execute("SELECT image_id, passes, faces, min_age, vlm_tags, vlm_role, vlm_minors "
-                         "FROM measure"):
+    for r in rows:
         try:
             passes = json.loads(r["passes"] or "{}")
         except ValueError:
             passes = {}
         v = vec.get(r["image_id"], (None, b""))
         parts = [passes.get("faces"), passes.get("embedding"), r["faces"], r["min_age"],
-                 v[0], v[1].hex()]
+                 v[0], v[1].hex(),
+                 r["face_ratio"], r["subject_ratio"], r["composition"],
+                 r["cl"], r["phase"], digest.get(r["phase"]) if r["faces"] == 0 else None, conf]
         if "vlm_tags" in passes:             # nur mit dem Zusatz: sonst bleibt die Grundlage wie sie war
             parts += [passes["vlm_tags"], r["vlm_tags"], r["vlm_role"], r["vlm_minors"]]
-        blob = json.dumps(parts)
+        blob = json.dumps(parts, default=str)
         out[r["image_id"]] = hashlib.sha1(blob.encode()).hexdigest()[:12]
     return out
 
 
-def pending(con: sqlite3.Connection) -> list[sqlite3.Row]:
-    """Bilder der Vorauswahl, die (neu) bewertet werden muessen: ohne Bewertung, mit einer
-    Bewertung eines anderen Modells (auch die alten von Claude: ein Shooting soll nicht auf
-    zwei Skalen stehen) oder mit einer, deren Grundlage sich seitdem geaendert hat.
-    Entscheidungen von Hand bleiben aussen vor - wer 200 Bilder durchgeklickt hat,
-    verliert das nicht (sie stehen in ``decision``, nicht in ``score``)."""
-    rows = con.execute(
+def _eligible(con: sqlite3.Connection) -> list[sqlite3.Row]:
+    return con.execute(
         f"""SELECT i.id, i.filename, i.phase, i.preview_sha1, s.model AS score_model,
                   s.basis AS score_basis, s.image_id AS scored
            FROM ({PICKED}) k
@@ -74,18 +99,42 @@ def pending(con: sqlite3.Connection) -> list[sqlite3.Row]:
            WHERE i.preview_sha1 IS NOT NULL
            ORDER BY i.captured_at"""
     ).fetchall()
-    model, base = current_model(), bases(con)
-    return [r for r in rows
-            if r["scored"] is None or r["score_model"] != model or r["score_basis"] != base.get(r["id"])]
 
 
-def clear(con: sqlite3.Connection) -> int:
-    """Alle Bewertungen des Modells loeschen ("Neu bewerten"). Entscheidungen von Hand und
-    die Auswahl selbst bleiben; die naechste Auswahl rechnet mit den neuen Werten."""
-    n = con.execute("SELECT COUNT(*) FROM score").fetchone()[0]
-    con.execute("DELETE FROM score")
-    con.commit()
-    return n
+def _with_vector(con: sqlite3.Connection) -> set[int]:
+    return {r[0] for r in con.execute("SELECT image_id FROM embedding WHERE model = ?",
+                                      (measure.Embedding.model_id,))}
+
+
+def pending(con: sqlite3.Connection, cfg: dict | None = None) -> list[sqlite3.Row]:
+    """Bilder der Vorauswahl, die (neu) bewertet werden muessen: ohne Bewertung, mit einer
+    Bewertung eines anderen Modells (auch die alten von Claude: ein Shooting soll nicht auf
+    zwei Skalen stehen) oder mit einer, deren Grundlage sich seitdem geaendert hat.
+    Bilder ohne Bildvektor warten nicht: es gibt nichts zu halten (``without_vector``).
+    Entscheidungen von Hand bleiben aussen vor - wer 200 Bilder durchgeklickt hat,
+    verliert das nicht (sie stehen in ``decision``, nicht in ``score``)."""
+    have = _with_vector(con)
+    model, base = current_model(), bases(con, cfg)
+    return [r for r in _eligible(con)
+            if r["id"] in have and (r["scored"] is None or r["score_model"] != model
+                                    or r["score_basis"] != base.get(r["id"]))]
+
+
+def without_vector(con: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Bilder der Vorauswahl ohne Bildvektor des aktuellen Modells: sie koennen nicht bewertet
+    werden, bevor ``embedding`` gemessen hat."""
+    have = _with_vector(con)
+    return [r for r in _eligible(con) if r["id"] not in have]
+
+
+def counts(con: sqlite3.Connection, cfg: dict | None = None) -> dict:
+    """Zahlen fuer die Karte 'Bewerten': ``scorable`` (mit Vektor), ``pending`` (davon zu
+    bewerten) und ``no_embedding`` (ohne Vektor, mit dem Grund)."""
+    eligible = _eligible(con)
+    have = _with_vector(con)
+    return {"scorable": sum(1 for r in eligible if r["id"] in have),
+            "pending": len(pending(con, cfg)),
+            "no_embedding": sum(1 for r in eligible if r["id"] not in have)}
 
 
 def store(con: sqlite3.Connection, image_id: int, data: dict, model: str,
@@ -121,16 +170,20 @@ def record_run(con: sqlite3.Connection, stage: str, model: str, items: int, done
 
 def run(shoot: Path, con: sqlite3.Connection, cfg: dict,
         progress: Callable[[int, int, str], None] | None = None, rescore: bool = False) -> dict:
-    """Die noch unbewerteten Bilder der Vorauswahl bewerten. Siehe ``zeroshot.run``."""
+    """Die noch unbewerteten Bilder der Vorauswahl bewerten, mit ``rescore`` alle neu. Neu
+    bewerten rechnet erst und ersetzt dann in einer Transaktion: ein Abbruch oder Fehler
+    laesst die alten Bewertungen stehen. Siehe ``zeroshot.run``."""
     from . import zeroshot
 
     wertung.refresh(con, cfg)
     if rescore:
-        clear(con)
-    rows = pending(con)
-    if not rows:
+        have = _with_vector(con)
+        rows = [r for r in _eligible(con) if r["id"] in have]
+    else:
+        rows = pending(con, cfg)
+    if not rows and not rescore:
         return {"pending": 0, "scored": 0, "state": "fertig"}
-    result = zeroshot.run(con, cfg, rows, progress)
+    result = zeroshot.run(con, cfg, rows, progress, replace=rescore)
     record_run(con, "score", result["model"], len(rows), result["scored"], result.get("note", ""))
     return {"pending": len(rows), "scored": result["scored"], "errors": result.get("errors", []),
             "state": "fertig", "model": result["model"]}

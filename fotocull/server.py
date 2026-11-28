@@ -581,7 +581,9 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
         "picked": con.execute(
             "SELECT COUNT(*) FROM cluster_member WHERE pick_rank IS NOT NULL").fetchone()[0],
         # Was (neu) bewertet werden muss: unbewertet, von einem anderen Modell oder veraltet.
-        "to_score": len(score.pending(con)),
+        "to_score": (sc := score.counts(con, shoot.cfg))["pending"],
+        "scorable": sc["scorable"],             # Bilder der Vorauswahl mit Bildvektor: das Ganze
+        "no_embedding": sc["no_embedding"],     # ohne Vektor: erst messen (embedding)
         "dng_failed": con.execute("SELECT COUNT(*) FROM dng_state d JOIN image i ON i.rel_path = d.rel_path "
                                "WHERE d.state = 'failed'").fetchone()[0],
         "open_groups": con.execute(

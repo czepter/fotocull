@@ -118,6 +118,9 @@ def test_stufe_3_bewertet_die_vorauswahl_und_ohne_sie_den_repraesentanten(tmp_pa
     con = db.connect(shoot)
     _serie(con, 1, [(1, 100.0), (2, 200.0), (3, 300.0)])
     _serie(con, 2, [(4, 50.0), (5, 60.0)])
+    for i in range(1, 6):
+        con.execute("INSERT INTO embedding (image_id, model, vector) VALUES (?, ?, ?)",
+                    (i, measure.Embedding.model_id, b"\x00" * 8))
     con.commit()
 
     # Ohne Vorauswahl: genau die Repraesentanten, wie vor dieser Stufe.

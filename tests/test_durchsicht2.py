@@ -116,3 +116,89 @@ def test_shoot_info_zaehlt_gescheiterte_wandlungen_und_zu_bewertende(shoot, tmp_
     client = TestClient(server.app)
     info = client.post("/api/shoot/open", json={"path": str(shoot)}).json()
     assert info["counts"]["dng_failed"] == 1 and info["counts"]["to_score"] == 0
+
+
+def _drei_bewertet(con, shoot, monkeypatch):
+    cfg = cfg_for(shoot, "hochzeit")
+    _bild(con, 1, bild("emotion+"), faces=0, face_ratio=0.0, subject_ratio=0.1, min_age=None)
+    _bild(con, 2, bild("emotion-"), faces=1, face_ratio=0.1, min_age=40)
+    _bild(con, 3, bild("child-"), faces=0, face_ratio=0.0, subject_ratio=0.5, min_age=None)
+    con.commit()
+    monkeypatch.setattr(zeroshot, "prompt_set", lambda cfg: prompt_set())
+    assert score.run(shoot, con, cfg)["scored"] == 3
+    return cfg
+
+
+def test_zwei_laeufe_ohne_aenderung_bewerten_nichts_neu(con, shoot, monkeypatch):
+    cfg = _drei_bewertet(con, shoot, monkeypatch)
+    for _ in range(2):
+        out = score.run(shoot, con, cfg)
+        assert out["pending"] == 0 and out["scored"] == 0
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE measure SET subject_ratio = 0.9 WHERE image_id = 1",       # entscheidet die Rolle
+    "UPDATE measure SET face_ratio = 0.002, faces = 1 WHERE image_id = 2",
+    "UPDATE measure SET composition = 4.5 WHERE image_id = 2",
+    "UPDATE image SET phase = '02 Feier' WHERE id = 1",                # Klammer: Phase
+    "UPDATE cluster_member SET cluster_id = (SELECT MAX(cluster_id) FROM cluster_member) "
+    "WHERE image_id = 1",                                              # Klammer: Serie
+])
+def test_veraltet_wenn_eingaben_der_rolle_oder_der_klammer_wechseln(con, shoot, monkeypatch, sql):
+    cfg = _drei_bewertet(con, shoot, monkeypatch)
+    con.execute(sql)
+    con.commit()
+    assert score.pending(con, cfg), sql
+    score.run(shoot, con, cfg)
+    assert score.pending(con, cfg) == [], "danach ist Ruhe: kein Kreislauf"
+
+
+def test_neues_gesichtsloses_bild_in_der_phase_macht_die_klammer_veraltet(con, shoot, monkeypatch):
+    cfg = _drei_bewertet(con, shoot, monkeypatch)
+    _bild(con, 4, bild("emotion-"), faces=0, face_ratio=0.0, subject_ratio=0.1)
+    con.commit()
+    ids = {r["id"] for r in score.pending(con, cfg)}
+    assert {1, 3, 4} <= ids and 2 not in ids          # die gesichtslosen derselben Phase, nicht das mit Gesicht
+
+
+def test_schwellen_gehoeren_zur_grundlage(con, shoot, monkeypatch):
+    cfg = _drei_bewertet(con, shoot, monkeypatch)
+    cfg["zeroshot"]["tag_threshold"] = 0.2
+    assert len(score.pending(con, cfg)) == 3
+    score.run(shoot, con, cfg)
+    assert score.pending(con, cfg) == []
+    monkeypatch.setitem(prompts.TAG_THRESHOLD, "kiss", 0.9)
+    assert len(score.pending(con, cfg)) == 3
+
+
+def test_neu_bewerten_ersetzt_atomar_ein_abbruch_laesst_die_alten_stehen(con, shoot, monkeypatch):
+    cfg = _drei_bewertet(con, shoot, monkeypatch)
+    con.execute("UPDATE score SET emotion = 1")
+    con.commit()
+
+    class Cancel(Exception):
+        pass
+
+    def progress(done, total, name):
+        if done == 2:
+            raise Cancel()
+
+    with pytest.raises(Cancel):
+        score.run(shoot, con, cfg, progress, rescore=True)
+    assert [r[0] for r in con.execute("SELECT emotion FROM score ORDER BY image_id")] == [1, 1, 1]
+    score.run(shoot, con, cfg, rescore=True)
+    assert [r[0] for r in con.execute("SELECT emotion FROM score ORDER BY image_id")] != [1, 1, 1]
+
+
+def test_karte_bewerten_nennt_gesamt_wartende_und_ohne_embedding(con, shoot, monkeypatch):
+    cfg = _drei_bewertet(con, shoot, monkeypatch)
+    add_image(con, 4, faces=1, face_ratio=0.1)              # ohne Vektor
+    one_series(con, [4])
+    con.commit()
+    assert score.counts(con, cfg) == {"scorable": 3, "pending": 0, "no_embedding": 1}
+    assert [r["id"] for r in score.without_vector(con)] == [4]
+    con.execute("UPDATE measure SET min_age = 9 WHERE image_id = 2")
+    con.commit()
+    assert score.counts(con, cfg) == {"scorable": 3, "pending": 1, "no_embedding": 1}
+    html = (ROOT / "fotocull/static/index.html").read_text("utf-8")
+    assert "c.scorable - c.to_score" in html and "ohne Embedding" in html

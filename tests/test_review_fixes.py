@@ -81,7 +81,9 @@ def test_tonal_allein_gilt_nicht_als_gemessen(con, shoot, monkeypatch):
     assert set(s.values()) == {None}
     # Ohne Vektoren bewertet die Stufe 3 nichts (und laedt kein Textmodell).
     out = score.run(shoot, con, cfg_for(shoot, "portrait"))
-    assert out["scored"] == 0 and len(out["errors"]) == 3
+    # Bilder ohne Vektor warten nicht ewig: sie sind "ohne Embedding", mit dem Grund.
+    assert out["scored"] == 0 and out["pending"] == 0 and len(score.without_vector(con)) == 3
+    assert score.counts(con) == {"scorable": 0, "pending": 0, "no_embedding": 3}
     assert con.execute("SELECT COUNT(*) FROM score").fetchone()[0] == 0
 
 
