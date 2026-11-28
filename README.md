@@ -232,6 +232,53 @@ Die Modelle kommen aus der App selbst, siehe „Installieren aus der App“. Die
 `.py`-Quellen von fotocull liegen als Daten im Bundle (`fotocull-src`), damit der
 Worker der Laufzeit sie findet.
 
+## MCP-Server
+
+`fotocull mcp` startet einen MCP-Server über stdin/stdout, damit ein MCP-Client (ein
+KI-Agent) die Vorauswahl bedienen kann: Shootings ansehen, die Stufen laufen lassen,
+Bilder durchsehen, Entscheidungen setzen und exportieren. Er braucht keine zusätzliche
+Abhängigkeit und kein Netz: Modelle installiert oder lädt er nie, das bleibt Sache der
+App (Einstellungen › Lokale Modelle). Gemessen und gezeigt werden nur die Arbeitsbilder,
+nie die Raws. `--offline` gilt auch hier.
+
+Eintrag in der Konfiguration des MCP-Clients, aus dem Quellbaum:
+
+```json
+{"mcpServers": {"fotocull": {"command": "fotocull", "args": ["mcp"]}}}
+```
+
+und mit der App (die Datei im Bundle versteht dasselbe Unterkommando):
+
+```json
+{"mcpServers": {"fotocull": {"command": "/Applications/fotocull.app/Contents/MacOS/fotocull", "args": ["mcp"]}}}
+```
+
+Jedes Werkzeug nimmt `shoot`, den absoluten Pfad des Ordners mit den Raws.
+
+- `list_shoots`: die bekannten und zuletzt geöffneten Shootings mit nächstem Schritt
+- `shoot_status`: Zahlen je Stufe, Arbeitsweise, Läufe, DNG-Arbeitsbilder, Modelle bereit?
+- `set_genre`: Arbeitsweise (`hochzeit`, `portrait`, `landschaft`) festlegen
+- `scan`: einlesen, prüfen, messen, Serien (`retry_dng`, `genre`); meldet Fortschritt
+- `measure`: lokale Modelle messen lassen (`genre`, `passes`); fehlende werden übersprungen
+- `score`: bewerten (`neu` rechnet alles neu, Entscheidungen von Hand bleiben)
+- `select`: auswählen (`highlights`, `full`)
+- `list_images`: Bilder mit Filtern (Entscheidung, Phase, Tag, Rolle, Augen zu, gesehen) und Sortierung, mit `limit` und `offset`
+- `get_image`: alles zu einem Bild, ohne es als gesehen zu vermerken
+- `get_preview`: das Arbeitsbild als JPEG, auf `max_edge` Pixel (höchstens 2048) verkleinert
+- `search`: Textsuche über die Bildvektoren
+- `similar`: die ähnlichsten Bilder zu einem Bild
+- `set_decision`: `highlight`, `full`, `out` oder `clear`; zählt wie eine Entscheidung von Hand
+- `export_xmp`: XMP-Sidecars schreiben; ohne `write` nur ein Probelauf
+- `models_status`: welche Modelle da sind und ob sie für jede Arbeitsweise reichen
+
+Die langen Werkzeuge (`scan`, `measure`, `score`, `select`) laufen in eigenen Threads: der
+Server antwortet währenddessen auf `ping`, sendet `notifications/progress`, wenn die Anfrage
+einen `progressToken` hat, und bricht bei `notifications/cancelled` ab. Dieselben Stufen, die
+die Oberfläche startet, laufen hier; dateibasierte Sperren unter `~/.fotocull` sorgen dafür,
+dass Oberfläche, Kommandozeile und MCP-Server nicht zugleich im selben Shooting arbeiten
+und nie zwei Prozesse zugleich Modelle laden. Der zweite bekommt eine klare Meldung statt
+einer Warteschlange. Auf stdout steht nur das Protokoll, alles andere im Log (stderr).
+
 ## Oberfläche
 
 Die Oberfläche ist eine Datei, `fotocull/static/index.html`, und benutzt

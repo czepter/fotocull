@@ -331,7 +331,8 @@ Alle Gewichte stehen in `config.DEFAULTS["genre"]` und sind pro Shooting
 
 `GET /api/search?q=` rechnet den Text mit SigLIP 2 und sortiert nach Kosinus;
 `GET /api/images/{id}/similar` nimmt die nächsten Bilder im ganzen Shooting. Das
-Textmodell bleibt nach dem ersten Aufruf geladen.
+Textmodell bleibt nach dem ersten Aufruf geladen. Dieselben Funktionen bedient der
+MCP-Server (`fotocull mcp`, siehe README), ohne je etwas zu laden oder zu installieren.
 
 ## 8. Installation
 
