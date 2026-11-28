@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -415,6 +415,31 @@ class ExportBody(BaseModel):
     xmp: bool = True
     list: bool = False
     dry_run: bool = True
+
+
+# Im Browser-Betrieb ohne Fenster (``app._browser``) gesetzt: beendet den Prozess. Sonst ``None``:
+# mit Fenster schliesst man das Fenster, unter ``fotocull ui`` laeuft der Server im Terminal.
+quit_hook: Callable[[], None] | None = None
+
+
+@app.get("/api/app")
+def api_app() -> dict:
+    return {"can_quit": quit_hook is not None}
+
+
+@app.post("/api/quit")
+def api_quit(request: Request) -> dict:
+    """Den Prozess beenden, wenn er ohne Fenster und ohne Terminal im Browser laeuft. Wie jede
+    Route hier unauthentifiziert; darum zwei Bedingungen gegen fremde Seiten im Browser:
+    der Host ist Loopback (DNS-Rebinding) und ein eigener Header, den eine fremde Seite ohne
+    CORS-Vorabfrage nicht senden kann."""
+    hook = quit_hook
+    if hook is None:
+        raise HTTPException(404, "Diese Instanz laeuft mit Fenster oder im Terminal.")
+    if request.url.hostname not in ("127.0.0.1", "localhost") or request.headers.get("x-fotocull") != "quit":
+        raise HTTPException(403, "Nicht erlaubt.")
+    hook()
+    return {"ok": True}
 
 
 @app.get("/api/recent")

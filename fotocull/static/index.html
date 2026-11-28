@@ -23,6 +23,7 @@
   <div class="flex items-center gap-3 shrink-0">
     <span class="path whitespace-nowrap" id="counters"></span>
     <button class="btn hidden" id="btnOverview">Übersicht</button>
+    <button class="btn hidden" id="btnQuit" title="fotocull beenden (läuft ohne Fenster im Browser)">Beenden</button>
     <button class="btn w-8 h-8 px-0" id="btnSettings" title="Einstellungen"
             aria-label="Einstellungen"></button>
   </div>
@@ -1646,6 +1647,19 @@ $('#btnOverview').onclick = () => setView('overview');
 $('#btnSettings').innerHTML = ZAHNRAD;
 $('#btnSettings').onclick = () => setView(S.view === 'settings'
   ? (S.shoot?.open ? 'overview' : 'open') : 'settings');
+
+// Ohne Fenster und ohne Terminal (Linux, im Browser) gibt es sonst keinen Weg, fotocull zu beenden.
+api('/api/app', {}, null).then(info => {
+  if (!info.can_quit) return;
+  $('#btnQuit').classList.remove('hidden');
+  $('#btnQuit').onclick = async () => {
+    if (!confirm('fotocull beenden? Laufende Aufträge werden abgebrochen.')) return;
+    try {
+      await api('/api/quit', {method:'POST', headers:{'content-type':'application/json', 'x-fotocull':'quit'}}, null);
+    } catch (e) { return toast(e.message); }
+    document.body.innerHTML = '<div class="m-auto text-sm text-dim p-10">fotocull ist beendet. Du kannst diesen Tab schließen.</div>';
+  };
+}).catch(() => {});
 
 (async () => {
   S.tabs = await api('/api/shoots', {}, null);
