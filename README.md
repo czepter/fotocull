@@ -272,6 +272,10 @@ ebenso); es gibt kein Paket dafür.
 Kommandozeile und MCP-Server liegt daneben `fotocull-cli.exe`: ein Programm ohne Konsole hat
 keine brauchbare Standardein- und -ausgabe. Ein Ordner, auf `fotocull.exe` gezogen (oder
 „Öffnen mit“), öffnet das Fenster mit diesem Shooting.
+Das zip enthält `LIESMICH-Windows.txt` (Start, SmartScreen-Warnung für die unsignierten Programme,
+Adobe DNG Converter, Installation der Modelle). Fehlt WebView2, öffnet fotocull die Oberfläche im
+Browser mit einem Hinweis. Der Zustand liegt unter `%USERPROFILE%\.fotocull`; eine Sidecar, die
+Lightroom gerade offen hat, wird nach kurzem Warten übersprungen und im Export gemeldet.
 
 ```json
 {"mcpServers": {"fotocull": {"command": "C:\\Pfad\\zu\\fotocull\\fotocull-cli.exe", "args": ["mcp"]}}}
@@ -357,7 +361,10 @@ packaging\build-windows.ps1              # Windows x64, zip (PowerShell)
 Gebaut wird je für das System, auf dem das Skript läuft; ein Cross-Build gibt es nicht.
 Die Workflow-Datei
 `.github/workflows/build.yml` baut beide Pakete (von Hand oder mit einem Tag `v*`) und
-hängt sie als Artefakte an den Lauf; sie veröffentlicht nichts.
+hängt sie als Artefakte an den Lauf; sie veröffentlicht nichts. Bei jedem Push auf `packaging/`, `fotocull/` oder `pyproject.toml` baut sie auch das
+Windows-Paket und prüft es (`packaging/smoke_mcp.py`: Hilfe, MCP-Handshake, `scan` und `status`;
+`packaging/smoke_runtime.py`: uv laden, venv, CUDA-Erkennung, Auflösung der Pakete). Die Testsuite
+(`.github/workflows/tests.yml`) läuft bei jedem Push auf Windows und macOS.
 
 Erzeugt am Beispiel macOS `packaging/dist/fotocull.app` und daraus
 `packaging/dist/fotocull-0.1.0-macos-arm64.dmg` (~33 MB). Die App bringt Python, Pillow,
