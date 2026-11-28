@@ -257,7 +257,7 @@ def _store_all(con, rows, result, comp, basis, model, progress, replace):
             scored += 1
         if progress:
             progress(done, len(rows), r["filename"])
-    if replace:                       # Neu bewerten: was nicht neu gerechnet wurde, fliegt raus
+    if replace and scored:            # Neu bewerten (nie alles loeschen, wenn nichts gerechnet wurde): was nicht neu gerechnet wurde, fliegt raus
         keep = [r["id"] for r in rows if r["id"] in result]
         con.execute(f"DELETE FROM score WHERE image_id NOT IN ({','.join('?' * len(keep))})", keep)
     return scored, errors

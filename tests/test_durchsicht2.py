@@ -202,3 +202,25 @@ def test_karte_bewerten_nennt_gesamt_wartende_und_ohne_embedding(con, shoot, mon
     assert score.counts(con, cfg) == {"scorable": 3, "pending": 1, "no_embedding": 1}
     html = (ROOT / "fotocull/static/index.html").read_text("utf-8")
     assert "c.scorable - c.to_score" in html and "ohne Embedding" in html
+
+
+def test_neu_bewerten_ohne_aktuelle_embeddings_behaelt_die_alten_bewertungen(con, shoot, monkeypatch):
+    cfg = _drei_bewertet(con, shoot, monkeypatch)
+    con.execute("UPDATE score SET emotion = 7")
+    con.execute("UPDATE embedding SET model = 'altes-modell'")       # kein aktueller Vektor mehr
+    con.commit()
+    out = score.run(shoot, con, cfg, rescore=True)
+    assert out["scored"] == 0 and "keine aktuellen Embeddings" in out["note"]
+    assert [r[0] for r in con.execute("SELECT emotion FROM score")] == [7, 7, 7]
+    html = (ROOT / "fotocull/static/index.html").read_text("utf-8")
+    assert "Keine aktuellen Embeddings: erst messen." in html and "id=\"jRescore\" ${c.scorable" in html
+
+
+def test_neunummerierung_der_serien_macht_die_bewertung_nicht_veraltet(con, shoot, monkeypatch):
+    cfg = _drei_bewertet(con, shoot, monkeypatch)
+    con.commit()
+    con.execute("PRAGMA foreign_keys = OFF")
+    con.execute("UPDATE cluster_member SET cluster_id = cluster_id + 100")
+    con.execute("UPDATE cluster SET id = id + 100")
+    con.commit()
+    assert score.pending(con, cfg) == []

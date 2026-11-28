@@ -59,11 +59,20 @@ def bases(con: sqlite3.Connection, cfg: dict | None = None) -> dict[int, str]:
     Alles Eingaben, nie Ausgaben der Bewertung: ein zweiter Lauf ohne Aenderung findet nichts."""
     vec = {r["image_id"]: (r["model"], r["vector"][:32]) for r in con.execute(
         "SELECT image_id, model, vector FROM embedding")}
-    rows = con.execute(
+    # Die Serie als Schluessel aus ihren Mitgliedern, nicht aus der Nummer: die Nummern wechseln
+    # bei jedem Neu-Gruppieren, auch wenn dieselben Bilder zusammenliegen.
+    members: dict[int, list[int]] = {}
+    for r in con.execute("SELECT cluster_id, image_id FROM cluster_member"):
+        members.setdefault(r["cluster_id"], []).append(r["image_id"])
+    key = {cid: hashlib.sha1(json.dumps(sorted(ids)).encode()).hexdigest()[:8]
+           for cid, ids in members.items()}
+    rows = [dict(r) for r in con.execute(
         """SELECT m.image_id, m.passes, m.faces, m.min_age, m.face_ratio, m.subject_ratio,
                   m.composition, m.vlm_tags, m.vlm_role, m.vlm_minors, i.phase,
                   (SELECT cluster_id FROM cluster_member WHERE image_id = m.image_id) AS cl
-           FROM measure m JOIN image i ON i.id = m.image_id""").fetchall()
+           FROM measure m JOIN image i ON i.id = m.image_id""")]
+    for r in rows:
+        r["cl"] = key.get(r["cl"])
     faceless: dict = {}
     for r in rows:
         if r["faces"] == 0:
@@ -181,8 +190,12 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict,
         rows = [r for r in _eligible(con) if r["id"] in have]
     else:
         rows = pending(con, cfg)
-    if not rows and not rescore:
-        return {"pending": 0, "scored": 0, "state": "fertig"}
+    if not rows:
+        out = {"pending": 0, "scored": 0, "state": "fertig"}
+        if rescore:
+            # Nichts ist zu rechnen: die alten Bewertungen bleiben, statt zu verschwinden.
+            out["note"] = "keine aktuellen Embeddings, erst messen"
+        return out
     result = zeroshot.run(con, cfg, rows, progress, replace=rescore)
     record_run(con, "score", result["model"], len(rows), result["scored"], result.get("note", ""))
     return {"pending": len(rows), "scored": result["scored"], "errors": result.get("errors", []),

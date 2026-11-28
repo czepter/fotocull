@@ -823,8 +823,8 @@ async function renderOverview() {
         `${c.scorable - c.to_score} von ${c.scorable} bewertet${c.to_score ? ` · ${c.to_score} warten` : ''}${
           c.no_embedding ? ` · ${c.no_embedding} ohne Embedding (das Modell für Bildvektoren hat sie nicht gemessen: erst Messen)` : ''}`,
         `<div class="flex items-center gap-2.5">
-           <button class="btn" id="jRescore" ${c.scored ? '' : 'disabled'}
-                   title="Rechnet alle Bewertungen neu und ersetzt die alten erst am Ende; bei einem Abbruch bleiben sie. Entscheidungen von Hand bleiben.">Neu bewerten</button>
+           <button class="btn" id="jRescore" ${c.scorable ? '' : 'disabled'}
+                   title="${c.scorable ? 'Rechnet alle Bewertungen neu und ersetzt die alten erst am Ende; bei einem Abbruch bleiben sie. Entscheidungen von Hand bleiben.' : 'Keine aktuellen Embeddings: erst messen.'}">Neu bewerten</button>
            <button class="btn" id="jScore" ${c.clusters ? '' : 'disabled'}>Bewerten</button></div>`)}
     ${stage('select', 'Auswählen', `${c.highlight} Highlights · ${c.full} in der Vollauswahl`,
         `<div class="flex items-end gap-2.5">

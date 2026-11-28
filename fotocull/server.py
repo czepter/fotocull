@@ -1118,8 +1118,11 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
         elif job.stage == "score":
             job.result = score.run(shoot.path, con, cfg, job.progress)
         elif job.stage == "rescore":
-            # "Neu bewerten": die Bewertungen des Modells weg, Entscheidungen von Hand bleiben.
+            # "Neu bewerten": alles neu rechnen und die alten Bewertungen erst am Ende ersetzen
+            # (bei Abbruch oder ohne Embeddings bleiben sie); Entscheidungen von Hand bleiben.
             job.result = score.run(shoot.path, con, cfg, job.progress, rescore=True)
+            if job.result.get("note"):
+                job.notes.append(job.result["note"])
         elif job.stage == "select":
             job.result = select.run(shoot.path, con, cfg,
                                     int(params.get("highlights", 30)),
