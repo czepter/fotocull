@@ -53,11 +53,15 @@ class Composition(Pass):
     def _ensure(self, name: str) -> Path:
         path = self._file(name)
         url, sha = FILES[name]
-        if not path.is_file():
-            weights.download(url, path, sha)
-        elif weights.sha256_of(path) != sha:
-            path.unlink()                        # beschaedigt: neu holen, nie laden
-            weights.download(url, path, sha)
+        ok = path.is_file() and weights.sha256_of(path) == sha
+        if ok:
+            return path
+        if self._offline:
+            # Geladen wird nur lokal; heruntergeladen nur beim Installieren (fetch).
+            raise RuntimeError(f"Gewichte fehlen oder sind beschaedigt: {name} "
+                               "(Installation der Modelle wiederholen)")
+        path.unlink(missing_ok=True)             # beschaedigt: neu holen, nie laden
+        weights.download(url, path, sha)
         return path
 
     def load(self, device: Device) -> None:

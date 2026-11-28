@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import os
+import sys
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -74,11 +76,15 @@ class Pass:
 
     def fetch(self, device: Device) -> None:
         """Gewichte vorab holen: laden und gleich wieder freigeben."""
-        self._net = not self.options.get("offline")
-        try:
-            self.load(device)
-        finally:
-            self._net = False
+        if self.options.get("offline"):
+            self.load(device)                # --offline: auch das Herunterladen bleibt lokal
+        else:
+            with network_window():
+                self._net = True
+                try:
+                    self.load(device)
+                finally:
+                    self._net = False
         self.unload()
 
 
@@ -112,46 +118,147 @@ def hf_cached(models_dir: Path, repo: str, files: tuple[str, ...]) -> bool:
     return any(all(any(snap.glob(pattern)) for pattern in files) for snap in snaps.iterdir())
 
 
+# ---------------------------------------------------------------------------- Netz sperren
+# Zustand des ganzen Prozesses, darum unter einem Schloss. Ein Waechter (``offline_guard``) ist
+# gezaehlt: der erste Eintritt setzt die Sperre und merkt sich die urspruenglichen Werte, der
+# letzte Austritt stellt sie her, gleich in welcher Reihenfolge die Waechter enden. Ein
+# ausdrueckliches Herunterladen (``network_window``) laeuft nie zugleich mit einem Waechter:
+# wer laedt, wartet auf die lokalen Ladevorgaenge, und sie warten auf ihn (die Suche wartet
+# also, solange ein Download laeuft). Lock-Reihenfolge: erst das Schloss des Modells
+# (``embedding._lock``), dann dieses.
+_cv = threading.Condition()
+_depth = 0
+_net_busy = False
+_saved: dict = {}
+_ENV_KEYS = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+
+
+def offline_active() -> bool:
+    return _depth > 0
+
+
+def _no_net() -> ConnectionError:
+    return ConnectionError("Offline: Gewichte werden nur beim Installieren geladen")
+
+
+def _gate_hub(orig):
+    """Ein Downloader, der sich waehrend der Sperre weigert. Er bleibt eingebaut und prueft bei
+    jedem Aufruf: ein Modul, das ihn waehrend der Sperre importiert, behaelt nie eine tote Fassung."""
+    if getattr(orig, "_fotocull_gate", False):
+        return orig
+
+    def gated(*args, **kwargs):
+        if _depth > 0:
+            raise _no_net()
+        return orig(*args, **kwargs)
+
+    gated._fotocull_gate = True            # type: ignore[attr-defined]
+    return gated
+
+
+def _gate_clip(orig):
+    """Der CLIP-Download von pyiqa (urllib, nicht torch.hub): eine vorhandene, passende Datei
+    gilt, sonst gibt es waehrend der Sperre keinen Zugriff."""
+    if getattr(orig, "_fotocull_gate", False):
+        return orig
+    import hashlib
+
+    def gated(url, root, *args, **kwargs):
+        if _depth > 0:
+            target = os.path.join(root, os.path.basename(url))
+            if os.path.isfile(target):
+                with open(target, "rb") as fh:
+                    if hashlib.sha256(fh.read()).hexdigest() == url.split("/")[-2]:
+                        return target
+            raise _no_net()
+        return orig(url, root, *args, **kwargs)
+
+    gated._fotocull_gate = True            # type: ignore[attr-defined]
+    return gated
+
+
+def _install_hooks() -> None:
+    """Die Downloader einmal einbauen: torch.hub, was pyiqa und facexlib daraus gebunden haben,
+    und den CLIP-Download. Module, die noch nicht importiert sind, bekommen beim Import die
+    gesperrte Fassung von torch.hub."""
+    import importlib
+
+    for modname, attr, gate in (("torch.hub", "download_url_to_file", _gate_hub),
+                                ("pyiqa.utils.download_util", "download_url_to_file", _gate_hub),
+                                ("facexlib.utils.misc", "download_url_to_file", _gate_hub),
+                                ("pyiqa.archs.clip_model", "_download", _gate_clip),
+                                ("pyiqa.archs.afineclip_model", "_download", _gate_clip)):
+        top = modname.split(".")[0]
+        if top not in sys.modules:
+            continue
+        try:
+            mod = importlib.import_module(modname)
+        except ImportError:
+            continue
+        if hasattr(mod, attr):
+            setattr(mod, attr, gate(getattr(mod, attr)))
+
+
+def _apply() -> None:
+    _saved["env"] = {k: os.environ.get(k) for k in _ENV_KEYS}
+    os.environ.update(dict.fromkeys(_ENV_KEYS, "1"))
+    try:
+        import huggingface_hub.constants as consts
+        _saved["const"] = consts.HF_HUB_OFFLINE
+        consts.HF_HUB_OFFLINE = True
+    except ImportError:
+        _saved.pop("const", None)
+    _install_hooks()
+
+
+def _restore() -> None:
+    for k, v in _saved.get("env", {}).items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    if "const" in _saved:
+        import huggingface_hub.constants as consts
+        consts.HF_HUB_OFFLINE = _saved["const"]
+    _saved.clear()
+
+
 @contextlib.contextmanager
 def offline_guard(offline: bool):
-    """Waehrend ``offline`` keine Netzzugriffe von Hugging Face. Die Umgebungs-
-    variablen allein genuegen nicht, wenn ``huggingface_hub`` schon importiert ist:
-    es liest sie beim Import in eine Konstante, die hier mit umgestellt wird."""
+    """Waehrend ``offline`` kein Netzzugriff beim Laden von Gewichten (Hugging Face,
+    torch.hub, facexlib, CLIP). Gezaehlt und unter einem Schloss, siehe oben."""
+    global _depth
     if not offline:
         yield
         return
-    keys = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
-    before = {k: os.environ.get(k) for k in keys}
-    os.environ.update(dict.fromkeys(keys, "1"))
-    # torch.hub (pyiqa, SAMP-Net, facexlib) kennt die Umgebungsvariablen nicht: sein Download
-    # wird solange gesperrt. Fehlt eine Datei, ist das ein klarer Fehler statt eines Zugriffs.
-    patched: list[tuple[object, str, object]] = []
-
-    def _no_net(*_a, **_k):
-        raise ConnectionError("Offline: Gewichte werden nur beim Installieren geladen")
-
-    import sys
-    for modname in ("torch.hub", "pyiqa.utils.download_util"):
-        mod = sys.modules.get(modname)
-        if mod is not None and hasattr(mod, "download_url_to_file"):
-            patched.append((mod, "download_url_to_file", mod.download_url_to_file))
-            mod.download_url_to_file = _no_net
-    consts = None
-    try:
-        import huggingface_hub.constants as consts  # type: ignore[no-redef]
-        was = consts.HF_HUB_OFFLINE
-        consts.HF_HUB_OFFLINE = True
-    except ImportError:
-        pass
+    with _cv:
+        while _net_busy:
+            _cv.wait()
+        if _depth == 0:
+            _apply()
+        _depth += 1
     try:
         yield
     finally:
-        for mod, attr, orig in patched:
-            setattr(mod, attr, orig)
-        for k, v in before.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-        if consts is not None:
-            consts.HF_HUB_OFFLINE = was
+        with _cv:
+            _depth -= 1
+            if _depth == 0:
+                _restore()
+                _cv.notify_all()
+
+
+@contextlib.contextmanager
+def network_window():
+    """Das ausdrueckliche Herunterladen: wartet, bis kein Waechter mehr aktiv ist, und haelt
+    neue Waechter solange auf."""
+    global _net_busy
+    with _cv:
+        while _depth > 0 or _net_busy:
+            _cv.wait()
+        _net_busy = True
+    try:
+        yield
+    finally:
+        with _cv:
+            _net_busy = False
+            _cv.notify_all()

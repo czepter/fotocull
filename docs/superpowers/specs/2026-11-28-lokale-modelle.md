@@ -12,8 +12,15 @@ fotocull arbeitet **ganz lokal**, wie Facet (MIT, github.com/czepter/facet, Fork
 ncoevoet/facet): kein Claude, kein API-Schlüssel, kein Abo, kein FastVLM. Nach der
 Installation der Modelle braucht fotocull **kein Netz** mehr. Nur die Installation und der
 ausdrückliche Download (`fotocull models --download`) berühren das Netz; **jedes andere Laden
-eines Modells ist lokal** (`HF_HUB_OFFLINE`, `local_files_only`, gesperrter torch.hub-Download
-im Durchgang), auch ohne `--offline`: ein bewegter `main`-Zweig lädt nie still neue Dateien.
+eines Modells ist lokal**, auch ohne `--offline`: Hugging Face (`HF_HUB_OFFLINE`,
+`local_files_only`), der Downloader von torch.hub samt den Fassungen, die pyiqa und facexlib
+daraus gebunden haben, der CLIP-Download von pyiqa (LIQE; eine vorhandene Datei mit passender
+Prüfsumme gilt) sind während des Ladens gesperrt, und die eigenen Downloads (SAMP-Net,
+Gesichtsmodelle) verweigern sich mit „Gewichte fehlen oder sind beschädigt“. Der ausdrückliche
+Download (`fetch`, über `measure --download`, `bench --download`, den Messauftrag mit `download`
+und die Installation) öffnet ein Netzfenster; es läuft nie zugleich mit einem lokalen Laden
+(Schloss, gezählter Wächter), die Suche wartet also, solange ein Download läuft. Ein bewegter
+`main`-Zweig lädt nie still neue Dateien.
 `--offline` sperrt zusätzlich die Installation und die Downloads.
 
 Bewertet wird in drei Schichten, die alle auf dem Preview laufen:

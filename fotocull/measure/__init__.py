@@ -317,6 +317,8 @@ def _run(shoot: Path, con: sqlite3.Connection, cfg: dict,
     done = measured = 0
     for p, todo in plan:
         try:
+            if not p.cached():
+                p.fetch(dev)          # ausdrueckliches Herunterladen (allow_download), sonst ist der Durchgang schon uebersprungen
             p.load(dev)
         except Exception as exc:                              # noqa: BLE001
             notes.append(f"{p.name} übersprungen: {type(exc).__name__}: {exc}")

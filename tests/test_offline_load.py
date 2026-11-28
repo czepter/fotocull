@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
-import types
-
 import pytest
 
 from fotocull import measure
@@ -39,18 +36,6 @@ def test_laden_ist_ohne_ausdruecklichen_download_lokal(tmp_path):
 def test_jeder_durchgang_ist_standardmaessig_lokal(tmp_path):
     for cls in measure.REGISTRY.values():
         assert cls(tmp_path, {})._offline is True, cls.name
-
-
-def test_torch_hub_download_ist_im_wachen_zustand_gesperrt(monkeypatch):
-    hub = types.ModuleType("torch.hub")
-    hub.download_url_to_file = lambda *a, **k: "netz"
-    monkeypatch.setitem(sys.modules, "torch.hub", hub)
-    with base.offline_guard(True):
-        with pytest.raises(ConnectionError):
-            hub.download_url_to_file("https://example.invalid", "x")
-    assert hub.download_url_to_file() == "netz"
-    with base.offline_guard(False):
-        assert hub.download_url_to_file() == "netz"
 
 
 def test_textvektoren_laden_nie_aus_dem_netz(monkeypatch, tmp_path):

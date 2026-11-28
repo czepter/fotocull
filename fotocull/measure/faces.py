@@ -125,10 +125,13 @@ class Faces(Pass):
             zpath.unlink(missing_ok=True)
 
     def load(self, device: Device) -> None:
+        if not self.cached():
+            if self._offline:
+                raise RuntimeError("Gewichte fehlen oder sind beschaedigt: buffalo_l "
+                                   "(Installation der Modelle wiederholen)")
+            self._fetch()
         from ._insightface import GenderAge, Landmarks, Scrfd     # braucht cv2
 
-        if not self.cached():
-            self._fetch()
         # CUDA, wenn da, sonst CPU. CoreML kommt nicht in Frage: Sitzungen fuer den
         # dynamischen Detektor damit zu bauen ist verschwendet und riskant.
         cuda = "CUDAExecutionProvider" in device.onnx

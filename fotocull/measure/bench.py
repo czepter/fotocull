@@ -77,6 +77,8 @@ def _bench(shoot, con, cfg, n, names, progress, registry, device, allow_download
             progress(f"{name} ...")
         row: dict = {"name": name, "batch": p.batch, "images": len(paths)}
         try:
+            if not p.cached():
+                p.fetch(dev)                                  # allow_download: ausdruecklich laden
             t0 = time.perf_counter()
             p.load(dev)
             row["load_s"] = time.perf_counter() - t0

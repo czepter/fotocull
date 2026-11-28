@@ -148,6 +148,11 @@ class Embedding(Pass):
     def cached(self) -> bool:
         return hf_cached(self.models_dir, MODEL, ("config.json", "*.safetensors*", "tokenizer*"))
 
+    def fetch(self, device: Device) -> None:
+        # Lock-Reihenfolge wie die Suche: erst das Schloss des Modells, dann das Netzfenster.
+        with _lock:
+            super().fetch(device)
+
     def load(self, device: Device) -> None:
         self.device = device
         _acquire(device, self.models_dir, self._offline)
