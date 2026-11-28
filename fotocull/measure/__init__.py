@@ -21,7 +21,7 @@ from typing import Callable
 
 import numpy as np
 
-from .. import runtime
+from .. import lock, runtime
 from ..db import cache_dir
 from . import device as device_mod
 from . import embedding, remote, weights
@@ -126,20 +126,22 @@ def device_words(cfg: dict | None = None) -> str:
     return f"Die Modelle rechnen auf {wo}.{rest}"
 
 
-class Busy(RuntimeError):
-    """Es laeuft schon eine Messung (in irgendeinem Shooting dieses Prozesses)."""
+# Es laeuft schon eine Messung oder Installation - in diesem Prozess oder, ueber die
+# Dateisperre (lock.py), in einem anderen. Dieselbe Klasse wie ``lock.Busy``.
+Busy = lock.Busy
 
 
 # Ein Modell nach dem anderen, und das gilt fuer den ganzen Prozess: zwei Laeufe
 # aus zwei Tabs wuerden zwei Modelle gleichzeitig laden (Speicher) und sich um
 # das SigLIP-Modell der Suche streiten. Der zweite bekommt einen klaren Fehler
-# statt einer Warteschlange: ein Messlauf dauert Stunden.
+# statt einer Warteschlange: ein Messlauf dauert Stunden. Ueber Prozesse hinweg
+# haelt das die Dateisperre ``lock.models_lock()``.
 _RUN = threading.Lock()
 
 
 def busy() -> bool:
-    """Laeuft gerade eine Messung oder Installation in diesem Prozess?"""
-    return _RUN.locked()
+    """Laeuft gerade eine Messung oder Installation, hier oder in einem anderen Prozess?"""
+    return _RUN.locked() or lock.is_held(lock.models_path())
 
 
 def ready(cfg: dict, genre: str | None = None) -> bool:
@@ -157,9 +159,15 @@ def exclusive():
     if not _RUN.acquire(blocking=False):
         raise Busy("Es läuft schon eine Messung oder Installation der Modelle. "
                    "Erst warten, bis sie fertig ist.")
+    # Der Worker der Laufzeit ist das Kind des Prozesses, der die Sperre haelt.
+    held = None if os.environ.get("FOTOCULL_WORKER") == "1" else lock.models_lock()
     try:
+        if held is not None:
+            held.acquire()
         yield
     finally:
+        if held is not None:
+            held.release()
         _RUN.release()
 
 

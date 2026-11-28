@@ -7,7 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import cluster, config, db, export, index, measure, score, select, server, technical
+from . import cluster, config, db, export, index, lock, measure, score, select, server, technical
 
 
 def _progress(done: int, total: int, current: str) -> None:
@@ -30,6 +30,11 @@ def _load(args) -> dict:
 
 
 def cmd_scan(args) -> int:
+    with lock.shoot_lock(args.shoot):       # ein Lauf je Shooting, auch gegen die Oberfläche
+        return _scan(args)
+
+
+def _scan(args) -> int:
     shoot = args.shoot
     cfg = _load(args)
     con = db.connect(shoot)
@@ -50,6 +55,11 @@ def cmd_scan(args) -> int:
 
 
 def cmd_measure(args) -> int:
+    with lock.shoot_lock(args.shoot):
+        return _measure(args)
+
+
+def _measure(args) -> int:
     cfg = _load(args)
     if args.passes:
         cfg["measure"]["passes"] = args.passes.split(",")
@@ -120,6 +130,11 @@ def cmd_bench(args) -> int:
 
 
 def cmd_score(args) -> int:
+    with lock.shoot_lock(args.shoot):
+        return _score(args)
+
+
+def _score(args) -> int:
     cfg = _load(args)
     if args.offline:
         cfg["offline"] = True
@@ -131,6 +146,11 @@ def cmd_score(args) -> int:
 
 
 def cmd_select(args) -> int:
+    with lock.shoot_lock(args.shoot):
+        return _select(args)
+
+
+def _select(args) -> int:
     cfg = _load(args)
     if args.offline:
         cfg["offline"] = True

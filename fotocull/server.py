@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Query
@@ -26,7 +26,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (cluster, config, dng, db, export, index, installer, measure, runtime,
+from . import (cluster, config, dng, db, export, index, installer, lock, measure, runtime,
                score, select, shortlist, technical, wertung)
 from .measure import weights
 
@@ -145,6 +145,7 @@ class Job:
     error: str | None = None
     cancel: threading.Event = field(default_factory=threading.Event)
     listeners: list[queue.Queue] = field(default_factory=list)
+    on_done: Callable[[], None] | None = None
 
     def emit(self) -> None:
         payload = {
@@ -685,17 +686,11 @@ def _tiles(con: sqlite3.Connection, ids: list[int], similarity: dict[int, float]
     return out
 
 
-@app.get("/api/images")
-def api_images(
-    phase: str | None = None, tier: str | None = None, tag: str | None = None,
-    verdict: str | None = None, seen: bool | None = None, role: str | None = None,
-    eyes_closed: bool | None = None,
-    sort: str = "time", limit: int = 2000, offset: int = 0,
-    shoot: Shoot = Depends(current),
-) -> list[dict]:
-    """Liefert alles, was eine Kachel braucht. Ein Nachladen pro Kachel waere bei
-    1000 Kacheln eine Kaskade von 1000 Anfragen."""
-    con = shoot.con()
+def image_filter(phase: str | None = None, tier: str | None = None, tag: str | None = None,
+                 verdict: str | None = None, seen: bool | None = None, role: str | None = None,
+                 eyes_closed: bool | None = None, sort: str = "time") -> tuple[str, list, str]:
+    """WHERE, Argumente und ORDER BY der Bilderliste. Gemeinsam fuer die Oberflaeche
+    und den MCP-Server."""
     where, args = ["1=1"], []
     if phase:
         where.append("IFNULL(i.phase,'Hauptordner') = ?"); args.append(phase)
@@ -725,13 +720,18 @@ def api_images(
     order = {"score": "s.emotion DESC, s.moment DESC, me.score DESC",
              "measure": "me.score IS NULL, me.score DESC",
              "sequence": "d.rank IS NULL, d.rank, i.captured_at"}.get(sort, "i.captured_at")
+    return " AND ".join(where), args, order
+
+
+def list_images(con: sqlite3.Connection, limit: int = 2000, offset: int = 0,
+                **filters) -> list[dict]:
+    where, args, order = image_filter(**filters)
     rows = con.execute(
         f"""{TILE_SELECT}
-            WHERE {' AND '.join(where)}
+            WHERE {where}
             ORDER BY {order} LIMIT ? OFFSET ?""",
         (*args, limit, offset),
     ).fetchall()
-    con.close()
     out = []
     for r in rows:
         item = dict(r)
@@ -740,9 +740,45 @@ def api_images(
     return out
 
 
+def count_images(con: sqlite3.Connection, **filters) -> int:
+    where, args, _order = image_filter(**filters)
+    return con.execute(
+        f"""SELECT COUNT(*) FROM image i
+            LEFT JOIN decision d ON d.image_id = i.id
+            LEFT JOIN score s ON s.image_id = i.id
+            LEFT JOIN technical t ON t.image_id = i.id
+            LEFT JOIN measure me ON me.image_id = i.id
+            WHERE {where}""", args).fetchone()[0]
+
+
+@app.get("/api/images")
+def api_images(
+    phase: str | None = None, tier: str | None = None, tag: str | None = None,
+    verdict: str | None = None, seen: bool | None = None, role: str | None = None,
+    eyes_closed: bool | None = None,
+    sort: str = "time", limit: int = 2000, offset: int = 0,
+    shoot: Shoot = Depends(current),
+) -> list[dict]:
+    """Liefert alles, was eine Kachel braucht. Ein Nachladen pro Kachel waere bei
+    1000 Kacheln eine Kaskade von 1000 Anfragen."""
+    con = shoot.con()
+    try:
+        return list_images(con, limit, offset, phase=phase, tier=tier, tag=tag, verdict=verdict,
+                           seen=seen, role=role, eyes_closed=eyes_closed, sort=sort)
+    finally:
+        con.close()
+
+
 @app.get("/api/images/{image_id}")
 def api_image(image_id: int, shoot: Shoot = Depends(current)) -> dict:
-    con = shoot.con()
+    return image_detail(shoot, image_id)
+
+
+def image_detail(shoot: Shoot, image_id: int, mark_seen: bool = True,
+                 create: bool = True) -> dict:
+    """Alles, was zu einem Bild bekannt ist. ``mark_seen``: ob das Ansehen es als
+    gesehen vermerkt (die Oberflaeche ja, ein Agent nicht)."""
+    con = shoot.con(create)
     row = con.execute(
         """SELECT i.*, d.tier, d.source, d.rank, s.emotion, s.moment, s.composition,
                   s.role, s.tags, t.*,
@@ -765,9 +801,10 @@ def api_image(image_id: int, shoot: Shoot = Depends(current)) -> dict:
            FROM cluster_member m JOIN image i ON i.id = m.image_id
            WHERE m.cluster_id = (SELECT cluster_id FROM cluster_member WHERE image_id = ?)
            ORDER BY i.captured_at""", (image_id,))]
-    con.execute("UPDATE image SET seen_at = ? WHERE id = ? AND seen_at IS NULL",
-                (score.now(), image_id))
-    con.commit()
+    if mark_seen:
+        con.execute("UPDATE image SET seen_at = ? WHERE id = ? AND seen_at IS NULL",
+                    (score.now(), image_id))
+        con.commit()
     con.close()
     item = dict(row)
     item["tags"] = json.loads(item.get("tags") or "[]")
@@ -782,18 +819,22 @@ class GenreBody(BaseModel):
 
 @app.post("/api/shoot/genre")
 def api_genre(body: GenreBody, shoot: Shoot = Depends(current)) -> dict:
+    return set_genre(shoot, body.genre)
+
+
+def set_genre(shoot: Shoot, genre: str) -> dict:
     """Arbeitsweise dieses Shootings festhalten (in <shoot>/fotocull.toml). Die
     Wertung folgt ihr beim naechsten Lauf; die Messung selbst bleibt gueltig."""
-    if body.genre not in measure.GENRE_PASSES:
-        raise HTTPException(400, f"Unbekannte Arbeitsweise: {body.genre}")
-    config.save(shoot.path / "fotocull.toml", "shoot", {"genre": body.genre})
-    shoot.cfg["shoot"]["genre"] = body.genre
+    if genre not in measure.GENRE_PASSES:
+        raise HTTPException(400, f"Unbekannte Arbeitsweise: {genre}")
+    config.save(shoot.path / "fotocull.toml", "shoot", {"genre": genre})
+    shoot.cfg["shoot"]["genre"] = genre
     con = shoot.con()
     try:
         wertung.refresh(con, shoot.cfg)
     finally:
         con.close()
-    return {"genre": body.genre, "passes": measure.passes_for(body.genre, shoot.cfg)}
+    return {"genre": genre, "passes": measure.passes_for(genre, shoot.cfg)}
 
 
 def _embeddings_or_409(con: sqlite3.Connection):
@@ -809,7 +850,12 @@ def api_search(q: str = Query(..., min_length=1), limit: int = 60,
                shoot: Shoot = Depends(current)) -> list[dict]:
     """Textsuche: der Text wird mit SigLIP 2 gerechnet und nach Kosinus gegen die
     Bildvektoren sortiert. Das Textmodell bleibt nach dem ersten Aufruf geladen."""
-    con = shoot.con()
+    return search_tiles(shoot, q, limit)
+
+
+def search_tiles(shoot: Shoot, q: str, limit: int, create: bool = True) -> list[dict]:
+    """Geladen wird dabei nie aus dem Netz: fehlt das Textmodell, ist das ein Fehler."""
+    con = shoot.con(create)
     try:
         ids, matrix = _embeddings_or_409(con)
         try:
@@ -833,7 +879,11 @@ def api_search(q: str = Query(..., min_length=1), limit: int = 60,
 def api_similar(image_id: int, limit: int = 24,
                 shoot: Shoot = Depends(current)) -> list[dict]:
     """Die naechsten Bilder im ganzen Shooting, nicht nur in der Serie."""
-    con = shoot.con()
+    return similar_tiles(shoot, image_id, limit)
+
+
+def similar_tiles(shoot: Shoot, image_id: int, limit: int, create: bool = True) -> list[dict]:
+    con = shoot.con(create)
     try:
         ids, matrix = _embeddings_or_409(con)
         if image_id not in ids:
@@ -853,10 +903,10 @@ _TRANSPOSE = {
 }
 
 
-@app.get("/api/preview/{image_id}")
-def api_preview(image_id: int, w: int = Query(800),
-                shoot: Shoot = Depends(current)) -> Response:
-    con = shoot.con()
+def preview_source(shoot: Shoot, image_id: int, create: bool = True) -> tuple[Path, str | None]:
+    """Die Datei des Arbeitsbilds im Cache und die Operation, die es aufrichtet.
+    Nie das Raw: gemessen und gezeigt wird immer das Arbeitsbild."""
+    con = shoot.con(create)
     row = con.execute("SELECT preview_sha1, orientation FROM image WHERE id = ?",
                       (image_id,)).fetchone()
     con.close()
@@ -865,9 +915,12 @@ def api_preview(image_id: int, w: int = Query(800),
     path = db.cache_dir(shoot.path) / f"{row['preview_sha1']}.jpg"
     if not path.exists():
         raise HTTPException(404, "Preview nicht im Cache. `scan` holt ihn nach.")
-    op = _TRANSPOSE.get(row["orientation"] or 1)
-    if w >= 1600 and op is None:
-        return FileResponse(path, media_type="image/jpeg")
+    return path, _TRANSPOSE.get(row["orientation"] or 1)
+
+
+def preview_jpeg(path: Path, op: str | None, w: int) -> tuple[bytes, tuple[int, int]]:
+    """Das Arbeitsbild auf hoechstens ``w`` Pixel lange Kante verkleinert, aufgerichtet,
+    als JPEG. Gibt die Bytes und (Breite, Hoehe) zurueck."""
     from PIL import Image
     with Image.open(path) as im:
         im = im.convert("RGB")
@@ -876,32 +929,55 @@ def api_preview(image_id: int, w: int = Query(800),
             im = im.transpose(getattr(Image.Transpose, op))
         buf = io.BytesIO()
         im.save(buf, format="JPEG", quality=82)
-    return Response(buf.getvalue(), media_type="image/jpeg",
+        return buf.getvalue(), im.size
+
+
+@app.get("/api/preview/{image_id}")
+def api_preview(image_id: int, w: int = Query(800),
+                shoot: Shoot = Depends(current)) -> Response:
+    path, op = preview_source(shoot, image_id)
+    if w >= 1600 and op is None:
+        return FileResponse(path, media_type="image/jpeg")
+    data, _size = preview_jpeg(path, op, w)
+    return Response(data, media_type="image/jpeg",
                     headers={"Cache-Control": "max-age=86400"})
 
 
 @app.put("/api/images/{image_id}/decision")
 def api_decision(image_id: int, body: DecisionBody,
                  shoot: Shoot = Depends(current)) -> dict:
-    if body.tier not in ("highlight", "full", "out", "clear"):
+    return set_decision(shoot, image_id, body.tier, body.rank)
+
+
+def set_decision(shoot: Shoot, image_id: int, tier: str, rank: int | None = None,
+                 mark_seen: bool = True, create: bool = True) -> dict:
+    """Eine Entscheidung von Hand. Sie bleibt, wenn die Auswahl neu laeuft."""
+    if tier not in ("highlight", "full", "out", "clear"):
         raise HTTPException(400, "tier muss highlight, full, out oder clear sein")
-    con = shoot.con()
-    if body.tier == "clear":
-        # Markierung loeschen: zurueck auf die Entscheidung des Modells.
-        con.execute("UPDATE decision SET source='model' WHERE image_id=?", (image_id,))
-    else:
-        con.execute(
-            """INSERT INTO decision (image_id, tier, source, rank, decided_at)
-               VALUES (?, ?, 'human', ?, ?)
-               ON CONFLICT(image_id) DO UPDATE SET
-                 tier=excluded.tier, source='human', rank=excluded.rank,
-                 decided_at=excluded.decided_at""",
-            (image_id, body.tier, body.rank, score.now()))
-    con.execute("UPDATE image SET seen_at=? WHERE id=? AND seen_at IS NULL",
-                (score.now(), image_id))
-    con.commit()
-    con.close()
-    return {"ok": True}
+    con = shoot.con(create)
+    try:
+        if con.execute("SELECT 1 FROM image WHERE id = ?", (image_id,)).fetchone() is None:
+            raise HTTPException(404, "Unbekanntes Bild")
+        if tier == "clear":
+            # Markierung loeschen: zurueck auf die Entscheidung des Modells.
+            con.execute("UPDATE decision SET source='model' WHERE image_id=?", (image_id,))
+        else:
+            con.execute(
+                """INSERT INTO decision (image_id, tier, source, rank, decided_at)
+                   VALUES (?, ?, 'human', ?, ?)
+                   ON CONFLICT(image_id) DO UPDATE SET
+                     tier=excluded.tier, source='human', rank=excluded.rank,
+                     decided_at=excluded.decided_at""",
+                (image_id, tier, rank, score.now()))
+        if mark_seen:
+            con.execute("UPDATE image SET seen_at=? WHERE id=? AND seen_at IS NULL",
+                        (score.now(), image_id))
+        con.commit()
+        row = con.execute("SELECT tier, source, rank FROM decision WHERE image_id = ?",
+                          (image_id,)).fetchone()
+    finally:
+        con.close()
+    return {"ok": True, "decision": dict(row) if row else None}
 
 
 @app.put("/api/highlights/order")
@@ -917,23 +993,32 @@ def api_order(body: OrderBody, shoot: Shoot = Depends(current)) -> dict:
 
 @app.post("/api/export")
 def api_export(body: ExportBody, shoot: Shoot = Depends(current)) -> dict:
-    con = shoot.con()
-    result = export.run(shoot.path, con, dry_run=body.dry_run)
-    payload = result.as_dict()
-    payload["dry_run"] = body.dry_run
-    if not body.dry_run:
-        # Der einzige Beleg, dass exportiert wurde: die Sidecars liegen neben den
-        # ARWs, und danach zu suchen kostet mehr als eine Zeile im Protokoll.
-        con.execute(
-            """INSERT INTO run (stage, state, items, done, started_at, ended_at)
-               VALUES ('export', 'fertig', ?, ?, ?, ?)""",
-            (len(result.written) + len(result.merged),
-             len(result.written) + len(result.merged), score.now(), score.now()))
-        con.commit()
-    if body.list:
-        payload["names"] = export.name_list(con)
-    con.close()
-    return payload
+    return run_export(shoot, body.dry_run, body.list)
+
+
+def run_export(shoot: Shoot, dry_run: bool = True, with_list: bool = False,
+               create: bool = True, files: bool = False) -> dict:
+    con = shoot.con(create)
+    try:
+        result = export.run(shoot.path, con, dry_run=dry_run)
+        payload = result.as_dict()
+        payload["dry_run"] = dry_run
+        if files:                       # die Dateinamen statt nur der Zahlen (MCP-Server)
+            payload["written_files"], payload["merged_files"] = result.written, result.merged
+        if not dry_run:
+            # Der einzige Beleg, dass exportiert wurde: die Sidecars liegen neben den
+            # ARWs, und danach zu suchen kostet mehr als eine Zeile im Protokoll.
+            con.execute(
+                """INSERT INTO run (stage, state, items, done, started_at, ended_at)
+                   VALUES ('export', 'fertig', ?, ?, ?, ?)""",
+                (len(result.written) + len(result.merged),
+                 len(result.written) + len(result.merged), score.now(), score.now()))
+            con.commit()
+        if with_list:
+            payload["names"] = export.name_list(con)
+        return payload
+    finally:
+        con.close()
 
 
 # ------------------------------------------------------------------ Jobs
@@ -1046,8 +1131,32 @@ def apply_cluster_params(shoot: "Shoot | None", params: dict) -> list[str]:
 
 
 def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
+    """Eine Stufe als Auftrag der Oberflaeche: Fehler und Abbruch landen im Auftrag.
+    ``job.on_done`` gibt die Sperre des Shootings frei, bevor der Abschluss gemeldet wird -
+    wer ihn sieht, darf gleich den naechsten Auftrag starten."""
+    try:
+        execute_stage(job, shoot, params)
+        job.state = "fertig"
+    except KeyboardInterrupt:
+        job.state = "abgebrochen"
+    except Exception as exc:                    # noqa: BLE001 - landet in der UI
+        job.state = "fehler"
+        job.error = f"{type(exc).__name__}: {exc}"
+    finally:
+        if job.on_done:
+            job.on_done()
+        job.emit()
+
+
+def execute_stage(job: Job, shoot: Shoot, params: dict, create: bool = True) -> None:
+    """Eine Stufe der Pipeline ausfuehren, Ergebnis in ``job.result`` und ``job.notes``.
+
+    Die Ausnahmen gehen an den Aufrufer (``KeyboardInterrupt`` beim Abbruch ueber
+    ``job.progress``): die Oberflaeche macht daraus den Zustand des Auftrags, der
+    MCP-Server eine Antwort. Eine Stufe, ein Code - hier und nirgends sonst.
+    """
     cfg = shoot.cfg
-    con = shoot.con()
+    con = shoot.con(create)
     try:
         if job.stage == "scan":
             total, notes = index.run(shoot.path, con, cfg, job.progress,
@@ -1129,15 +1238,8 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
                                     int(params.get("full", 550)))
         else:
             raise ValueError(f"Unbekannte Stufe: {job.stage}")
-        job.state = "fertig"
-    except KeyboardInterrupt:
-        job.state = "abgebrochen"
-    except Exception as exc:                    # noqa: BLE001 - landet in der UI
-        job.state = "fehler"
-        job.error = f"{type(exc).__name__}: {exc}"
     finally:
         con.close()
-        job.emit()
 
 
 @app.post("/api/jobs")
@@ -1150,14 +1252,32 @@ def api_job(body: JobBody, shoot: Shoot = Depends(current)) -> dict:
         job = Job(id=state.next_job, stage=body.stage, shoot=shoot.key)
         state.jobs[job.id] = job
         state.next_job += 1
+    # Auch ein anderer Prozess (zweite Oberflaeche, Kommandozeile, MCP-Server) darf in
+    # diesem Shooting nicht zugleich laufen: die Dateisperre gilt ueber Prozesse.
+    flock = lock.shoot_lock(shoot.path)
     try:
+        flock.acquire()
         if body.stage in ("scan", "cluster"):
             job.notes += apply_cluster_params(shoot, body.params)
+    except lock.Busy as exc:
+        with state.lock:
+            state.jobs.pop(job.id, None)
+        raise HTTPException(400, str(exc)) from exc
     except BaseException:
+        flock.release()
         with state.lock:
             state.jobs.pop(job.id, None)
         raise
-    threading.Thread(target=_run_job, args=(job, shoot, body.params), daemon=True).start()
+
+    job.on_done = flock.release
+
+    def run() -> None:
+        try:
+            _run_job(job, shoot, body.params)
+        finally:
+            flock.release()                  # idempotent; falls _run_job es nicht mehr schaffte
+
+    threading.Thread(target=run, daemon=True).start()
     return {"id": job.id, "stage": job.stage, "shoot": job.shoot}
 
 
