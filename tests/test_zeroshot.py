@@ -118,13 +118,14 @@ def test_minderjaehrige_im_zweifel_wahr(con, shoot):
     z = config.load()["zeroshot"]
     assert zeroshot.minors_of(12, 0.0, z) is True                  # Gesicht unter 18
     assert zeroshot.minors_of(17, 0.0, z) is True
-    assert zeroshot.minors_of(35, 0.1, z) is False                 # Erwachsene, nichts verdaechtig
+    assert zeroshot.minors_of(35, 0.0001, z) is False               # Erwachsene, nichts verdaechtig
     # Eine einzige, niedrige Schwelle, mit und ohne erkannte Gesichter: ein Kind mit zu
     # kleinem Gesicht wird neben einem erwachsenen Gesicht nicht uebertoent.
     assert zeroshot.minors_of(35, z["child_threshold"], z) is True
-    assert zeroshot.minors_of(35, 0.31, z) is True and zeroshot.minors_of(35, 0.29, z) is False
-    assert zeroshot.minors_of(None, 0.35, z) is True               # kein Gesicht
-    assert zeroshot.minors_of(None, 0.05, z) is False
+    t = z["child_threshold"]
+    assert zeroshot.minors_of(35, t * 1.1, z) is True and zeroshot.minors_of(35, t * 0.9, z) is False
+    assert zeroshot.minors_of(None, t * 2, z) is True              # kein Gesicht
+    assert zeroshot.minors_of(None, t * 0.1, z) is False
     cfg = cfg_for(shoot, "hochzeit")
     lege(con, 1, bild("emotion-"), faces=1, face_ratio=0.1, min_age=9)
     lege(con, 2, bild("child+"), faces=0, face_ratio=0.0)          # Kind von hinten

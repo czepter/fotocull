@@ -228,13 +228,19 @@ Textmodell lädt also nur beim ersten Mal. Kein weiterer Bilddurchlauf.
   einer Phase ohne Gesicht mehrfach wiederkehrt: mindestens drei nicht zur selben
   Serie gehörende Bilder mit Kosinus-Nähe, in der Phase ohne Gesicht.
 - **Tags**: die 17 TAGS per Zero-Shot, je Tag eine Schwelle auf der Sigmoid-Wahrscheinlichkeit
-  (`zeroshot.tag_threshold`, 0,35), höchstens drei. Die absoluten Wahrscheinlichkeiten hängen
-  stark vom Bild ab; an Bildern, die keine Hochzeit sind (die Prüfung hier lief mit
-  Testbildern aus scikit-image), schlägt kein Tag an. Die Schwellen sind an echten
-  Hochzeitsbildern abzustimmen.
+  (`zeroshot.tag_threshold`, 0,0003; einzelne Tags in `prompts.TAG_THRESHOLD`), höchstens drei.
+  Die Wahrscheinlichkeiten von SigLIP 2 sind wegen des Bias von etwa −16 winzig (der
+  Kontrast zwischen Bildern ist gut, die absolute Höhe nicht); Schwellen wie 0,35 schlagen nie an.
+  **Abstimmung** an 63 Wikimedia-Commons-Bildern von Hand beschriftet (frei lizenziert, nicht
+  im Repository), Vorher (0,35) / Nachher: Tags micro Genauigkeit – / 0,58, Rückruf 0,02 / 0,61;
+  Rolle 0,74 / 0,75; Minderjährige Rückruf 2/6 / 6/6 (zwei Fehlalarme in 57). Grenzen: kleine
+  Stichprobe, nicht unsere Kamera, Auswahl der Commons-Kategorien verzerrt (viele Orte, Ringe,
+  Torten, Kinder), Beschriftung aus Titel und Kategorie, tears/laughter/speech kommen nicht
+  vor. Tags sind Vorschläge zum Suchen; der Wert gilt als Größenordnung, nicht als Messung der
+  Kamera des Nutzers.
 - **Minderjährige**: ODER aus zwei Signalen. (1) Das jüngste erkannte Gesicht ist unter
   `zeroshot.min_age` (18), Alter aus dem Modell `genderage` (`measure.min_age`). (2) Der beste
-  Prompt „Kind“ erreicht `zeroshot.child_threshold` (0,30, bewusst niedrig, **eine** Schwelle),
+  Prompt „Kind“ erreicht `zeroshot.child_threshold` (0,0006, bewusst niedrig, **eine** Schwelle),
   auch wenn Gesichter erkannt wurden und alle erwachsen wirken: ein Kind mit zu kleinem Gesicht
   darf ein Erwachsenengesicht daneben nicht übertönen. Die Prompts „nur Erwachsene“ und „keine
   Menschen“ gehen nicht ein. Im Zweifel wahr: die alte Kostenasymmetrie.

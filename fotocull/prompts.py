@@ -46,35 +46,36 @@ MOMENT_NEG = [
 # Rolle (siehe zeroshot.role_of): weit gegen nah.
 ROLE_WIDE = [
     "a wide establishing shot of a venue", "the exterior of a building", "a landscape view of the location",
-    "a wide view of a room with tables and decoration",
+    "a wide view of a room with tables and decoration", "a wide shot of a church or a hall full of people",
 ]
 ROLE_DETAIL = [
     "a close-up detail of wedding rings", "a close-up of shoes", "a close-up of flowers",
     "a close-up of table decoration", "a close-up of an object on a table", "a detail of a dress",
+    "a close-up of a wedding cake", "a bouquet of flowers", "a single object photographed up close",
 ]
 
 # Tags: je Tag Beschreibungen; die Schwelle steht in config (zeroshot.tag_threshold),
 # einzelne Tags liegen darueber, wo sie sonst zu oft anschlagen.
 TAG_VOCAB = {
-    "kiss": ["a couple kissing"],
+    "kiss": ["a couple kissing", "a bride and groom kissing"],
     "tears": ["a person crying", "tears of emotion on a face"],
     "laughter": ["people laughing", "a person laughing out loud"],
     "hug": ["people hugging each other"],
     "dance": ["people dancing", "a couple dancing"],
-    "ring": ["wedding rings", "putting a ring on a finger"],
+    "ring": ["wedding rings", "putting a ring on a finger", "a close-up of wedding rings on a hand"],
     "cake": ["a wedding cake", "cutting a cake"],
     "speech": ["a person giving a speech with a microphone"],
-    "group": ["a large group of people posing together", "a group photo of wedding guests"],
-    "portrait": ["a portrait of a person", "a close-up face portrait"],
+    "group": ["a large group of people posing together", "a group photo of wedding guests", "a family photo with many people", "a group of people standing together"],
+    "portrait": ["a portrait of a person", "a close-up face portrait", "a bride posing alone", "a portrait of a woman in a wedding dress"],
     "couple": ["a bride and groom together", "a couple in wedding clothes"],
     "detail": ["a close-up detail of an object", "wedding decoration details"],
     "venue": ["a wedding venue", "a church interior", "a decorated banquet hall"],
     "guest": ["wedding guests sitting and watching", "guests at a wedding"],
     "child": ["a child", "a small child at a wedding", "kids playing"],
-    "candid": ["a candid unposed moment", "people unaware of the camera"],
+    "candid": ["a candid unposed moment", "people unaware of the camera", "a spontaneous documentary photo of a wedding"],
     "posed": ["a posed photo looking at the camera", "people posing for a photo"],
 }
-TAG_THRESHOLD = {"posed": 0.5, "candid": 0.5, "portrait": 0.5, "group": 0.45}
+TAG_THRESHOLD: dict[str, float] = {"candid": 0.002, "group": 0.0001, "portrait": 0.0001, "detail": 0.0001}
 
 # Kinder: zweites Signal, wenn kein Gesicht Alter liefert (das Kind schaut weg).
 CHILD = ["a child", "a small child or toddler", "a teenager", "children playing", "a flower girl"]

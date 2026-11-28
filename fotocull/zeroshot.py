@@ -131,7 +131,7 @@ def minors_of(min_age: int | None, p_child: float, z: dict) -> bool:
     'nein' zeigt ein Kind in einer Auswahl, die keins zeigen soll). Zwei Signale, ODER:
 
     - das juengste erkannte Gesicht ist unter ``min_age`` (18), nach dem Modell ``genderage``;
-    - der Prompt 'Kind' erreicht ``child_threshold`` (0,30, bewusst niedrig). Er gilt immer,
+    - der Prompt 'Kind' erreicht ``child_threshold`` (0,0006, bewusst niedrig). Er gilt immer,
       auch wenn Gesichter erkannt wurden und alle erwachsen wirken: ein Kind, dessen Gesicht
       zu klein fuer den Detektor ist, darf ein erwachsenes Gesicht daneben nicht
       uebertoenen. Es gibt keine zweite, hoehere Schwelle und kein Sperrtor."""
