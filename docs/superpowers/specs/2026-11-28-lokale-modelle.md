@@ -265,10 +265,78 @@ onnxruntime, opencv-python-headless, timm, einops und kornia. Auf macOS mit
 Apple Silicon bringt das PyPI-Rad von torch MPS mit; die Gesichter rechnen über
 onnxruntime auf der CPU. Docker braucht es nirgends.
 
-Das DMG bleibt vorerst schlank und ohne torch (rund 1 GB mehr). Wer die
-lokalen Modelle will, startet aus dem Quellbaum. Ausbaupfad: die App legt beim
-ersten Start eine eigene Umgebung unter `~/.fotocull/venv` an und ruft die
-Messung darin als Unterprozess auf, so wie Facets Mac-App.
+Das DMG bleibt schlank und ohne torch (PyInstaller schließt torch, transformers
+und timm aus, das bleibt so). Die Modelle kommen **aus der App selbst**, siehe
+den nächsten Abschnitt; `pip install` und `fotocull models --download` bleiben
+der Weg für Entwickler.
+
+### Installation in der App
+
+Wer fotocull als App bekommt, soll kein Terminal öffnen müssen. Die
+Einstellungen haben dafür die Karte „Lokale Modelle“ mit einem Knopf:
+„Installieren“, später „Aktualisieren“ und „Entfernen“. Der Knopf deckt zwei Fälle
+ab, die der Prozess selbst unterscheidet (`measure.mode()`):
+
+- **`inprocess`**: der laufende Prozess kann die Pakete des Extras `lokal`
+  importieren (Installation aus dem Quellbaum). Installieren lädt nur die
+  fehlenden Gewichte.
+- **`runtime`** / **`missing`**: er kann es nicht (das DMG, oder ein Quellbaum ohne
+  Extra). Dann baut die App eine eigene Laufzeit unter `~/.fotocull/runtime/` und
+  lädt die Gewichte danach durch sie. `runtime` heißt, sie steht schon;
+  `missing`, dass es noch nichts gibt.
+
+**Laufzeit bauen** (`fotocull/runtime.py`, nur Standardbibliothek, damit es in der
+eingefrorenen App läuft):
+
+1. `uv` suchen: im `PATH`, sonst eine fest eingetragene Version von
+   github.com/astral-sh/uv laden, gegen die SHA-256 prüfen und nach
+   `runtime/bin/uv` entpacken. Unterstützt: macOS arm64 und x86_64, Linux x86_64
+   und aarch64; für jede steht die Prüfsumme im Code. Andere Plattformen
+   bekommen eine Fehlermeldung, kein ungeprüftes Binary.
+2. `uv venv runtime/venv --python 3.12`: uv holt sich bei Bedarf selbst ein
+   Python.
+3. `uv pip install -r requirements-lokal.txt` aus dem Paket: festgelegte
+   Versionen für pillow, numpy und das Extra `lokal`. OpenCV in der
+   `headless`-Fassung (die Abhängigkeit von pyiqa und insightface auf
+   `opencv-python` wird überschrieben). Unter Linux ohne `nvidia-smi` kommt torch
+   vom CPU-Index.
+4. uv läuft mit sauberer Umgebung (`UV_NO_CONFIG`, eigener Cache und eigenes
+   Python-Verzeichnis unter `runtime/`); seine Ausgabe wird in Fortschritt
+   übersetzt.
+5. Zuletzt schreibt die App `runtime/ready.json` (Version von fotocull, Hash der
+   Requirements, Python-Version). Ein anderer Hash heißt „Aktualisierung
+   nötig“, nicht „kaputt“; ein Abbruch hinterlässt keine Markierung, die Laufzeit
+   gilt dann als unvollständig und der nächste Lauf setzt sie fort.
+
+Vorher prüft die App den freien Platz (rund 3 GB für die Pakete plus die Gewichte
+der gewählten Durchgänge) und lehnt unter `--offline` ab.
+
+**Messen durch die Laufzeit.** Hat der Prozess die Pakete nicht, die Laufzeit
+aber steht, laufen Messung, Gewichte-Download und `bench` in einem Unterprozess,
+`runtime/venv/bin/python -m fotocull.measure.worker`. Er schreibt je Ereignis
+eine JSON-Zeile (Fortschritt, Anmerkung, Ergebnis) und arbeitet auf derselben
+SQLite-Datei; der Elternprozess hält währenddessen nichts offen. Der Worker
+braucht fotocull selbst: aus dem Quellbaum ist `PYTHONPATH` die Projektwurzel,
+in der App liegen die `.py`-Quellen als Daten im Bundle (`fotocull-src`). Die
+Textsuche braucht einen langlebigen Worker, der SigLIP geladen hält und Anfragen
+zeilenweise beantwortet; er läuft hinter demselben Schloss wie der Prozess im
+Prozess und startet neu, wenn er gestorben ist.
+
+**Server und Oberfläche.** Die Installation ist ein globaler Auftrag, an kein
+Shooting gebunden (`POST /api/models/install`, Fortschritt als Server-Sent
+Events, `DELETE` bricht ab und beendet uv beziehungsweise den Worker). Höchstens
+eine Installation zugleich, und keine, solange gemessen wird. Vor dem Start
+bestätigt man den Lizenzhinweis (vier Modelle nur nicht-kommerziell) und sieht die
+Größe des Downloads. Die Fortschrittsanzeige nennt den Schritt: „Laufzeit laden“,
+„Pakete installieren“, „Gewichte: aesthetic 340/870 MB“. Wo die App früher
+`fotocull models --download` nannte, steht jetzt ein Knopf oder ein Verweis auf
+die Karte.
+
+Offene Punkte: Auf dem Mac braucht `insightface` einen Compiler, wenn es für die
+Plattform kein Rad gibt; ohne Xcode-Kommandozeilenwerkzeuge fällt dieser eine
+Durchgang aus und die Installation meldet es, die anderen laufen. Die App ist
+nicht signiert; ein von uv geholtes Python und die Pakete in `~/.fotocull`
+unterliegen Gatekeeper nur, soweit sie ausführbar heruntergeladen werden.
 
 ## 8. Prüfung
 
