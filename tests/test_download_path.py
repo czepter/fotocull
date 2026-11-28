@@ -176,3 +176,14 @@ def test_composition_und_gesichter_laden_offline_nichts_nach(tmp_path, monkeypat
     c._net = True
     c._ensure("samp_net.pth")
     assert len(called) == 1
+
+
+def test_hf_cache_folgt_dem_gewichteordner_auch_wenn_huggingface_schon_importiert_war(tmp_path, monkeypatch):
+    import sys
+    import types
+    fake = types.SimpleNamespace(HF_HOME="/alt", HF_HUB_CACHE="/alt/hub", HUGGINGFACE_HUB_CACHE="/alt/hub",
+                                 HF_ASSETS_CACHE="/alt/assets", HF_HUB_OFFLINE=False)
+    monkeypatch.setitem(sys.modules, "huggingface_hub.constants", fake)
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "huggingface"))
+    base.set_torch_dirs(tmp_path)
+    assert fake.HF_HUB_CACHE == str(tmp_path / "huggingface" / "hub") == fake.HUGGINGFACE_HUB_CACHE

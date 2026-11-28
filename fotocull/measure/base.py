@@ -100,6 +100,14 @@ def set_torch_dirs(models_dir: Path) -> None:
     import os
 
     os.environ.setdefault("HF_HOME", str(models_dir / "huggingface"))
+    # huggingface_hub liest HF_HOME beim Import in Konstanten: war es schon importiert (eine
+    # Suche, ein Waechter), wuerden die Gewichte sonst in ~/.cache/huggingface gesucht.
+    hf = sys.modules.get("huggingface_hub.constants")
+    if hf is not None and os.environ.get("HF_HOME") == str(models_dir / "huggingface"):
+        home = os.environ["HF_HOME"]
+        hf.HF_HOME = home
+        hf.HF_HUB_CACHE = hf.HUGGINGFACE_HUB_CACHE = os.path.join(home, "hub")
+        hf.HF_ASSETS_CACHE = os.path.join(home, "assets")
     try:
         import torch.hub
 
