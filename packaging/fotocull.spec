@@ -32,6 +32,7 @@ for _dir, _subdirs, _files in os.walk(os.path.join(ROOT, "fotocull")):
 binaries = []
 hiddenimports = [
     "fotocull", "fotocull.app", "fotocull.server", "fotocull.runtime", "fotocull.installer",
+    "fotocull.cli", "fotocull.mcpserver", "fotocull.lock",
     # uvicorn laedt seine Bestandteile ueber Strings, der Analysator sieht sie nicht
     *collect_submodules("uvicorn"),
     "anyio._backends._asyncio",

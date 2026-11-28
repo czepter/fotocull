@@ -187,6 +187,13 @@ def cmd_export(args) -> int:
     return 0
 
 
+def cmd_mcp(args) -> int:
+    """MCP-Server auf stdin/stdout. Nichts als Protokoll darf auf stdout."""
+    from . import mcpserver
+
+    return mcpserver.main(offline=getattr(args, "offline", False))
+
+
 def cmd_relink(args) -> int:
     """Verschobenes Shooting wieder mit seinem Zustand verbinden."""
     if args.von:
@@ -301,6 +308,12 @@ def main(argv: list[str] | None = None) -> int:
                    help="wirklich schreiben, sonst Probelauf")
 
     add("status", cmd_status, "Was ist gelaufen, was kostete es")
+
+    p = sub.add_parser("mcp", help="MCP-Server über stdin/stdout, damit ein MCP-Client fotocull "
+                                   "bedienen kann (nichts wird heruntergeladen)")
+    p.add_argument("--offline", action="store_true", default=argparse.SUPPRESS,
+                   help="wie die globale Option --offline")
+    p.set_defaults(func=cmd_mcp)
 
     args = parser.parse_args(argv)
     try:

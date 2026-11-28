@@ -1,0 +1,705 @@
+"""MCP-Server ueber stdin/stdout, damit ein MCP-Client (ein KI-Agent) fotocull bedienen kann.
+
+Ohne neue Abhaengigkeit: JSON-RPC 2.0, eine Nachricht je Zeile, UTF-8. Gestartet mit
+``fotocull mcp`` oder ``.../fotocull.app/Contents/MacOS/fotocull mcp``.
+
+Drei Regeln, an denen alles haengt:
+
+- **stdout gehoert dem Protokoll.** ``main`` dupliziert den echten Dateideskriptor 1 fuer den
+  Schreiber und biegt danach fd 1 auf stderr um. Jedes ``print`` in fotocull und jeder
+  Kindprozess (DNG Converter, Worker der Messung) landet im Log, nie im Protokoll.
+- **Lange Werkzeuge blockieren die Schleife nicht.** Jeder ``tools/call`` laeuft in einem
+  eigenen Thread; der Leser antwortet weiter auf ``ping`` und nimmt
+  ``notifications/cancelled`` an. Die Stufen der Pipeline sind dieselben wie in der
+  Oberflaeche (``server.execute_stage``), samt Abbruch ueber ``Job.progress``.
+- **Nichts wird geladen.** Der Server installiert keine Modelle und holt keine Gewichte;
+  fehlt etwas, sagen die Werkzeuge es und verweisen auf die Einstellungen der App.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import sys
+import threading
+import time
+import traceback
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, BinaryIO, Callable
+
+from . import __version__, config, db, dng, index, lock, measure, server
+
+PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+
+INSTRUCTIONS = (
+    "fotocull wählt aus Raw-Shootings (Hochzeit, Portrait, Landschaft) lokal die besten Bilder aus. "
+    "`shoot` ist immer der absolute Pfad des Ordners mit den Raws. Üblicher Ablauf: `shoot_status`, "
+    "`scan` (einlesen, prüfen, messen, Serien), `score`, `select`, dann mit `list_images` und "
+    "`get_preview` ansehen, mit `set_decision` korrigieren und mit `export_xmp` schreiben "
+    "(zuerst als Probelauf). Alles rechnet auf dieser Maschine; Modelle werden von hier aus nie "
+    "installiert oder geladen, dafür dienen die Einstellungen der App (`models_status`). "
+    "Lange Werkzeuge melden Fortschritt, wenn die Anfrage einen progressToken hat."
+)
+
+# Fortschritt hoechstens so oft je Sekunde melden.
+PROGRESS_INTERVAL = 0.25
+MAX_NOTES = 30
+MAX_FILES = 200
+
+# JSON-RPC
+PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL = (
+    -32700, -32600, -32601, -32602, -32603)
+
+
+def log(message: str) -> None:
+    print(f"fotocull mcp: {message}", file=sys.stderr, flush=True)
+
+
+class ToolError(Exception):
+    """Ein Werkzeug scheitert mit einem Text fuer den Agenten (``isError``)."""
+
+
+class Rpc(Exception):
+    """Ein Protokollfehler mit Code (-32602 und Freunde)."""
+
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class Cancelled(BaseException):
+    """Der Client hat die Anfrage abgebrochen; es folgt keine Antwort."""
+
+
+# ------------------------------------------------------------------ Werkzeug-Rahmen
+
+@dataclass
+class Tool:
+    name: str
+    description: str
+    properties: dict[str, dict]
+    required: tuple[str, ...]
+    handler: Callable[["Call", dict], Any]
+    read_only: bool = False
+    destructive: bool = False
+    idempotent: bool = False
+
+    def schema(self) -> dict:
+        return {"type": "object", "properties": self.properties,
+                "required": list(self.required), "additionalProperties": False}
+
+    def describe(self) -> dict:
+        return {"name": self.name, "description": self.description,
+                "inputSchema": self.schema(),
+                "annotations": {"readOnlyHint": self.read_only,
+                                "destructiveHint": self.destructive and not self.read_only,
+                                "idempotentHint": self.idempotent or self.read_only,
+                                "openWorldHint": False}}
+
+
+class Call:
+    """Ein laufender ``tools/call``: Abbruch, Fortschritt, Einstellungen des Servers."""
+
+    def __init__(self, request_id: Any, offline: bool, notify: Callable[[dict], None] | None,
+                 token: Any = None) -> None:
+        self.id = request_id
+        self.offline = offline
+        self.cancel = threading.Event()
+        self._notify = notify
+        self._token = token
+        self._last = 0.0
+        self._base = 0.0            # Fortschritt frueherer Abschnitte: er darf nie zurueckgehen
+        self._prev = 0
+
+    def check(self) -> None:
+        if self.cancel.is_set():
+            raise Cancelled()
+
+    def progress(self, done: int, total: int, message: str = "") -> None:
+        """Vom Fortschrittsruf der Stufe. Bricht ab, wenn der Client es wollte; meldet
+        sonst hoechstens ein paar Mal je Sekunde."""
+        self.check()
+        if self._token is None or self._notify is None:
+            return
+        if done < self._prev:                      # naechster Abschnitt (Technik nach Einlesen)
+            self._base += self._prev
+        self._prev = done
+        now = time.monotonic()
+        if now - self._last < PROGRESS_INTERVAL and done < total:
+            return
+        self._last = now
+        self._notify({"jsonrpc": "2.0", "method": "notifications/progress", "params": {
+            "progressToken": self._token, "progress": self._base + done,
+            "total": self._base + total, "message": message}})
+
+
+class _Job(server.Job):
+    """Der Auftrag der Oberflaeche, mit dem Abbruch und dem Fortschritt des Clients."""
+
+    call: Call
+
+    def progress(self, done: int, total: int, current: str) -> None:
+        super().progress(done, total, current)           # wirft KeyboardInterrupt beim Abbruch
+        self.call.progress(done, total, current)
+
+
+# ------------------------------------------------------------------ Hilfen der Werkzeuge
+
+def _path(value: str) -> Path:
+    return Path(value).expanduser().resolve()
+
+
+def _open(call: Call, args: dict, need_index: bool = True) -> server.Shoot:
+    """Das Shooting zu ``args["shoot"]``: ein Ordner, dessen Konfiguration frisch gelesen ist."""
+    path = _path(args["shoot"])
+    if not path.is_dir():
+        raise FileNotFoundError(f"Ordner existiert nicht: {path}")
+    if need_index and not db.db_path(path).exists():
+        raise FileNotFoundError(f"Noch nicht eingelesen: {path}. Erst `scan` aufrufen.")
+    shoot = server.Shoot(path)
+    if call.offline:
+        shoot.cfg["offline"] = True
+    return shoot
+
+
+def _detail(exc: server.HTTPException) -> str:
+    return str(exc.detail)
+
+
+def _slim(item: dict) -> dict:
+    """Die Kachel ohne das, was dem Agenten nichts sagt (Hash der Datei im Cache)."""
+    return {k: v for k, v in item.items() if k != "preview_sha1"}
+
+
+def _cut(items: list, limit: int) -> dict:
+    return {"items": items[:limit], "total": len(items)} if len(items) > limit else {"items": items}
+
+
+def _run_stage(call: Call, shoot: server.Shoot, stage: str, params: dict,
+               create: bool = False) -> dict:
+    """Eine Stufe so ausfuehren wie die Oberflaeche: unter der Sperre des Shootings, mit
+    ihrem Code (``server.execute_stage``) und mit Abbruch ueber den Fortschrittsruf."""
+    job = _Job(id=0, stage=stage, shoot=shoot.key, cancel=call.cancel)
+    job.call = call
+    with lock.shoot_lock(shoot.path):
+        server.execute_stage(job, shoot, params, create=create)
+    notes = job.notes
+    return {"stage": stage, "result": job.result,
+            "notes": notes[:MAX_NOTES] + ([f"... und {len(notes) - MAX_NOTES} weitere"]
+                                          if len(notes) > MAX_NOTES else [])}
+
+
+def _passes(value: list[str] | None) -> list[str] | None:
+    if not value:
+        return None
+    unknown = [n for n in value if n not in measure.REGISTRY]
+    if unknown:
+        raise ValueError(f"Unbekannte Durchgänge: {', '.join(unknown)}. "
+                         f"Bekannt: {', '.join(measure.REGISTRY)}")
+    return list(value)
+
+
+# ------------------------------------------------------------------ Werkzeuge
+
+def t_list_shoots(call: Call, args: dict) -> dict:
+    out, seen = [], set()
+    for entry in server.api_recent():
+        seen.add(entry["path"])
+        stats = entry.get("stats") or {}
+        out.append({"path": entry["path"], "name": entry.get("name"),
+                    "available": entry["available"], "archived": entry["archived"],
+                    "images": entry.get("images"), "opened_at": entry.get("opened_at"),
+                    "next_step": stats.get("cta"), "counts": stats.get("counts"),
+                    "date": stats.get("date")})
+    for path in db.known():                       # eingelesen, aber nicht (mehr) in der Merkliste
+        if str(path) not in seen:
+            seen.add(str(path))
+            out.append({"path": str(path), "name": path.name, "available": path.is_dir(),
+                        "archived": False})
+    return {"shoots": out}
+
+
+def t_shoot_status(call: Call, args: dict) -> dict:
+    shoot = _open(call, args, need_index=False)
+    cfg = shoot.cfg
+    converter = dng.converter_path(cfg)
+    dng_info = {"converter_found": converter is not None,
+                "converter": str(converter) if converter else None}
+    if not db.db_path(shoot.path).exists():
+        return {"path": shoot.key, "indexed": False,
+                "raws_on_disk": len(index.find_raws(shoot.path, cfg)),
+                "genre": cfg["shoot"]["genre"], "dng": dng_info,
+                "hint": "Noch nicht eingelesen: `scan` aufrufen."}
+    info = server.api_shoot(shoot)
+    dng_info["failed"] = info["counts"]["dng_failed"]
+    if dng_info["failed"]:
+        dng_info["hint"] = "`scan` mit retry_dng=true versucht die gescheiterten Raws erneut."
+    return {
+        "path": info["path"], "name": info["name"], "indexed": True,
+        "counts": info["counts"], "phases": info["phases"], "runs": info["runs"],
+        "genre": info["genre"], "genre_set": info["genre_set"], "dng": dng_info,
+        "models_ready": info["models_ready"],
+        "measure": info["measure"], "scoring_ready": info["scoring_ready"],
+        "formula": info["formula"], "offline": info["offline"],
+        "nested": [{"path": n["path"], "relation": n["relation"]} for n in info["nested"]],
+        "models_hint": None if info["models_ready"] else (
+            "Die Modelle dieser Arbeitsweise sind nicht vollständig installiert. "
+            "In der App unter Einstellungen › Lokale Modelle installieren."),
+    }
+
+
+def t_set_genre(call: Call, args: dict) -> dict:
+    shoot = _open(call, args, need_index=False)
+    return server.set_genre(shoot, args["genre"])
+
+
+def _apply_genre(shoot: server.Shoot, args: dict) -> None:
+    if args.get("genre"):
+        server.set_genre(shoot, args["genre"])       # wie `--genre` der Kommandozeile
+
+
+def t_scan(call: Call, args: dict) -> dict:
+    path = _path(args["shoot"])
+    found = server.inspect(path)
+    if not found["ok"]:
+        raise ValueError(found["reason"])
+    shoot = _open(call, args, need_index=False)
+    _apply_genre(shoot, args)
+    out = _run_stage(call, shoot, "scan", {"retry": bool(args.get("retry_dng"))}, create=True)
+    server.touch_recent(path, path.name, found["images"])
+    return out
+
+
+def t_measure(call: Call, args: dict) -> dict:
+    shoot = _open(call, args)
+    _apply_genre(shoot, args)
+    passes = _passes(args.get("passes"))
+    if passes:
+        shoot.cfg["measure"]["passes"] = passes
+    # download bleibt aus: fehlende Gewichte uebergeht der Durchgang mit einer Anmerkung.
+    out = _run_stage(call, shoot, "measure", {"genre": args.get("genre"), "download": False})
+    out["models_ready"] = measure.ready(shoot.cfg)
+    return out
+
+
+def t_score(call: Call, args: dict) -> dict:
+    shoot = _open(call, args)
+    _apply_genre(shoot, args)
+    return _run_stage(call, shoot, "rescore" if args.get("neu") else "score", {})
+
+
+def t_select(call: Call, args: dict) -> dict:
+    shoot = _open(call, args)
+    _apply_genre(shoot, args)
+    return _run_stage(call, shoot, "select", {"highlights": args.get("highlights", 30),
+                                              "full": args.get("full", 550)})
+
+
+def _filters(args: dict) -> dict:
+    return {k: args.get(k) for k in ("phase", "tier", "tag", "verdict", "seen", "role", "eyes_closed")} | {
+        "sort": args.get("sort") or "time"}
+
+
+def t_list_images(call: Call, args: dict) -> dict:
+    shoot = _open(call, args)
+    limit, offset = args.get("limit", 50), args.get("offset", 0)
+    filters = _filters(args)
+    con = shoot.con(create=False)
+    try:
+        total = server.count_images(con, **{k: v for k, v in filters.items() if k != "sort"})
+        images = server.list_images(con, limit, offset, **filters)
+    finally:
+        con.close()
+    return {"total": total, "offset": offset, "limit": limit, "images": [_slim(i) for i in images]}
+
+
+def t_get_image(call: Call, args: dict) -> dict:
+    shoot = _open(call, args)
+    item = server.image_detail(shoot, args["image_id"], mark_seen=False, create=False)
+    item["siblings"] = [_slim(s) for s in item["siblings"]]
+    return _slim(item)
+
+
+def t_get_preview(call: Call, args: dict) -> list[dict]:
+    shoot = _open(call, args)
+    edge = args.get("max_edge", 1024)
+    path, op = server.preview_source(shoot, args["image_id"], create=False)
+    data, (w, h) = server.preview_jpeg(path, op, edge)
+    meta = {"image_id": args["image_id"], "width": w, "height": h,
+            "note": "Arbeitsbild (kein Raw), auf höchstens max_edge Pixel verkleinert."}
+    return [{"type": "text", "text": json.dumps(meta, ensure_ascii=False)},
+            {"type": "image", "data": base64.b64encode(data).decode("ascii"),
+             "mimeType": "image/jpeg"}]
+
+
+def t_search(call: Call, args: dict) -> dict:
+    shoot = _open(call, args)
+    tiles = server.search_tiles(shoot, args["query"], args.get("limit", 24), create=False)
+    return {"query": args["query"], "images": [_slim(t) for t in tiles]}
+
+
+def t_similar(call: Call, args: dict) -> dict:
+    shoot = _open(call, args)
+    tiles = server.similar_tiles(shoot, args["image_id"], args.get("limit", 24), create=False)
+    return {"image_id": args["image_id"], "images": [_slim(t) for t in tiles]}
+
+
+def t_set_decision(call: Call, args: dict) -> dict:
+    shoot = _open(call, args)
+    # Wie in der Oberflaeche: source 'human', sonst raeumt die naechste Auswahl es wieder weg.
+    # Als gesehen gilt das Bild dadurch nicht - das Durchsehen bleibt Sache des Menschen.
+    return server.set_decision(shoot, args["image_id"], args["tier"], args.get("rank"),
+                               mark_seen=False, create=False)
+
+
+def t_export_xmp(call: Call, args: dict) -> dict:
+    shoot = _open(call, args)
+    write = bool(args.get("write", False))
+    out = server.run_export(shoot, dry_run=not write, with_list=bool(args.get("names", False)),
+                            create=False, files=True)
+    for key in ("written_files", "merged_files"):
+        out[key] = _cut(out[key], MAX_FILES)
+    return out
+
+
+def t_models_status(call: Call, args: dict) -> dict:
+    info = server.api_models()
+    cfg = config.load()
+    genres = {g: measure.ready(cfg, g) for g in sorted(measure.GENRE_PASSES)}
+    return {
+        "mode": info["mode"], "device": info["device"], "installed": info["installed"],
+        "ready_for_genre": genres,
+        "passes": [{k: r[k] for k in ("name", "model", "size", "licence", "cached", "missing",
+                                       "optional")} for r in info["passes"]],
+        "dng": info["dng"], "busy": info["busy"], "offline": info["offline"],
+        "hint": "Dieser Server installiert und lädt nichts. Fehlende Modelle in der App unter "
+                "Einstellungen › Lokale Modelle installieren.",
+    }
+
+
+# ------------------------------------------------------------------ Schemas
+
+def _s(description: str, **extra) -> dict:
+    return {"type": "string", "description": description, **extra}
+
+
+def _i(description: str, **extra) -> dict:
+    return {"type": "integer", "description": description, **extra}
+
+
+def _b(description: str) -> dict:
+    return {"type": "boolean", "description": description}
+
+
+SHOOT = _s("Absoluter Pfad des Shooting-Ordners mit den Raws (~ wird aufgelöst).", minLength=1)
+IMAGE_ID = _i("ID des Bildes (aus list_images).", minimum=1)
+GENRES = sorted(measure.GENRE_PASSES)
+GENRE = _s("Arbeitsweise des Shootings; wird im Ordner festgehalten.", enum=GENRES)
+TIERS = ("highlight", "full", "out")
+LIMIT = {"limit": _i("Höchstens so viele Bilder (Vorgabe 50, höchstens 500).", minimum=1, maximum=500),
+         "offset": _i("So viele Bilder überspringen.", minimum=0)}
+
+
+def _tools() -> list[Tool]:
+    return [
+        Tool("list_shoots", "Die bekannten und zuletzt geöffneten Shootings mit Stand und nächstem Schritt.",
+             {}, (), t_list_shoots, read_only=True),
+        Tool("shoot_status", "Stand eines Shootings: Zahlen je Stufe, Arbeitsweise, Läufe, Zustand der "
+             "DNG-Arbeitsbilder und ob die Modelle der Arbeitsweise bereit sind.",
+             {"shoot": SHOOT}, ("shoot",), t_shoot_status, read_only=True),
+        Tool("set_genre", "Arbeitsweise des Shootings festlegen (hochzeit, portrait, landschaft). "
+             "Die Wertung folgt ihr beim nächsten Lauf; gemessene Werte bleiben gültig.",
+             {"shoot": SHOOT, "genre": {**GENRE}}, ("shoot", "genre"), t_set_genre, idempotent=True),
+        Tool("scan", "Einlesen, auf Schärfe prüfen, messen (wenn die Modelle da sind) und Serien bilden. "
+             "Läuft lange, meldet Fortschritt und lässt sich abbrechen. Schreibt in den Zustand unter "
+             "~/.fotocull, nie in den Shooting-Ordner und nie ins Raw.",
+             {"shoot": SHOOT, "retry_dng": _b("Raws, deren Wandlung mit dem Adobe DNG Converter scheiterte, "
+                                              "neu versuchen."), "genre": GENRE},
+             ("shoot",), t_scan, idempotent=True),
+        Tool("measure", "Lokale Modelle messen lassen (Stufe 1b). Fehlende Modelle werden übersprungen und "
+             "in den Anmerkungen genannt, nie geladen. Läuft lange.",
+             {"shoot": SHOOT, "genre": GENRE,
+              "passes": {"type": "array", "items": {"type": "string"}, "description":
+                         "Durchgänge, die die der Arbeitsweise ersetzen, zum Beispiel [\"tonal\"]."}},
+             ("shoot",), t_measure, idempotent=True),
+        Tool("score", "Bewerten (Zero-Shot über die Bildvektoren, lokal). Setzt eingelesene und gemessene "
+             "Bilder voraus. Mit neu=true werden alle Bewertungen neu gerechnet; Entscheidungen von Hand "
+             "bleiben.",
+             {"shoot": SHOOT, "genre": GENRE, "neu": _b("Alle Bewertungen verwerfen und neu rechnen.")},
+             ("shoot",), t_score, idempotent=True),
+        Tool("select", "Auswählen: Highlights und Vollauswahl nach Szenen, Rollen und Quote. Entscheidungen "
+             "von Hand (set_decision) bleiben, wie sie sind.",
+             {"shoot": SHOOT, "genre": GENRE,
+              "highlights": _i("Zahl der Highlights (Vorgabe 30).", minimum=0, maximum=10000),
+              "full": _i("Größe der Vollauswahl (Vorgabe 550).", minimum=0, maximum=100000)},
+             ("shoot",), t_select, idempotent=True),
+        Tool("list_images", "Bilder des Shootings, wie die Kacheln der Oberfläche, mit Filtern und Sortierung.",
+             {"shoot": SHOOT, "phase": _s("Phase (Unterordner), zum Beispiel \"01 Trauung\"."),
+              "tier": _s("Entscheidung.", enum=list(TIERS)),
+              "tag": _s("Tag der Bewertung, zum Beispiel \"ring\"."),
+              "verdict": _s("Ampel der technischen Prüfung, zum Beispiel \"eyes\"."),
+              "seen": _b("Nur gesehene (true) oder ungesehene (false) Bilder."),
+              "role": _s("Rolle im Ablauf der Reportage.", enum=["anchor", "establisher", "detail", "bracket"]),
+              "eyes_closed": _b("Nur Bilder mit geschlossenen Augen."),
+              "sort": _s("Sortierung: time, score, measure oder sequence.",
+                         enum=["time", "score", "measure", "sequence"]), **LIMIT},
+             ("shoot",), t_list_images, read_only=True),
+        Tool("get_image", "Alles, was zu einem Bild bekannt ist: Metadaten, Messwerte, Bewertung, "
+             "Entscheidung, Serie.", {"shoot": SHOOT, "image_id": IMAGE_ID}, ("shoot", "image_id"),
+             t_get_image, read_only=True),
+        Tool("get_preview", "Das Arbeitsbild als JPEG zum Ansehen, verkleinert auf max_edge Pixel. Nie das Raw.",
+             {"shoot": SHOOT, "image_id": IMAGE_ID,
+              "max_edge": _i("Längste Kante in Pixel (Vorgabe 1024, höchstens 2048).",
+                             minimum=64, maximum=2048)},
+             ("shoot", "image_id"), t_get_preview, read_only=True),
+        Tool("search", "Textsuche über die Bildvektoren (SigLIP): die Bilder, die am besten zum Text passen. "
+             "Braucht Vektoren (scan mit Modellen) und das installierte Textmodell.",
+             {"shoot": SHOOT, "query": _s("Suchtext, am besten englisch oder deutsch in einem Satz.", minLength=1),
+              "limit": _i("Höchstens so viele Treffer (Vorgabe 24, höchstens 200).", minimum=1, maximum=200)},
+             ("shoot", "query"), t_search, read_only=True),
+        Tool("similar", "Die Bilder, die einem Bild im ganzen Shooting am ähnlichsten sind (Bildvektoren).",
+             {"shoot": SHOOT, "image_id": IMAGE_ID,
+              "limit": _i("Höchstens so viele Treffer (Vorgabe 24, höchstens 200).", minimum=1, maximum=200)},
+             ("shoot", "image_id"), t_similar, read_only=True),
+        Tool("set_decision", "Entscheidung für ein Bild setzen (highlight, full, out) oder mit clear die "
+             "Markierung wieder dem Modell überlassen. Gilt wie eine Entscheidung von Hand und bleibt, "
+             "wenn die Auswahl neu läuft.",
+             {"shoot": SHOOT, "image_id": IMAGE_ID, "tier": _s("Entscheidung.", enum=[*TIERS, "clear"]),
+              "rank": _i("Platz in der Folge der Highlights.", minimum=1)},
+             ("shoot", "image_id", "tier"), t_set_decision, idempotent=True),
+        Tool("export_xmp", "XMP-Sidecars neben den Raws schreiben (Bewertung und Farbe nach Entscheidung, "
+             "bestehende Entwicklungseinstellungen bleiben). Ohne write=true ist es ein Probelauf, der "
+             "nichts schreibt.",
+             {"shoot": SHOOT, "write": _b("Wirklich schreiben; sonst Probelauf."),
+              "names": _b("Zusätzlich die Dateinamen für das Suchfeld in Lightroom liefern.")},
+             ("shoot",), t_export_xmp, destructive=True, idempotent=True),
+        Tool("models_status", "Welche lokalen Modelle installiert sind und ob sie für jede Arbeitsweise reichen. "
+             "Lädt und installiert nichts.", {}, (), t_models_status, read_only=True),
+    ]
+
+
+TOOLS: dict[str, Tool] = {t.name: t for t in _tools()}
+
+
+# ------------------------------------------------------------------ Pruefung der Argumente
+
+def validate(schema_props: dict[str, dict], required: tuple[str, ...], args: dict) -> None:
+    """Gerade genug von JSON Schema fuer die Schemas oben. Fehler sind Texte fuer den Agenten."""
+    unknown = sorted(set(args) - set(schema_props))
+    if unknown:
+        raise ToolError(f"Unbekannte Argumente: {', '.join(unknown)}. "
+                        f"Erlaubt: {', '.join(schema_props) or 'keine'}")
+    for key in required:
+        if key not in args:
+            raise ToolError(f"Pflichtargument fehlt: {key}")
+    for key, value in args.items():
+        spec = schema_props[key]
+        kind = spec["type"]
+        ok = {"string": isinstance(value, str),
+              "integer": isinstance(value, int) and not isinstance(value, bool),
+              "boolean": isinstance(value, bool),
+              "array": isinstance(value, list) and all(isinstance(v, str) for v in value)}[kind]
+        if not ok:
+            raise ToolError(f"{key}: erwartet {kind}")
+        if "enum" in spec and value not in spec["enum"]:
+            raise ToolError(f"{key}: muss eines von {', '.join(spec['enum'])} sein")
+        if kind == "integer":
+            if "minimum" in spec and value < spec["minimum"]:
+                raise ToolError(f"{key}: mindestens {spec['minimum']}")
+            if "maximum" in spec and value > spec["maximum"]:
+                raise ToolError(f"{key}: höchstens {spec['maximum']}")
+        if kind == "string" and len(value) < spec.get("minLength", 0):
+            raise ToolError(f"{key}: darf nicht leer sein")
+
+
+# ------------------------------------------------------------------ Server
+
+def _error_text(exc: BaseException) -> str:
+    """Was der Agent lesen darf. Der Traceback geht ins Log, nicht zum Client."""
+    if isinstance(exc, server.HTTPException):
+        return _detail(exc)
+    if isinstance(exc, (ToolError, FileNotFoundError, ValueError, lock.Busy)):
+        return str(exc)
+    traceback.print_exception(exc, file=sys.stderr)
+    if isinstance(exc, ImportError):
+        return f"Die lokalen Modelle sind nicht installiert. {measure.INSTALL_HINT}."
+    return f"{type(exc).__name__}: {exc}"
+
+
+class McpServer:
+    def __init__(self, out: BinaryIO, offline: bool = False) -> None:
+        self.out = out
+        self.offline = offline
+        self._write_lock = threading.Lock()
+        self._calls: dict[Any, Call] = {}
+        self._threads: set[threading.Thread] = set()
+        self._guard = threading.Lock()
+        self.closed = False
+
+    # -- Ausgabe: alles ueber ein Schloss, eine Zeile je Nachricht
+    def send(self, message: dict) -> None:
+        data = (json.dumps(message, ensure_ascii=False, separators=(",", ":"), default=str)
+                + "\n").encode("utf-8")
+        with self._write_lock:
+            try:
+                self.out.write(data)
+                self.out.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                self.closed = True                         # der Client ist weg
+
+    def _reply(self, request_id: Any, result: dict) -> None:
+        self.send({"jsonrpc": "2.0", "id": request_id, "result": result})
+
+    def _fail(self, request_id: Any, code: int, message: str) -> None:
+        self.send({"jsonrpc": "2.0", "id": request_id, "error": {"code": code, "message": message}})
+
+    # -- Eingabe
+    def handle_line(self, line: str) -> None:
+        line = line.strip()
+        if not line:
+            return
+        try:
+            message = json.loads(line)
+        except ValueError:
+            self._fail(None, PARSE_ERROR, "Keine gültige JSON-Nachricht")
+            return
+        if not isinstance(message, dict):
+            self._fail(None, INVALID_REQUEST, "Eine Nachricht ist ein JSON-Objekt")
+            return
+        method, request_id = message.get("method"), message.get("id")
+        if method is None:                                   # Antwort des Clients: wir fragen nie
+            return
+        if not isinstance(method, str):
+            self._fail(request_id, INVALID_REQUEST, "method fehlt")
+            return
+        params = message.get("params")
+        if "id" not in message:
+            self._notification(method, params)
+            return
+        try:
+            if params is not None and not isinstance(params, dict):
+                raise Rpc(INVALID_PARAMS, "params muss ein Objekt sein")
+            self._request(method, request_id, params or {})
+        except Rpc as exc:
+            self._fail(request_id, exc.code, str(exc))
+        except Exception as exc:                             # noqa: BLE001
+            traceback.print_exception(exc, file=sys.stderr)
+            self._fail(request_id, INTERNAL, f"Interner Fehler: {type(exc).__name__}")
+
+    def _notification(self, method: str, params: Any) -> None:
+        if method == "notifications/cancelled" and isinstance(params, dict):
+            with self._guard:
+                call = self._calls.get(params.get("requestId"))
+            if call:
+                call.cancel.set()
+
+    def _request(self, method: str, request_id: Any, params: dict) -> None:
+        if method == "initialize":
+            wanted = params.get("protocolVersion")
+            if not isinstance(wanted, str):
+                raise Rpc(INVALID_PARAMS, "protocolVersion fehlt")
+            version = wanted if wanted in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
+            self._reply(request_id, {
+                "protocolVersion": version, "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fotocull", "version": __version__},
+                "instructions": INSTRUCTIONS})
+        elif method == "ping":
+            self._reply(request_id, {})
+        elif method == "tools/list":
+            self._reply(request_id, {"tools": [t.describe() for t in TOOLS.values()]})
+        elif method == "tools/call":
+            self._start_call(request_id, params)
+        else:
+            raise Rpc(METHOD_NOT_FOUND, f"Unbekannte Methode: {method}")
+
+    def _start_call(self, request_id: Any, params: dict) -> None:
+        name, args = params.get("name"), params.get("arguments", {})
+        tool = TOOLS.get(name) if isinstance(name, str) else None
+        if tool is None:
+            raise Rpc(INVALID_PARAMS, f"Unbekanntes Werkzeug: {name}")
+        if not isinstance(args, dict):
+            raise Rpc(INVALID_PARAMS, "arguments muss ein Objekt sein")
+        meta = params.get("_meta")
+        token = meta.get("progressToken") if isinstance(meta, dict) else None
+        call = Call(request_id, self.offline, self.send, token)
+        thread = threading.Thread(target=self._run_call, args=(tool, call, args), daemon=True,
+                                  name=f"mcp-{tool.name}")
+        with self._guard:
+            self._calls[request_id] = call
+            self._threads.add(thread)
+        thread.start()
+
+    def _run_call(self, tool: Tool, call: Call, args: dict) -> None:
+        try:
+            try:
+                validate(tool.properties, tool.required, args)
+                value = tool.handler(call, args)
+                result = self._result(value)
+            except (Cancelled, KeyboardInterrupt):
+                call.cancel.set()                            # abgebrochen: keine Antwort
+                return
+            except Exception as exc:                         # noqa: BLE001
+                result = {"content": [{"type": "text", "text": _error_text(exc)}], "isError": True}
+            if call.cancel.is_set():
+                return
+            self._reply(call.id, result)
+        finally:
+            with self._guard:
+                self._calls.pop(call.id, None)
+                self._threads.discard(threading.current_thread())
+
+    @staticmethod
+    def _result(value: Any) -> dict:
+        if isinstance(value, list):                          # fertige Inhalte (Bild)
+            return {"content": value, "isError": False}
+        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+        return {"content": [{"type": "text", "text": text}],
+                "structuredContent": json.loads(text), "isError": False}
+
+    # -- Lauf
+    def serve(self, source: BinaryIO) -> None:
+        for raw in source:
+            if self.closed:
+                break
+            try:
+                self.handle_line(raw.decode("utf-8", errors="replace"))
+            except Exception as exc:                         # noqa: BLE001 - die Schleife lebt weiter
+                traceback.print_exception(exc, file=sys.stderr)
+        self.shutdown()
+
+    def shutdown(self, grace: float = 5.0) -> None:
+        """Eingabe zu: was gerade laeuft, darf kurz zu Ende kommen, danach wird abgebrochen."""
+        deadline = time.monotonic() + grace
+        for round_ in range(2):
+            with self._guard:
+                threads = list(self._threads)
+            for thread in threads:
+                thread.join(max(0.0, deadline - time.monotonic()))
+            with self._guard:
+                if not self._threads:
+                    return
+                if round_ == 0:
+                    for call in self._calls.values():
+                        call.cancel.set()
+            deadline = time.monotonic() + grace
+
+
+def main(offline: bool = False, stdin: BinaryIO | None = None) -> int:
+    """Protokoll auf dem echten stdout, alles andere auf stderr."""
+    out = os.fdopen(os.dup(1), "wb")
+    os.dup2(2, 1)                                             # fd 1: ab jetzt das Log
+    sys.stdout = sys.stderr
+    if stdin is None:
+        stdin = os.fdopen(os.dup(0), "rb")                    # nicht ueber sys.stdin: im Bundle kann es fehlen
+        devnull = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(devnull, 0)                                   # Kindprozesse lesen nie unsere Eingabe
+        os.close(devnull)
+    log(f"bereit (Protokoll {PROTOCOL_VERSIONS[0]}, fotocull {__version__})")
+    McpServer(out, offline=offline).serve(stdin)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main("--offline" in sys.argv[1:]))
