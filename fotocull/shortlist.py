@@ -46,10 +46,12 @@ def groups(con: sqlite3.Connection, cfg: dict) -> list[list[dict]]:
     for cid in offen:
         rows = [dict(r) for r in con.execute(
             """SELECT i.id, i.filename, i.phase, i.preview_sha1,
-                      t.sharpness, t.face_quality, t.face_count
+                      t.sharpness, t.face_quality, t.face_count, t.clipping,
+                      me.score, me.dynamic_range, me.main_eyes_closed
                FROM cluster_member m
                JOIN image i ON i.id = m.image_id
                LEFT JOIN technical t ON t.image_id = i.id
+               LEFT JOIN measure me ON me.image_id = i.id
                WHERE m.cluster_id = ? AND i.preview_sha1 IS NOT NULL
                ORDER BY i.captured_at, i.id""", (cid,))]
         if len(rows) < 2:
@@ -98,6 +100,38 @@ def store(con: sqlite3.Connection, cluster_id: int, image_ids: list[int]) -> Non
             (rang, cluster_id, image_id))
 
 
+def local_order(rows: list[dict], cfg: dict) -> list[int]:
+    """Reihenfolge einer Serie nach Wertung der Arbeitsweise, ohne Modellaufruf.
+    Geschlossene Augen beim Hauptgesicht kommen hinter jedes offene Bild; ohne
+    Messung entscheidet wie sonst die Technik."""
+    rest = list(rows)
+    out: list[int] = []
+    while rest:
+        offen = [r for r in rest if not r.get("main_eyes_closed")] or rest
+        best = pick_representative(offen, cfg)
+        out.append(best)
+        rest = [r for r in rest if r["id"] != best]
+    return out
+
+
+def run_local(con: sqlite3.Connection, cfg: dict,
+              progress: Callable[[int, int, str], None] | None = None) -> dict:
+    """Portrait und Landschaft: je Serie die ``max_picks`` besten nach Wertung.
+    Kein Backend, kein Netz, keine Kosten."""
+    n = max(1, int(cfg["shortlist"]["max_picks"]))
+    offen = groups(con, cfg)
+    for done, g in enumerate(offen, start=1):
+        store(con, g["cluster_id"], local_order(g["rows"], cfg)[:n])
+        if progress:
+            progress(done, len(offen), g["rows"][0]["filename"])
+    stats = backends.RunStats(backend="lokal", model="wertung", billed=False,
+                              note="nach Wertung der Arbeitsweise, ohne Modellaufruf")
+    run_id = start_run(con, "shortlist", stats, len(offen), "läuft")
+    finish_run(con, run_id, stats, len(offen))
+    return {"groups": len(offen), "picked": sum(min(n, len(g["rows"])) for g in offen),
+            "computed": len(offen), "state": "fertig", "backend": "lokal", "billed": False}
+
+
 def run(shoot: Path, con: sqlite3.Connection, cfg: dict, backend_name: str | None = None,
         progress: Callable[[int, int, str], None] | None = None) -> dict:
     """Ein Aufruf je Serie, mehrere davon nebeneinander.
@@ -107,6 +141,11 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, backend_name: str | Non
     Kandidat den Rang 1. Ein Shooting bleibt so immer vollstaendig; was gerechnet
     statt gesehen wurde, steht in den Notizen des Laufs.
     """
+    from . import wertung
+
+    wertung.refresh(con, cfg)
+    if wertung.genre_of(cfg) != "hochzeit":
+        return run_local(con, cfg, progress)
     alle = groups(con, cfg)
     n = max(1, int(cfg["shortlist"]["max_picks"]))
     klein = max(2, int(cfg["shortlist"].get("min_group", 2)))

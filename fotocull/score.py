@@ -110,7 +110,10 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, backend_name: str | Non
     if not rows:
         return {"pending": 0, "scored": 0, "state": "fertig"}
 
-    backend = backends.make(cfg, "score", backend_name)
+    measured = con.execute("SELECT 1 FROM measure LIMIT 1").fetchone() is not None
+    backend = backends.make(cfg, "score", backend_name, measured)
+    if hasattr(backend, "attach"):
+        backend.attach(con)            # `lokal` liest die Messung aus derselben Datenbank
     items = items_for(shoot, rows)
     errors: list[str] = []
     scored = 0

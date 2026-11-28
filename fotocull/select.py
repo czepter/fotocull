@@ -13,7 +13,9 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import backends
+import numpy as np
+
+from . import backends, measure, wertung
 from .db import cache_dir
 from .score import PICKED, finish_run, now, start_run
 
@@ -53,11 +55,14 @@ def candidates(con: sqlite3.Connection) -> list[dict]:
         f"""SELECT i.id, i.filename, i.phase, i.captured_at, i.preview_sha1,
                   s.emotion, s.moment, s.composition, s.role, s.tags, s.minors,
                   t.sharpness, t.face_quality, t.verdict,
+                  me.score AS measure_score, me.main_eyes_closed,
+                  (SELECT cluster_id FROM cluster_member WHERE image_id = i.id) AS cluster_id,
                   d.tier AS human_tier, d.source AS decision_source, d.rank AS human_rank
            FROM ({PICKED}) k
            JOIN image i ON i.id = k.image_id
            LEFT JOIN score s ON s.image_id = i.id
            LEFT JOIN technical t ON t.image_id = i.id
+           LEFT JOIN measure me ON me.image_id = i.id
            LEFT JOIN decision d ON d.image_id = i.id
            ORDER BY i.captured_at"""
     ).fetchall()
@@ -66,8 +71,27 @@ def candidates(con: sqlite3.Connection) -> list[dict]:
 
 def total_score(row: dict, cfg: dict, max_sharp: float) -> float:
     """Ein Bild ohne Bewertung zaehlt als 0 (Design, Abschnitt 11) - es
-    verschwindet dadurch nicht, es steht nur hinten."""
+    verschwindet dadurch nicht, es steht nur hinten.
+
+    Mit Messung (``measure.score``, im Shooting gerankt):
+    - Hochzeit: die Messung ersetzt ``technik_normalisiert`` als vierter Summand,
+      ``0,35 emotion + 0,25 moment + 0,15 composition + 0,25 messung``.
+    - Portrait und Landschaft: die Wertung der Arbeitsweise allein; Emotion und
+      Moment liefern die Messmodelle nicht.
+    Ohne Messung (aeltere Shootings, Paket fehlt) rechnet die alte Formel."""
     w = cfg["select"]
+    genre = wertung.genre_of(cfg)
+    measured = row.get("measure_score")
+    if measured is not None and genre != "hochzeit":
+        return float(measured)
+    if measured is not None:
+        g = cfg["genre"]["hochzeit"]["weights"]
+        return (
+            g["emotion"] * (row.get("emotion") or 0) / 10
+            + g["moment"] * (row.get("moment") or 0) / 10
+            + g["composition"] * (row.get("composition") or 0) / 10
+            + g["messung"] * float(measured)
+        )
     technical = 0.0
     if row.get("sharpness"):
         technical = min(1.0, (row["sharpness"] or 0) / max_sharp)
@@ -137,6 +161,48 @@ def full_selection(rows: list[dict], target: int, cfg: dict) -> list[int]:
             break
         take(row)
     return chosen[:target]
+
+
+def mmr(rows: list[dict], vectors: dict[int, np.ndarray], k: int, lam: float,
+        fixed: list[int] | None = None) -> list[int]:
+    """Highlights ohne Sprachmodell: Wertung gegen Vielfalt (Maximal Marginal
+    Relevance). Jede Runde nimmt das Bild mit dem besten
+    ``lam * Wertung - (1 - lam) * aehnlichstes_schon_gewaehltes``; die Aehnlichkeit
+    ist der Kosinus der Embeddings. Sonst waeren die zehn besten Bilder zehn Mal
+    dieselbe Pose. ``fixed`` sind von Hand gesetzte Highlights: sie zaehlen als
+    schon gewaehlt, damit das Verfahren ihre Szene nicht noch einmal vorschlaegt.
+    Ein Bild ohne Vektor hat keine Aehnlichkeit zu irgendwem."""
+    by_id = {r["id"]: r for r in rows}
+    chosen: list[int] = []
+    anchors = [i for i in (fixed or []) if i in vectors]
+    left = [r["id"] for r in sorted(rows, key=lambda r: r["total"], reverse=True)]
+    while left and len(chosen) < k:
+        have = [vectors[i] for i in [*anchors, *chosen] if i in vectors]
+
+        def value(i: int) -> float:
+            sim = max((float(vectors[i] @ v) for v in have), default=0.0) if i in vectors else 0.0
+            return lam * by_id[i]["total"] - (1 - lam) * sim
+
+        best = max(left, key=value)          # Gleichstand: das hoeher gewertete, die Liste ist sortiert
+        chosen.append(best)
+        left.remove(best)
+    return chosen
+
+
+def without_closed_eyes(rows: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Portrait: Augen zu beim Hauptgesicht. Gibt (behalten, gestrichen) zurueck.
+    Gestrichen wird nur, wo die Serie ein anderes Bild mit offenen Augen hat -
+    sonst haette sie keinen Vertreter mehr, und ein Portrait mit einem
+    Lidschlag ist besser als gar keines."""
+    open_by_series: dict[int | None, int] = defaultdict(int)
+    for r in rows:
+        if not r.get("main_eyes_closed"):
+            open_by_series[r.get("cluster_id")] += 1
+    keep, drop = [], []
+    for r in rows:
+        closed = bool(r.get("main_eyes_closed"))
+        (drop if closed and open_by_series.get(r.get("cluster_id"), 0) > 0 else keep).append(r)
+    return keep, drop
 
 
 def per_phase_selection(rows: list[dict], targets: dict[str, int],
@@ -223,14 +289,25 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, highlights: int, full: 
         backend_name: str | None = None,
         targets: dict[str, int] | None = None,
         exclude_minors: bool = False) -> dict:
+    wertung.refresh(con, cfg)          # die Wertung folgt der Arbeitsweise von jetzt
     rows = candidates(con)
     if not rows:
         raise ValueError("Keine Repraesentanten - erst `fotocull scan` laufen lassen")
+    genre = wertung.genre_of(cfg)
 
     # Ausgeschlossene Bilder fallen nur aus der Wahl, nicht aus dem Shooting:
     # sie bleiben in ``rows`` und bekommen unten die Stufe 'out'. In der
     # Durchsicht sind sie damit weiter sichtbar, im Export nicht.
     pool = [r for r in rows if not (exclude_minors and shows_minors(r))]
+    never_highlight: set[int] = set()
+    if genre == "portrait":
+        # Harte Regel: Augen zu beim Hauptgesicht ist nie ein Highlight und kommt
+        # in die Vollauswahl nur, wenn die Serie nichts anderes hat. Von Hand
+        # gesetzte Entscheidungen gehen vor (write_decisions fasst sie nicht an).
+        never_highlight = {r["id"] for r in pool if r.get("main_eyes_closed")}
+        humans = {r["id"] for r in pool if r.get("decision_source") == "human"}
+        keep, _drop = without_closed_eyes(pool)
+        pool = keep + [r for r in _drop if r["id"] in humans]
     ranked = rank_all(pool, cfg)
     full_ids = (per_phase_selection(pool, targets, cfg) if targets
                 else full_selection(pool, full, cfg))
@@ -243,7 +320,17 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, highlights: int, full: 
     ]
     stats = backends.RunStats(backend="none", model="-")
 
-    if remaining > 0:
+    if remaining > 0 and genre != "hochzeit":
+        # Portrait und Landschaft: Wertung mit Vielfalt, ohne Sprachmodell.
+        ids, matrix = measure.embeddings(con)
+        vectors = dict(zip(ids, matrix))
+        cand = [r for r in ranked if r["id"] not in set(picks)
+                and r["id"] not in never_highlight][:cfg["select"]["candidates"]]
+        picks += mmr(cand, vectors, remaining, float(cfg["select"]["mmr_lambda"]),
+                     fixed=list(picks))
+        stats = backends.RunStats(backend="lokal", model="mmr", billed=False,
+                                  note="Wertung mit Vielfalt, ohne Sprachmodell")
+    elif remaining > 0:
         pool = [r for r in ranked if r["id"] not in set(picks)][:cfg["select"]["candidates"]]
         backend = backends.make(cfg, "select", backend_name)
         fixed = ""

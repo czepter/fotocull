@@ -733,16 +733,70 @@ class LocalVlmBackend:
         return stats
 
 
+class LokalBackend:
+    """Stufe 3 ohne Modellaufruf: liest die Messung der Stufe 1b und schreibt eine
+    Bewertung in dieselbe Tabelle wie die anderen. Kein Netz, deshalb auch unter
+    ``--offline`` erlaubt.
+
+    Emotion und Moment kann kein Messmodell liefern; sie bleiben leer (NULL).
+    ``composition`` ist der Perzentilrang des SAMP-Net-Werts im Shooting, auf
+    0..10 gestreckt. Die Wertung der Arbeitsweise selbst steht in
+    ``measure.score`` und wird in Stufe 4 gelesen.
+    """
+
+    name = "lokal"
+    model = "measure"
+
+    def __init__(self, cfg: dict, stage: str = "score") -> None:
+        self.cfg = cfg
+        self.con = None
+
+    def attach(self, con) -> None:
+        self.con = con
+
+    def score(self, items: Sequence[ScoreItem],
+              on_reply: Callable[[Reply], None],
+              on_progress: Callable[[int, int, str], None] | None = None) -> RunStats:
+        from . import wertung
+
+        if self.con is None:
+            raise BackendError("lokal braucht die Datenbank des Shootings")
+        wertung.refresh(self.con, self.cfg)
+        rows = wertung.load_rows(self.con)
+        parts = wertung.parts_of(rows, self.cfg)
+        stats = RunStats(backend=self.name, model=self.model, billed=False,
+                         note="aus der Messung, ohne Modellaufruf")
+        for done, item in enumerate(items, start=1):
+            image_id = int(item.custom_id.removeprefix("img-"))
+            part = parts.get(image_id)
+            if part is None:
+                on_reply(Reply(item.custom_id, error="keine Messung"))
+            else:
+                comp = part.get("composition")
+                on_reply(Reply(item.custom_id, data={
+                    "emotion": None, "moment": None,
+                    "composition": None if comp is None else int(round(10 * comp)),
+                    "role": None, "tags": [], "minors": None}))
+            if on_progress:
+                on_progress(done, len(items), item.filename)
+        return stats
+
+
 # --------------------------------------------------------------------- Wahl
 
 # Der Schluessel steht in der Konfiguration, der Name in der Oberflaeche.
 NAMEN = {"api-batch": "Cloud, gesammelt", "api": "Cloud, sofort",
-         "claude-cli": "Claude-Abo auf diesem Rechner", "fastvlm": "Auf diesem Mac"}
+         "claude-cli": "Claude-Abo auf diesem Rechner", "fastvlm": "Auf diesem Mac",
+         "lokal": "Lokale Messung"}
 
 
-def available() -> dict[str, dict[str, str]]:
-    """Was auf diesem Rechner geht, in Klartext fuer die Oberflaeche."""
+def available(measured: bool = False) -> dict[str, dict[str, str]]:
+    """Was auf diesem Rechner geht, in Klartext fuer die Oberflaeche. ``measured``:
+    die Messung (Stufe 1b) ist fuer dieses Shooting gelaufen."""
     out = {}
+    if measured:
+        out["lokal"] = ("ohne Netz und ohne Rechnung, aus der Messung. Für Portrait und "
+                        "Landschaft; Emotion und Moment kann sie nicht beurteilen.")
     if os.environ.get("ANTHROPIC_API_KEY"):
         out["api-batch"] = "halber Preis, Ergebnis in Minuten bis Stunden"
         out["api"] = "doppelter Preis, Ergebnis in Sekunden"
@@ -761,10 +815,18 @@ def available() -> dict[str, dict[str, str]]:
     return {k: {"name": NAMEN[k], "note": v} for k, v in out.items()}
 
 
-def make(cfg: dict, stage: str = "score", override: str | None = None):
+def make(cfg: dict, stage: str = "score", override: str | None = None,
+         measured: bool = False):
     """``auto`` nimmt den API-Schluessel, wenn einer da ist, sonst die
-    installierte Claude-Umgebung."""
+    installierte Claude-Umgebung. Bei Portrait und Landschaft nimmt es, wenn die
+    Messung gelaufen ist, die Messung (``lokal``); bei der Hochzeit nie, dort
+    fehlen ohne Sprachmodell Emotion, Moment, Rolle und Minderjaehrige."""
     name = override or cfg[stage if stage in cfg else "score"].get("backend", "auto")
+    if (name == "auto" and stage == "score" and measured
+            and (cfg.get("shoot") or {}).get("genre") in ("portrait", "landschaft")):
+        name = "lokal"
+    if name == "lokal":
+        return LokalBackend(cfg, stage)
     # fastvlm rechnet hier, --offline geht es nichts an. Alles andere schon -
     # und `auto` waehlt es nie von selbst, sonst bewertet ein 1,5-Mrd.-Modell
     # eine Hochzeit, weil gerade kein Schluessel gesetzt war.
