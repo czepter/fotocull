@@ -225,6 +225,51 @@ Teil der Modellkennung, eine Änderung misst also neu. Die Hochzeit braucht das
 Motiv für die Motivschärfe; wer es auf der CPU nicht abwarten will, lässt es mit
 `passes = [...]` im Abschnitt `[measure]` weg, die Wertung rechnet dann ohne.
 
+### Plattformen und Rechenwerk
+
+fotocull gibt es als Paket für vier Systeme. Die Pakete bringen kein torch mit; die Modelle
+installiert die App danach selbst (siehe oben) und wählt dabei den Paketsatz.
+
+| Paket | Rechenwerk der Modelle |
+|---|---|
+| macOS Apple Silicon (`fotocull-<version>-macos-arm64.dmg`) | Metal (MPS) |
+| macOS Intel (`fotocull-<version>-macos-x86_64.dmg`) | Prozessor; Metal nur mit einer dafür unterstützten AMD-Karte |
+| Windows x64 (`fotocull-<version>-windows-x64.zip`) | NVIDIA CUDA, wenn Karte und Treiber da sind, sonst Prozessor |
+| Linux x64 (`fotocull-<version>-linux-x86_64.tar.gz`) | NVIDIA CUDA, wenn Karte und Treiber da sind, sonst Prozessor |
+
+Die Gesichter rechnen überall auf dem Prozessor (die festgelegte onnxruntime ist die CPU-Fassung). Alle Pakete sind unsigniert.
+
+**CUDA oder Prozessor** entscheidet uv bei der Installation (`--torch-backend auto`, nach dem
+installierten NVIDIA-Treiber). Die App nimmt nur ein Ergebnis `cu…` oder `cpu` an; ROCm, XPU
+und alles andere werden `cpu`. Die gewählte Fassung steht in `~/.fotocull/runtime/ready.json`
+(`torch_backend`) und auf der Karte „Lokale Modelle“. Die festgelegte torch-Fassung gibt es
+derzeit nur für CUDA 13.2 (Treiber ab 580); ältere Treiber bekommen den Prozessor, bis die
+Pins auf eine ältere CUDA-Fassung passen. Erzwingen:
+`FOTOCULL_TORCH_BACKEND=cpu` (oder `cu132`) vor dem Start der App; neu installieren, wenn
+eine Karte dazukommt (Einstellungen › Lokale Modelle › Entfernen, dann Installieren).
+
+**Intel-Mac.** PyTorch veröffentlicht für macOS x86_64 nichts nach torch 2.2.2. Die Laufzeit
+bekommt darum einen eigenen, älteren Satz (`fotocull/measure/requirements-lokal-macos-x86_64.txt`:
+torch 2.2.2, NumPy 1, transformers 4.57, onnxruntime 1.23). Geprüft ist, dass Motiv (BiRefNet),
+Ästhetik, Qualität, Gesichtsqualität, Bildaufbau, Vektor (SigLIP 2) und Gesichter damit
+laufen; die SigLIP-Vektoren sind identisch mit denen des neuen Satzes (Kosinus 1,0). **Nicht verfügbar ist die Bildbeschreibung
+(`vlm_tags`)**: Qwen3.5 braucht transformers ab 5.2 und damit torch ab 2.6. Die Karte
+„Lokale Modelle“ nennt das, die Installation lehnt sie ab, ein Lauf überspringt sie mit
+Hinweis. Auf dem Prozessor ist das Motiv auch hier langsam (siehe oben).
+
+**Windows.** `fotocull.exe` ist die Oberfläche (WebView2 des Systems, wie bei Edge). Für
+Kommandozeile und MCP-Server liegt daneben `fotocull-cli.exe`: ein Programm ohne Konsole hat
+keine brauchbare Standardein- und -ausgabe.
+
+```json
+{"mcpServers": {"fotocull": {"command": "C:\\Pfad\\zu\\fotocull\\fotocull-cli.exe", "args": ["mcp"]}}}
+```
+
+**Linux.** Das Paket bringt kein Fenster-Toolkit mit (GTK und Qt hängen an
+Systembibliotheken). `./fotocull` startet den Server und öffnet die Oberfläche im Browser
+(`http://127.0.0.1:8420/`); den Ordner des Shootings tippt man dort als Pfad ein. Mit
+`pip install fotocull[desktop]` und GTK oder Qt öffnet sich stattdessen ein Fenster.
+
 ### Das DMG
 
 Das DMG bleibt schlank und ohne torch (PyInstaller schließt es mit Absicht aus).
@@ -247,7 +292,8 @@ Eintrag in der Konfiguration des MCP-Clients, aus dem Quellbaum:
 {"mcpServers": {"fotocull": {"command": "fotocull", "args": ["mcp"]}}}
 ```
 
-und mit der App (die Datei im Bundle versteht dasselbe Unterkommando):
+und mit der App (die Datei im Bundle versteht dasselbe Unterkommando; unter Windows
+`fotocull-cli.exe`, siehe „Plattformen und Rechenwerk“):
 
 ```json
 {"mcpServers": {"fotocull": {"command": "/Applications/fotocull.app/Contents/MacOS/fotocull", "args": ["mcp"]}}}
@@ -297,11 +343,19 @@ HTML.
 ## Als App bauen
 
 ```bash
-packaging/build-dmg.sh
+packaging/build-dmg.sh [arm64|x86_64]    # macOS; Standard: die Architektur des Rechners
+packaging/build-linux.sh                 # Linux x86_64, tar.gz
+packaging\build-windows.ps1              # Windows x64, zip (PowerShell)
 ```
 
-Erzeugt `packaging/dist/fotocull.app` und daraus
-`packaging/dist/fotocull-0.1.0.dmg` (~33 MB). Die App bringt Python, Pillow,
+Gebaut wird je für das System, auf dem das Skript läuft; ein Cross-Build gibt es nicht.
+Für die jeweils andere Mac-Architektur braucht es ein Python dieser Architektur
+(`PYTHON=…`, auf Apple Silicon für Intel mit `arch -x86_64`). Die Workflow-Datei
+`.github/workflows/build.yml` baut alle vier Pakete (von Hand oder mit einem Tag `v*`) und
+hängt sie als Artefakte an den Lauf; sie veröffentlicht nichts.
+
+Erzeugt am Beispiel macOS `packaging/dist/fotocull.app` und daraus
+`packaging/dist/fotocull-0.1.0-macos-arm64.dmg` (~33 MB). Die App bringt Python, Pillow,
 numpy, den Server und die Oberfläche mit. Die Modelle installiert sie auf Wunsch selbst
 (siehe oben).
 

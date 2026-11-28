@@ -366,16 +366,24 @@ eingefrorenen App läuft):
 
 1. `uv` suchen: im `PATH`, sonst eine fest eingetragene Version von
    github.com/astral-sh/uv laden, gegen die SHA-256 prüfen und nach
-   `runtime/bin/uv` entpacken. Unterstützt: macOS arm64 und x86_64, Linux x86_64
-   und aarch64; für jede steht die Prüfsumme im Code. Andere Plattformen
+   `runtime/bin/uv` entpacken (Windows: ein `.zip` mit `uv.exe`). Unterstützt: macOS
+   arm64 und x86_64, Linux x86_64 und aarch64, Windows x64; für jede steht die
+   Prüfsumme im Code. Andere Plattformen
    bekommen eine Fehlermeldung, kein ungeprüftes Binary.
 2. `uv venv runtime/venv --python 3.12`: uv holt sich bei Bedarf selbst ein
    Python.
 3. `uv pip install -r requirements-lokal.txt` aus dem Paket: festgelegte
    Versionen für pillow, numpy und das Extra `lokal`. OpenCV in der
    `headless`-Fassung (die Abhängigkeit von pyiqa und insightface auf
-   `opencv-python` wird überschrieben). Unter Linux ohne `nvidia-smi` kommt torch
-   vom CPU-Index.
+   `opencv-python` wird überschrieben). Plattformen: auf Windows und Linux wählt uv
+   die torch-Fassung (`--torch-backend auto`, aufgelöst mit `uv pip compile
+   --no-deps`); angenommen wird nur `cpu` oder `cu<NNN>`, alles andere ist `cpu`. Das
+   Ergebnis geht als `--torch-backend` an jeden Installationsaufruf und steht in
+   `ready.json` (`torch_backend`, `torch`). Auf macOS gibt es das PyPI-Rad. Der
+   Intel-Mac bekommt `requirements-lokal-macos-x86_64.txt` samt eigener Overrides
+   (torch 2.2.2, transformers 4.57); `vlm_tags` ist dort nicht verfügbar
+   (`Pass.unsupported()`). Windows: `venv\Scripts\python.exe`, Prozessbaum per
+   `taskkill /T /F`, Unterprozesse in UTF-8.
 4. uv läuft mit sauberer Umgebung (`UV_NO_CONFIG`, eigener Cache und eigenes
    Python-Verzeichnis unter `runtime/`); seine Ausgabe wird in Fortschritt
    übersetzt.
