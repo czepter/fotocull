@@ -89,15 +89,16 @@ def cmd_models(args) -> int:
     print("Gesichter (InsightFace) rechnen auf der CPU, auch auf dem Mac; "
           "die torch-Durchgänge auf dem Rechenwerk oben.\n")
     for row in measure.info(cfg):
-        state = ("Paket fehlt: " + ", ".join(row["missing"]) if row["missing"]
+        state = ("auf diesem System nicht verfügbar: " + row["unsupported"] if row["unsupported"]
+                 else "Paket fehlt: " + ", ".join(row["missing"]) if row["missing"]
                  else "da" if row["cached"] else "noch nicht geladen")
         print(f"{row['name']:12s} {state}")
         print(f"{'':12s} {row['source']}" + (f", {row['size']}" if row["size"] else ""))
         print(f"{'':12s} Lizenz der Gewichte: {row['licence']}")
-    if any(r["missing"] for r in measure.info(cfg)):
+    if any(r["missing"] and not r["unsupported"] for r in measure.info(cfg)):
         print("\nFehlende Pakete: pip install -e '.[lokal]' (oder in der App unter "
               "Einstellungen › Lokale Modelle installieren)")
-    if not args.download and not all(r["cached"] for r in measure.info(cfg)):
+    if not args.download and not all(r["cached"] for r in measure.info(cfg) if not r["unsupported"]):
         print("Gewichte vorab laden: fotocull models --download")
     return 0
 

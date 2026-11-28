@@ -1,0 +1,5 @@
+# pyiqa 0.1.17 nennt transformers>=5 als Abhaengigkeit; auf dem Intel-Mac gibt es nur
+# transformers 4.57 (torch 2.2). Gemessen: alle Durchgaenge ausser vlm_tags laufen damit.
+transformers==4.57.6
+# wie overrides-lokal.txt: die headless-Fassung von OpenCV statt `opencv-python`
+opencv-python ; sys_platform == "never"

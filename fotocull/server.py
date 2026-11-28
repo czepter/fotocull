@@ -1402,6 +1402,10 @@ def api_models() -> dict:
     return {
         "mode": mode, "runtime": {**rt, "size_mb": round(runtime.dir_mb(runtime.runtime_dir()))
                                   if rt["state"] != "none" else 0},
+        # Welcher Paketsatz auf diesem Rechner gebaut wird; "note" nennt Einschraenkungen.
+        "platform": {"system": platform.system(), "machine": platform.machine(),
+                     "intel_mac": runtime.intel_mac(),
+                     "note": runtime.INTEL_MAC_NOTE if runtime.intel_mac() else ""},
         "device": measure.device_words(cfg), "passes": rows, "plan": plan,
         "total_mb": sum(r["size_mb"] for r in rows if not r["optional"]),
         "vlm_on": bool((cfg.get("measure") or {}).get("vlm_tags")),
@@ -1430,6 +1434,8 @@ def api_models_vlm(body: VlmBody) -> dict:
     um eingeschaltet zu werden). Gilt fuer alle Shootings; gemessen wird beim naechsten Lauf."""
     cfg = config.load()
     p = measure._make(measure.REGISTRY["vlm_tags"], weights.models_dir(cfg), cfg)
+    if body.enabled and p.unsupported():
+        raise HTTPException(400, p.unsupported())
     if body.enabled and not p.cached():
         raise HTTPException(400, "Die Bildbeschreibung ist nicht installiert.")
     config.save(config.USER_CONFIG, "measure", {"vlm_tags": body.enabled})

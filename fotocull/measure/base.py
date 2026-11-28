@@ -50,6 +50,12 @@ class Pass:
     def _offline(self) -> bool:
         return bool(self.options.get("offline")) or not self._net
 
+    @classmethod
+    def unsupported(cls) -> str:
+        """Warum dieser Durchgang auf diesem System gar nicht laufen kann (deutscher Text
+        fuer die Oberflaeche), sonst ``""``. Anders als ``missing`` hilft hier keine Installation."""
+        return ""
+
     def missing(self) -> list[str]:
         out = []
         for module, pip_name in self.packages:

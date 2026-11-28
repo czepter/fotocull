@@ -45,6 +45,16 @@ def _features(out):
     raise RuntimeError(f"SigLIP: unbekannte Ausgabe {type(out).__name__}")
 
 
+def _torch_compat(torch) -> None:
+    """torch 2.2 (der letzte Stand fuer Intel-Macs, siehe requirements-lokal-macos-x86_64.txt)
+    kennt ``torch.compiler.is_compiling`` noch nicht; der schnelle Bildprozessor von
+    transformers 4.5x ruft es beim Skalieren. Ausserhalb von torch.compile ist die Antwort
+    immer falsch."""
+    compiler = getattr(torch, "compiler", None)
+    if compiler is not None and not hasattr(compiler, "is_compiling"):
+        compiler.is_compiling = lambda: False
+
+
 def _acquire(device: Device, models_dir: Path, offline: bool = False):
     with _lock:
         return _acquire_locked(device, models_dir, offline)
@@ -58,6 +68,7 @@ def _acquire_locked(device: Device, models_dir: Path, offline: bool):
     import torch
     from transformers import AutoModel, AutoProcessor
 
+    _torch_compat(torch)
     cache = str(models_dir / "huggingface" / "hub")
     kwargs = {"cache_dir": cache}
     if device.torch == "cuda":

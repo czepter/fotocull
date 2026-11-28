@@ -27,6 +27,12 @@ def pass_names(passes: list[str] | None) -> list[str]:
     unknown = wanted - set(measure.REGISTRY)
     if unknown:
         raise ValueError(f"Unbekannte Durchgänge: {', '.join(sorted(unknown))}")
+    for name in sorted(wanted):                     # ein Durchgang, den dieses System nicht kann
+        reason = measure.REGISTRY[name].unsupported()
+        if reason and passes:
+            raise ValueError(f"{name}: {reason}")
+        if reason:
+            wanted.discard(name)
     return [n for n in measure.REGISTRY if n in wanted and measure.REGISTRY[n].size_mb]
 
 

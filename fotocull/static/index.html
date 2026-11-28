@@ -584,7 +584,12 @@ function modelleKarteHtml(m) {
     </div>
     <div id="modellFortschritt">${laeuft ? fortschrittInstall(m.install) : ''}</div>
     <div class="flex flex-col gap-1.5">${m.passes.filter(p => !p.optional).map(zeile).join('')}</div>
-    ${m.passes.filter(p => p.optional).map(p => `<div class="row justify-between gap-4 pt-2 border-t border-line">
+    ${m.passes.filter(p => p.optional).map(p => p.unsupported ? `<div class="row justify-between gap-4 pt-2 border-t border-line">
+      <div class="min-w-0">
+        <div class="text-[13px]">Zusatz: Bildbeschreibung (Qwen3.5-2B) · <b>auf diesem Rechner nicht verfügbar</b></div>
+        <div class="path">${esc(p.unsupported)}</div>
+      </div>
+    </div>` : `<div class="row justify-between gap-4 pt-2 border-t border-line">
       <div class="min-w-0">
         <div class="text-[13px]">Zusatz: Bildbeschreibung (Qwen3.5-2B) · ${gb(p.size_mb)} · ${esc(p.licence)}</div>
         <div class="path">Liest Tags, Rolle und Kinder aus dem Bild selbst und geht den Zero-Shot-Werten vor. Aus, bis du sie installierst; auf dem Prozessor einige Sekunden je Bild.${
@@ -602,6 +607,10 @@ function modelleKarteHtml(m) {
       </div>
       ${!m.dng.found && m.dng.supported ? '<button class="btn shrink-0" id="mDngSeite">Download-Seite öffnen</button>' : ''}
     </div>
+    ${m.platform?.note ? `<div class="muted">${esc(m.platform.note)}</div>` : ''}
+    ${m.runtime.torch_backend ? `<div class="muted">Pakete: torch ${esc(m.runtime.torch || '')} ${
+      m.runtime.torch_backend === 'cpu' ? '(Prozessor)'
+      : m.runtime.torch_backend.startsWith('cu') ? `(NVIDIA CUDA, ${esc(m.runtime.torch_backend)})` : ''}</div>` : ''}
     <div class="muted">Insgesamt ${gb(m.total_mb)} Gewichte${rt === 'none' && m.mode === 'missing'
       ? ` und rund ${gb(m.plan.runtime_mb)} Pakete in <span class="path">~/.fotocull/runtime</span>` : ''}.
       Frei: ${gb(m.free_mb)}.${m.offline ? ' Offline: Die Installation braucht das Netz.' : ''}${

@@ -1,0 +1,23 @@
+# Festgelegte Versionen fuer die Laufzeit auf dem Intel-Mac (x86_64-apple-darwin, Python 3.12).
+# PyTorch veroeffentlicht fuer macOS x86_64 nichts nach torch 2.2.2 / torchvision 0.17.2; alles
+# andere ist die neueste Fassung, die dazu passt und fuer diese Plattform ein Rad hat:
+#   numpy<2          torch 2.2 ist gegen NumPy 1 gebaut
+#   transformers 4.57.6   letzte 4.x (5.x verlangt torch>=2.6; dort faellt torch einfach weg);
+#                    kennt SigLIP 2 (NaFlex) und das Laden mit trust_remote_code (BiRefNet)
+#   pyiqa 0.1.17     verlangt nach seinen Angaben transformers>=5, laeuft aber mit 4.57
+#                    (siehe overrides-lokal-macos-x86_64.txt)
+#   onnxruntime 1.23.2, opencv-python-headless 4.11.0.86, kornia 0.8.3: neuere haben kein
+#                    Rad fuer macOS x86_64 oder verlangen NumPy 2 / ein neueres torch
+# Nicht moeglich: vlm_tags (Qwen3.5 braucht transformers>=5.2, also torch>=2.6).
+# Ein anderer Hash dieser Datei heisst in der App "Aktualisierung noetig".
+pillow==13.0.0
+numpy==1.26.4
+torch==2.2.2
+torchvision==0.17.2
+transformers==4.57.6
+pyiqa==0.1.17
+onnxruntime==1.23.2
+opencv-python-headless==4.11.0.86
+timm==1.0.31
+einops==0.8.2
+kornia==0.8.3
