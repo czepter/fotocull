@@ -133,6 +133,106 @@ Stufen 0–2 laufen ohnehin vollständig lokal und sind für sich brauchbar: wer
 `score` und `select` nicht aufruft, bekommt eine rein technische Vorauswahl
 ohne jede Datenübertragung.
 
+## Lokale Modelle messen: Aufnahme für Aufnahme, ohne Netz
+
+Stufe 1b misst mit Modellen aus [Facet](https://github.com/ncoevoet/facet) (MIT),
+was Laplacian und pHash nicht sehen: Ästhetik, Bildaufbau, technische Qualität,
+offene Augen, Schärfe auf dem Motiv, Ähnlichkeit. Gemessen wird auf dem Preview,
+nie auf dem Raw. Ein Modell läuft nach dem anderen über alle Bilder und wird
+danach entladen; ein Abbruch wirft keinen Durchgang weg, ein zweiter Lauf misst
+nur, was fehlt.
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -e '.[api,faces,desktop,lokal]'
+fotocull models --download      # Gewichte vorab laden, rund 7,5 GB
+fotocull models                 # Rechenwerk, Pakete, Gewichte, Lizenzen
+fotocull bench "<shoot>"        # Millisekunden je Bild und Durchgang auf diesem Rechner
+```
+
+Das Extra `lokal` zieht torch, transformers, pyiqa, insightface, onnxruntime und
+Zubehör. Ist es importierbar, läuft die Messung im Scan mit (`measure.enabled =
+"auto"`). Fehlen Gewichte, wird der Durchgang mit einem Hinweis übersprungen;
+geladen wird nur ausdrücklich, mit `fotocull models --download` oder
+`fotocull measure --download`, nie still mitten im Scan.
+
+### Drei Arbeitsweisen
+
+`[shoot] genre` in `<shoot>/fotocull.toml`, Vorgabe `hochzeit`; die Oberfläche
+fragt beim ersten Öffnen eines Ordners, auf der Kommandozeile setzt
+`--genre portrait` sie (bei `scan`, `measure`, `score`, `select`).
+
+| | Durchgänge | Wertung | Serien | Highlights |
+|---|---|---|---|---|
+| **Hochzeit** | Gesichter, Gesichtsqualität, Motiv, Ästhetik, Qualität, Vektor | `0,35 emotion + 0,25 moment + 0,15 composition + 0,25 messung` | Zeit und Hash, dazu Vektor | Claude |
+| **Portrait** | Gesichter, Gesichtsqualität, Ästhetik, Qualität, Bildaufbau, Vektor | Ästhetik, Augenschärfe, Gesichtsqualität, Bildaufbau, Qualität, Kontrast, Belichtung | Posen, bis zu `max_picks` je Serie nach Wertung | Wertung mit Vielfalt (MMR), ohne Modell |
+| **Landschaft** | Motiv, Ästhetik, Qualität, Bildaufbau, Vektor | Ästhetik, Dynamikumfang, Bildaufbau, Qualität, Motivschärfe, Kontrast | Belichtungsreihen; Vertreter ist der größte Dynamikumfang ohne ausgefressene Lichter | wie Portrait |
+
+Jede Messgröße wird vor dem Gewichten **im Shooting** auf 0 bis 1 gerankt: ein
+dunkles Kirchenshooting verliert so nicht gegen eine Sommerwiese. Fehlt eine
+Größe (die Landschaft hat keine Augen), fällt ihr Gewicht weg und die übrigen
+zählen auf 1. Alle Gewichte stehen in `config.DEFAULTS["genre"]` und lassen sich
+pro Shooting überschreiben.
+
+Geschlossene Augen beim größten Gesicht, oder bei mehr als einem Drittel einer
+Gruppe, setzen die Ampel auf „Augen zu“. Beim Portrait ist so ein Bild nie ein
+Highlight und kommt in die Vollauswahl nur, wenn seine Serie nichts anderes hat.
+In der Landschaft gibt es kein „kein Gesicht“. Was du von Hand entschieden hast,
+überlebt jeden erneuten Lauf der Stufen 1b bis 4.
+
+Für Portrait und Landschaft gibt es das Backend `lokal` (Stufe 3): es liest die
+Messung und rechnet ohne Modellaufruf, auch unter `--offline`. `auto` nimmt es
+dort, sobald gemessen wurde, bei der Hochzeit nie: ohne Sprachmodell fehlen
+Emotion, Moment, Rolle und Kinder im Bild.
+
+Mit den Vektoren kommen zwei Dinge in die Oberfläche: das Suchfeld
+(`GET /api/search?q=ringtausch`) und „Ähnliche“ (`GET /api/images/{id}/similar`)
+im Einzelbild. Das Textmodell bleibt nach der ersten Suche geladen.
+
+### Lizenz der Gewichte
+
+fotocull ist für den eigenen Gebrauch. Die Gewichte von InsightFace (Gesichter),
+TOPIQ (Gesichtsqualität, Ästhetik) und LIQE (Qualität) sind **nur
+nicht-kommerziell** nutzbar, die von SAMP-Net (Bildaufbau) sind lizenzrechtlich
+ungeklärt. Wer fotocull oder seine Ergebnisse in ein verkauftes Produkt
+einbaut, ersetzt sie; Facets `licensing.py` nennt freie Ersatzmodelle. Quelle und
+Lizenz jedes Modells: [THIRD_PARTY.md](THIRD_PARTY.md), oder `fotocull models`.
+
+### Auf dem Mac (M3) und auf der CPU
+
+torch rechnet auf `mps`, InsightFace über ONNX Runtime auf CoreML (Neural Engine
+und GPU); `FOTOCULL_DEVICE=cpu` erzwingt die CPU. Es ist immer nur ein Modell
+geladen, deshalb reichen 18 GB gemeinsamer Speicher für jedes einzeln. Zahlen für
+den Mac stehen noch aus, `fotocull bench` misst sie dort.
+
+Gemessen auf **einer Linux-CPU mit 12 Kernen, ohne GPU** (Previews mit 1616 px,
+6 Bilder, nach einem Anlaufbild):
+
+| Durchgang | ms je Bild | 3000 Bilder |
+|---|---|---|
+| Dynamik, Kontrast | 17 | 1 min |
+| Gesichter | 272 | 14 min |
+| Gesichtsqualität | 1027 | 51 min |
+| Ästhetik | 542 | 27 min |
+| Qualität | 414 | 21 min |
+| Bildaufbau | 199 | 10 min |
+| Vektor | 509 | 25 min |
+| Motiv, 1024 px | 15 528 | rund 13 h |
+| Motiv, 512 px (`saliency_px = 512`) | 3 860 | rund 3 h 15 min |
+
+Die Zahlen gelten für die CPU, nicht für den Mac. **Das Motiv bleibt auf der CPU
+langsam**: BiRefNet braucht bei 1024 px rund 15 s je Bild. Mit `saliency_px =
+512` im Abschnitt `[measure]` geht es etwa viermal schneller; die Auflösung ist
+Teil der Modellkennung, eine Änderung misst also neu. Die Hochzeit braucht das
+Motiv für die Motivschärfe; wer es auf der CPU nicht abwarten will, lässt es mit
+`passes = [...]` im Abschnitt `[measure]` weg, die Wertung rechnet dann ohne.
+
+### Das DMG
+
+Das DMG bleibt vorerst schlank und ohne torch (rund 1 GB mehr). Wer die lokalen
+Modelle will, startet aus dem Quellbaum. Ausbaupfad: die App legt beim ersten
+Start eine eigene Umgebung unter `~/.fotocull/venv` an und ruft die Messung
+darin als Unterprozess auf.
+
 ## Oberfläche
 
 Die Oberfläche ist eine Datei, `fotocull/static/index.html`, und benutzt
@@ -194,3 +294,11 @@ Kameras in derselben Sekunde nicht zu einem Cluster verschmelzen, dass eine
 bestehende XMP-Sidecar ihre Entwicklungseinstellungen behält, dass Antworten
 über den Namen und nicht über die Position zugeordnet werden, und dass eine
 menschliche Entscheidung einen erneuten Lauf der Stufen 3–4 überlebt.
+
+Für die lokalen Modelle kommen dazu: der Perzentilrang hängt nicht von der Skala
+ab, ein fehlendes Maß legt sein Gewicht auf die übrigen um statt mit 0 zu zählen,
+die Embedding-Regel verbindet nur innerhalb von `scene_seconds`, ein Portrait mit
+geschlossenen Augen wird kein Highlight (eine menschliche Entscheidung geht
+trotzdem vor), MMR nimmt von zwei fast gleichen Bildern nur eins, und ein Lauf
+von 1b bis 4 lässt Entscheidungen von Hand unangetastet. Der Rauchtest gegen die
+echt geladenen Modelle läuft nur mit `FOTOCULL_REAL_MODELS=1`.
