@@ -490,7 +490,7 @@ def test_update_des_converters_wandelt_nichts_neu_versucht_aber_fehler_noch_einm
 def test_abbruch_des_converters_vermerkt_keinen_fehler_je_raw(tmp_path, cfg, fake, monkeypatch):
     root = make_shoot(tmp_path, n=3)
     monkeypatch.setenv("FAKE_DNG_SKIP", "DSC00001,DSC00002")      # nichts erzeugt
-    items = [(str(p.relative_to(root)), p) for p in sorted(root.rglob("*.ARW"))]
+    items = [(p.relative_to(root).as_posix(), p) for p in sorted(root.rglob("*.ARW"))]
     batches = dng.batches(items, 3)
     multi = {rel for b in batches if len(b) > 1 for rel, _ in b}
     single = {rel for b in batches if len(b) == 1 for rel, _ in b}

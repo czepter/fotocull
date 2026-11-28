@@ -28,7 +28,7 @@ class Client:
     """Ein echter Prozess, der das Protokoll auf stdin/stdout spricht."""
 
     def __init__(self, argv: list[str], home: Path) -> None:
-        env = {**os.environ, "HOME": str(home), "PYTHONPATH": str(ROOT),
+        env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONPATH": str(ROOT),
                "PYTHONUNBUFFERED": "1"}
         self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, env=env, cwd=ROOT)

@@ -68,13 +68,19 @@ echo "==> DMG schreiben"
 # `diskutil image create`. Das gibt es auf aelteren Systemen nicht, also erst
 # fragen. Der neue Weg legt APFS an statt HFS+ - das Bundle verlangt ohnehin
 # macOS 13, und APFS-Images mountet jedes System ab 10.13.
-if diskutil image create from --help >/dev/null 2>&1; then
+# Drei Wege, der Reihe nach: diskutil mit Namen des Volumes (macOS 26), diskutil ohne (aeltere
+# Fassungen kennen --volumeName nicht; das Volume heisst dann wie der Ordner), hdiutil.
+mach_dmg() {
+  rm -f "$DMG"
   diskutil image create from --format UDZO --volumeName "fotocull $VERSION ($ARCH)" \
-    "$STAGE" "$DMG" >/dev/null
-else
+    "$STAGE" "$DMG" >/dev/null 2>&1 && return 0
+  rm -f "$DMG"
+  diskutil image create from --format UDZO "$STAGE" "$DMG" >/dev/null 2>&1 && return 0
+  rm -f "$DMG"
   hdiutil create -volname "fotocull $VERSION ($ARCH)" -srcfolder "$STAGE" \
     -ov -format UDZO -fs HFS+ "$DMG" >/dev/null
-fi
+}
+mach_dmg
 rm -rf "$STAGE"
 
 echo "==> fertig: $DMG ($(du -h "$DMG" | cut -f1))"

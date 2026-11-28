@@ -21,7 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from fotocull import app as app_mod
-from fotocull import cli, config, installer, measure, runtime, server
+from fotocull import cli, config, installer, measure, plattform, runtime, server
 from fotocull.measure import remote
 
 ROOT = pathlib.Path(__file__).parent.parent
@@ -633,6 +633,7 @@ def test_der_zusatz_bleibt_in_den_passes_wenn_eingeschaltet(monkeypatch):
 # ------------------------------------------------- Fenster oder Browser
 
 def _app_vorbereiten(monkeypatch):
+    monkeypatch.setattr(plattform, "webview2_installed", lambda: True)
     monkeypatch.setattr(server, "migrate_recent", lambda: None)
     monkeypatch.setattr(server, "restore", lambda shoot: None)
 
@@ -667,7 +668,7 @@ def test_ohne_gtk_oder_qt_geht_die_oberflaeche_im_browser_auf(monkeypatch):
             return object()
 
         @staticmethod
-        def start():
+        def start(**kw):
             raise RuntimeError("You must have either QT or GTK with Python extensions installed")
 
     monkeypatch.setitem(sys.modules, "webview", Fake)
@@ -685,12 +686,13 @@ def test_mit_fenster_wird_der_browser_nicht_geoeffnet(monkeypatch):
             return object()
 
         @staticmethod
-        def start():
-            started.append(1)
+        def start(**kw):
+            started.append(kw)
 
     monkeypatch.setitem(sys.modules, "webview", Fake)
     app_mod.run(None, 8423)
     assert started and not seen
+    assert started[0] == ({"gui": "edgechromium"} if plattform.is_windows() else {})
 
 
 class _Srv:
