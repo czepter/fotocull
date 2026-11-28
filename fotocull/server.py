@@ -6,8 +6,10 @@ Das gilt, solange die Bindung bleibt.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
+import os
 import platform
 import queue
 import shutil
@@ -166,28 +168,78 @@ class Job:
 
 # ------------------------------------------------------------------ Recent
 
+def _parse_recent() -> list[dict] | None:
+    """Die Merkliste; ``[]`` ohne Datei, ``None``, wenn es sie gibt, aber nicht lesbar ist."""
+    for versuch in range(2):                 # ein Schreiber aelterer Fassung schnitt erst ab
+        if not RECENT.exists():
+            return []
+        try:
+            data = json.loads(RECENT.read_text("utf-8"))
+            if isinstance(data, list):
+                return data
+        except (OSError, ValueError):
+            pass
+        if versuch == 0:
+            time.sleep(0.05)
+    return None
+
+
 def read_recent() -> list[dict]:
-    if not RECENT.exists():
-        return []
+    return _parse_recent() or []
+
+
+def _write_json_atomic(path: Path, data: Any) -> None:
+    """Temp-Datei im selben Ordner und ``os.replace``: nie eine abgeschnittene Datei."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     try:
-        return json.loads(RECENT.read_text("utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def update_recent(change: Callable[[list[dict]], list[dict]]) -> list[dict]:
+    """Lesen, aendern, schreiben der Merkliste, unter einer Dateisperre gegen andere
+    Prozesse (Oberflaeche, MCP-Server) und atomar. Ist die Datei nicht lesbar, wird sie
+    nicht mit einem Eintrag ueberschrieben: sie wird als ``.kaputt`` beiseitegelegt."""
+    flock = lock.FileLock(RECENT.with_suffix(".lock"), "Die Merkliste wird gerade geschrieben.")
+    deadline = time.monotonic() + 2.0
+    held = False
+    while not held:
+        try:
+            flock.acquire()
+            held = True
+        except lock.Busy:
+            if time.monotonic() > deadline:      # besser ohne Sperre als gar nicht
+                break
+    try:
+        alle = _parse_recent()
+        if alle is None:
+            with contextlib.suppress(OSError):
+                os.replace(RECENT, RECENT.with_name(RECENT.name + ".kaputt"))
+            alle = []
+        entries = change(alle)
+        _write_json_atomic(RECENT, entries)
+        return entries
+    finally:
+        flock.release()
 
 
 def touch_recent(shoot: Path, name: str, count: int) -> None:
-    RECENT.parent.mkdir(parents=True, exist_ok=True)
-    alle = read_recent()
-    # Was am Eintrag haengt, bleibt haengen: der gemerkte Weg (mode) geht sonst
-    # beim naechsten Oeffnen verloren.
-    vorher = next((e for e in alle if e.get("path") == str(shoot)), {})
-    entries = [e for e in alle if e.get("path") != str(shoot)]
-    entries.insert(0, {
-        **{k: v for k, v in vorher.items() if k in ("mode", "archived")},
-        "path": str(shoot), "name": name, "images": count,
-        "opened_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-    })
-    RECENT.write_text(json.dumps(entries[:20], ensure_ascii=False, indent=1), "utf-8")
+    def change(alle: list[dict]) -> list[dict]:
+        # Was am Eintrag haengt, bleibt haengen: der gemerkte Weg (mode) geht sonst
+        # beim naechsten Oeffnen verloren.
+        vorher = next((e for e in alle if e.get("path") == str(shoot)), {})
+        entries = [e for e in alle if e.get("path") != str(shoot)]
+        entries.insert(0, {
+            **{k: v for k, v in vorher.items() if k in ("mode", "archived")},
+            "path": str(shoot), "name": name, "images": count,
+            "opened_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        })
+        return entries[:20]
+
+    update_recent(change)
 
 
 # Sechs Punkte in der Liste: Scan, Serien, Vorauswahl, Bewertung, Auswahl,
@@ -379,15 +431,15 @@ def api_recent() -> list[dict]:
 @app.patch("/api/recent")
 def api_recent_patch(body: RecentBody) -> list[dict]:
     """Nur die Merkliste. Der Ordner auf der Platte bleibt unberuehrt."""
-    entries = read_recent()
-    if body.archived is None:
-        entries = [e for e in entries if e.get("path") != body.path]
-    else:
+    def change(entries: list[dict]) -> list[dict]:
+        if body.archived is None:
+            return [e for e in entries if e.get("path") != body.path]
         for entry in entries:
             if entry.get("path") == body.path:
                 entry["archived"] = body.archived
-    RECENT.parent.mkdir(parents=True, exist_ok=True)
-    RECENT.write_text(json.dumps(entries, ensure_ascii=False, indent=1), "utf-8")
+        return entries
+
+    update_recent(change)
     return api_recent()
 
 
@@ -402,15 +454,16 @@ def api_mode(body: ModeBody) -> dict:
     nicht im Shooting-Ordner - es ist eine Gewohnheit, keine Einstellung."""
     if body.mode not in (None, "quick", "full"):
         raise HTTPException(400, "Unbekannter Weg")
-    entries = read_recent()
-    for entry in entries:
-        if entry.get("path") == body.path:
-            if body.mode is None:
-                entry.pop("mode", None)
-            else:
-                entry["mode"] = body.mode
-    RECENT.parent.mkdir(parents=True, exist_ok=True)
-    RECENT.write_text(json.dumps(entries, ensure_ascii=False, indent=1), "utf-8")
+    def change(entries: list[dict]) -> list[dict]:
+        for entry in entries:
+            if entry.get("path") == body.path:
+                if body.mode is None:
+                    entry.pop("mode", None)
+                else:
+                    entry["mode"] = body.mode
+        return entries
+
+    update_recent(change)
     return {"mode": body.mode}
 
 
@@ -472,17 +525,31 @@ def api_shoots() -> list[dict]:
     return out
 
 
+@contextlib.contextmanager
+def shoot_lock(shoot: Shoot):
+    """Die Sperre des Shootings ueber alle Prozesse; ``Busy`` wird zu 409. Fuer alles, was den
+    Zustand oder die Konfiguration eines Shootings aendert, ohne ein Auftrag zu sein."""
+    flock = lock.shoot_lock(shoot.path)
+    try:
+        flock.acquire()
+    except lock.Busy as exc:
+        raise HTTPException(409, str(exc)) from exc
+    try:
+        yield
+    finally:
+        flock.release()
+
+
 @app.post("/api/shoot/adopt")
 def api_adopt(body: AdoptBody, shoot: Shoot = Depends(current)) -> dict:
     """Einen verwaisten Zustand an das offene Shooting haengen."""
-    try:
-        voriger = db.adopt(shoot.path, body.id)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    with shoot_lock(shoot):
+        try:
+            voriger = db.adopt(shoot.path, body.id)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     if voriger:      # der alte Pfad steht sonst als "nicht erreichbar" in der Liste
-        entries = [e for e in read_recent() if e.get("path") != voriger]
-        RECENT.parent.mkdir(parents=True, exist_ok=True)
-        RECENT.write_text(json.dumps(entries, ensure_ascii=False, indent=1), "utf-8")
+        update_recent(lambda alle: [e for e in alle if e.get("path") != voriger])
     return api_shoot(shoot)
 
 
@@ -493,12 +560,13 @@ def api_merge(body: OpenBody, shoot: Shoot = Depends(current)) -> dict:
     laeuft = state.job_of(shoot)
     if laeuft:
         raise HTTPException(409, f"Erst {STUFEN.get(laeuft.stage, laeuft.stage)} abwarten")
-    try:
-        ergebnis = db.merge(
-            shoot.path, quelle,
-            phase_of=lambda rel: index.phase_of(Path(rel), shoot.cfg))
-    except (ValueError, sqlite3.Error) as exc:
-        raise HTTPException(400, str(exc))
+    with shoot_lock(shoot):
+        try:
+            ergebnis = db.merge(
+                shoot.path, quelle,
+                phase_of=lambda rel: index.phase_of(Path(rel), shoot.cfg))
+        except (ValueError, sqlite3.Error) as exc:
+            raise HTTPException(400, str(exc))
     shoot.on_disk = None
     antwort = api_shoot(shoot)
     antwort["merged"] = ergebnis
@@ -819,12 +887,15 @@ class GenreBody(BaseModel):
 
 @app.post("/api/shoot/genre")
 def api_genre(body: GenreBody, shoot: Shoot = Depends(current)) -> dict:
-    return set_genre(shoot, body.genre)
+    # Wie ein Lauf: die Arbeitsweise aendert die Konfiguration, auf der ein anderer Prozess rechnet.
+    with shoot_lock(shoot):
+        return set_genre(shoot, body.genre)
 
 
 def set_genre(shoot: Shoot, genre: str) -> dict:
     """Arbeitsweise dieses Shootings festhalten (in <shoot>/fotocull.toml). Die
-    Wertung folgt ihr beim naechsten Lauf; die Messung selbst bleibt gueltig."""
+    Wertung folgt ihr beim naechsten Lauf; die Messung selbst bleibt gueltig.
+    Der Aufrufer haelt die Sperre des Shootings (``shoot_lock``, ``lock.shoot_lock``)."""
     if genre not in measure.GENRE_PASSES:
         raise HTTPException(400, f"Unbekannte Arbeitsweise: {genre}")
     config.save(shoot.path / "fotocull.toml", "shoot", {"genre": genre})
@@ -993,7 +1064,10 @@ def api_order(body: OrderBody, shoot: Shoot = Depends(current)) -> dict:
 
 @app.post("/api/export")
 def api_export(body: ExportBody, shoot: Shoot = Depends(current)) -> dict:
-    return run_export(shoot, body.dry_run, body.list)
+    try:
+        return run_export(shoot, body.dry_run, body.list)
+    except lock.Busy as exc:             # Schreiben nur, wenn sonst niemand im Shooting laeuft
+        raise HTTPException(409, str(exc)) from exc
 
 
 def run_export(shoot: Shoot, dry_run: bool = True, with_list: bool = False,
@@ -1134,17 +1208,20 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
     """Eine Stufe als Auftrag der Oberflaeche: Fehler und Abbruch landen im Auftrag.
     ``job.on_done`` gibt die Sperre des Shootings frei, bevor der Abschluss gemeldet wird -
     wer ihn sieht, darf gleich den naechsten Auftrag starten."""
+    outcome = "fehler"
     try:
         execute_stage(job, shoot, params)
-        job.state = "fertig"
+        outcome = "fertig"
     except KeyboardInterrupt:
-        job.state = "abgebrochen"
+        outcome = "abgebrochen"
     except Exception as exc:                    # noqa: BLE001 - landet in der UI
-        job.state = "fehler"
         job.error = f"{type(exc).__name__}: {exc}"
     finally:
+        # Erst die Sperre frei, dann den Abschluss sichtbar machen: wer "fertig" sieht,
+        # darf gleich den naechsten Auftrag starten und bekommt nie ein Busy.
         if job.on_done:
             job.on_done()
+        job.state = outcome
         job.emit()
 
 

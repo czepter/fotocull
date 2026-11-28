@@ -549,5 +549,7 @@ def test_oberflaeche_gibt_die_sperre_nach_dem_auftrag_frei(shoot, monkeypatch, t
 def test_sperrdateien_liegen_im_zustand_nicht_im_shooting(shoot, tmp_path):
     with lock.shoot_lock(shoot), lock.models_lock():
         pass
-    assert db.STATE in lock.shoot_path(shoot).parents and lock.models_path().parent == db.STATE
+    locks = db.STATE / "locks"
+    assert lock.shoot_path(shoot).parent == locks and lock.models_path().parent == locks
+    assert not db.state_dir(shoot).exists()          # kein Zustandsverzeichnis nur durch die Sperre
     assert not any(p.name.endswith(".lock") for p in shoot.rglob("*"))

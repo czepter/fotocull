@@ -9,11 +9,16 @@ lesen, wird sie uebersprungen und am Ende gemeldet.
 from __future__ import annotations
 
 import io
+import contextlib
 import json
+import os
+import shutil
 import sqlite3
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from . import lock
 
 NS = {
     "x": "adobe:ns:meta/",
@@ -158,7 +163,33 @@ def selected(con: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+def write_atomic(target: Path, content: str) -> None:
+    """Ueber eine Temp-Datei im selben Ordner und ``os.replace``: ein Leser (Lightroom, ein
+    zweiter Export) sieht nie eine halb oder gar nicht geschriebene Sidecar. ``write_text``
+    schneidet die Datei erst ab und schreibt dann - dazwischen liest jemand eine leere."""
+    tmp = target.with_name(f".{target.name}.fotocull-tmp")
+    try:
+        tmp.write_text(content, encoding="utf-8")
+        if target.exists():
+            with contextlib.suppress(OSError):
+                shutil.copymode(target, tmp)
+        os.replace(tmp, target)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
 def run(shoot: Path, con: sqlite3.Connection, dry_run: bool = True) -> Result:
+    """Beim Schreiben unter der Sperre des Shootings (``lock.Busy``, wenn dort etwas laeuft):
+    lesen, ergaenzen und ersetzen darf nicht mit einem zweiten Export (anderer Prozess)
+    ueberlappen. Ein Probelauf schreibt nichts und braucht keine Sperre."""
+    if dry_run:
+        return _run(shoot, con, True)
+    with lock.shoot_lock(shoot):
+        return _run(shoot, con, False)
+
+
+def _run(shoot: Path, con: sqlite3.Connection, dry_run: bool) -> Result:
     result = Result()
     result.without_file = con.execute(
         "SELECT COUNT(*) FROM decision WHERE tier = 'out'"
@@ -175,6 +206,11 @@ def run(shoot: Path, con: sqlite3.Connection, dry_run: bool = True) -> Result:
             except (OSError, UnicodeDecodeError) as exc:
                 result.skipped.append((target.name, f"nicht lesbar: {exc}"))
                 continue
+            if not existing.strip():
+                # Eine leere Sidecar ist kein "neu anlegen": sie kann mitten im Schreiben eines
+                # anderen Programms gelesen sein, und die Entwicklungseinstellungen fehlten dann.
+                result.skipped.append((target.name, "nicht lesbar: Datei ist leer"))
+                continue
         try:
             content = merge_xmp(existing, row["tier"], tags)
         except (ET.ParseError, ValueError) as exc:
@@ -186,7 +222,7 @@ def run(shoot: Path, con: sqlite3.Connection, dry_run: bool = True) -> Result:
         else:
             result.merged.append(target.name)
         if not dry_run:
-            target.write_text(content, encoding="utf-8")
+            write_atomic(target, content)
     return result
 
 
