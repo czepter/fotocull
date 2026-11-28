@@ -462,3 +462,75 @@ def test_jpeg_xl_im_sidecar_wird_sauber_abgelehnt_und_faellt_zurueck(tmp_path, c
     assert {r[0] for r in con.execute("SELECT preview_source FROM image")} == {"embedded"}
     assert all(r[0] for r in con.execute("SELECT preview_sha1 FROM image"))
     con.close()
+
+
+def test_update_des_converters_wandelt_nichts_neu_versucht_aber_fehler_noch_einmal(
+        tmp_path, cfg, fake, monkeypatch):
+    root = make_shoot(tmp_path, n=3)
+    monkeypatch.setenv("FAKE_DNG_SKIP", "DSC00002")
+    con = db.connect(root)
+    index.run(root, con, cfg)
+    n = len(fake.calls())
+    monkeypatch.delenv("FAKE_DNG_SKIP")
+    # Der Converter bekommt einen neuen Stand (mtime): Fertiges bleibt, nur der Fehler wird versucht.
+    st = fake.path.stat()
+    os.utime(fake.path, (st.st_atime, st.st_mtime + 1000))
+    total, _notes = index.run(root, con, cfg)
+    assert total == 1
+    assert [f for c in fake.calls()[n:] for f in c["files"]] == ["DSC00002.ARW"]
+    src = dict(con.execute("SELECT filename, preview_source FROM image").fetchall())
+    assert set(src.values()) == {"adobe-dng"}
+    # DNG-Version oder Seitenlaenge bleiben im Fingerabdruck: die wandeln alles neu.
+    cfg["dng"]["side_px"] = 2000
+    assert index.run(root, con, cfg)[0] == 3
+    con.close()
+
+
+def test_abbruch_des_converters_vermerkt_keinen_fehler_je_raw(tmp_path, cfg, fake, monkeypatch):
+    root = make_shoot(tmp_path, n=3)
+    monkeypatch.setenv("FAKE_DNG_SKIP", "DSC00001,DSC00002")      # nichts erzeugt (ein Aufruf, drei Raws)
+    con = db.connect(root)
+    _total, notes = index.run(root, con, cfg)
+    assert con.execute("SELECT COUNT(*) FROM dng_state").fetchone()[0] == 0
+    assert 1 <= sum("Converter-Abbruch" in n.reason for n in notes) <= 2     # eine Anmerkung je Aufruf
+    assert {r[0] for r in con.execute("SELECT preview_source FROM image")} == {"embedded"}
+    # Beim naechsten Lauf wird es wieder versucht.
+    monkeypatch.delenv("FAKE_DNG_SKIP")
+    assert index.run(root, con, cfg)[0] == 3
+    assert {r[0] for r in con.execute("SELECT preview_source FROM image")} == {"adobe-dng"}
+    con.close()
+
+
+def test_volle_platte_ist_ein_abbruch_kein_fehler_je_raw(tmp_path, cfg, fake, monkeypatch):
+    root = make_shoot(tmp_path, n=3)
+    monkeypatch.setattr(dng, "MIN_FREE", 1 << 60)
+    monkeypatch.setenv("FAKE_DNG_SKIP", "DSC00002")             # fehlt: wegen der Platte, nicht der Datei
+    con = db.connect(root)
+    _t, notes = index.run(root, con, cfg)
+    assert con.execute("SELECT COUNT(*) FROM dng_state WHERE state = 'failed'").fetchone()[0] == 0
+    assert any("Platte" in n.reason for n in notes)
+    con.close()
+
+
+def test_einzelne_fehler_werden_vermerkt_wenn_der_converter_fuer_andere_lieferte(tmp_path, cfg, fake, monkeypatch):
+    root = make_shoot(tmp_path, n=3)
+    monkeypatch.setenv("FAKE_DNG_SKIP", "DSC00002")
+    con = db.connect(root)
+    index.run(root, con, cfg)
+    assert [r[0] for r in con.execute("SELECT rel_path FROM dng_state WHERE state = 'failed'")] == [
+        "01 Trauung/DSC00002.ARW"]
+    con.close()
+
+
+def test_dng_failed_zaehlt_nur_vorhandene_bilder(tmp_path, cfg, fake, monkeypatch):
+    from fotocull import server
+    root = make_shoot(tmp_path, n=3)
+    monkeypatch.setenv("FAKE_DNG_SKIP", "DSC00002")
+    con = db.connect(root)
+    index.run(root, con, cfg)
+    con.execute("INSERT INTO dng_state (rel_path, state) VALUES ('weg/DSC99999.ARW', 'failed')")
+    con.commit()
+    con.close()
+    s = server.Shoot(root)
+    s.on_disk = 3
+    assert server.api_shoot(s)["counts"]["dng_failed"] == 1

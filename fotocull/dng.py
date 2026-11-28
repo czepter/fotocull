@@ -58,18 +58,29 @@ MIN_SIDE = 1536             # so gross ist das Arbeitsbild; ein kleineres DNG wa
 MAX_COMMAND_CHARS = 24000   # Windows erlaubt 32 767 Zeichen je Befehlszeile
 
 
+MIN_FREE = 200 * 1024 * 1024          # darunter gilt die Platte als voll
+
+
 class LaunchFailed(str):
-    """Fehlertext: der Converter liess sich nicht starten (nicht: er scheiterte an einem Raw).
-    Das ist kein Merkmal der Datei und wird darum nicht fuer sie vermerkt."""
+    """Fehlertext: der Converter liess sich nicht starten oder brach ab (nicht: er scheiterte an
+    einem Raw). Das ist kein Merkmal der Datei und wird darum nicht fuer sie vermerkt."""
 
 
 def side_px(cfg: dict) -> int:
     return max(MIN_SIDE, int((cfg.get("dng") or {}).get("side_px", 1600)))
 
 
+def params_of(fp: str | None) -> str | None:
+    """Der Teil des Fingerabdrucks, von dem ein *fertiger* Sidecar abhaengt: DNG-Version und
+    Seitenlaenge. Der Stand des Converters (``exe=``) gehoert nicht dazu."""
+    return None if fp is None else fp.rsplit(";exe=", 1)[0]
+
+
 def fingerprint(cfg: dict, exe: Path) -> str:
-    """Wovon ein Sidecar abhaengt ausser dem Raw: Groesse und Stand des Converters. Aendert
-    sich eines, wird neu gewandelt (und ein vermerkter Fehler neu versucht)."""
+    """Wovon ein Sidecar abhaengt ausser dem Raw. Fertige Sidecars gelten, solange DNG-Version
+    und Seitenlaenge gleich sind (``params_of``): ein Update des Converters wandelt nicht
+    tausend Raws neu. Der ganze Fingerabdruck mit Groesse und Stand des Converters entscheidet
+    nur, ob ein vermerkter *Fehler* neu versucht wird: ein neuer Converter kann ihn behoben haben."""
     try:
         st = exe.stat()
         stand = f"{st.st_size}:{int(st.st_mtime)}"
@@ -180,6 +191,17 @@ def convert(shoot: Path, items: list[tuple[str, Path]], cfg: dict,
                     except BaseException:
                         runtime.kill_group(proc)
                         raise
+                    outputs = [f for f in tmp.glob("*.dng") if f.stat().st_size > 0]
+                    # Ein Abbruch des Converters ist kein Merkmal der Raws: er stuerzte ab (Signal),
+                    # lieferte ueberhaupt nichts, oder die Platte ist voll. Das wird nicht je Datei
+                    # vermerkt; sonst bliebe ein ganzer Aufruf Raws fuer immer im Rueckfall.
+                    abort = None
+                    if proc.returncode is not None and proc.returncode < 0:
+                        abort = f"Converter-Abbruch: Signal {-proc.returncode}"
+                    elif not outputs:
+                        abort = f"Converter-Abbruch: kein DNG erzeugt (Exit-Code {proc.returncode})"
+                    elif shutil.disk_usage(root).free < MIN_FREE:
+                        abort = "Converter-Abbruch: Platte fast voll"
                     for rel, path in batch:
                         made = tmp / f"{path.stem}.dng"
                         if not made.exists():             # Gross-/Kleinschreibung des Namens
@@ -189,6 +211,8 @@ def convert(shoot: Path, items: list[tuple[str, Path]], cfg: dict,
                             final = sidecar_path(shoot, rel)
                             os.replace(made, final)
                             got[rel] = final
+                        elif abort:
+                            got[rel] = LaunchFailed(abort)
                         else:
                             got[rel] = f"kein DNG erzeugt (Exit-Code {proc.returncode})"
             finally:

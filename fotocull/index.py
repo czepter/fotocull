@@ -276,12 +276,15 @@ def run(
     dstate = {r["rel_path"]: r for r in con.execute("SELECT * FROM dng_state")}
 
     def same(rel: str, st) -> str | None:
-        """Der vermerkte Stand dieses Raws, wenn er noch gilt (Groesse, Zeit, Converter)."""
+        """Der vermerkte Stand dieses Raws, wenn er noch gilt. Ein fertiger Sidecar gilt, solange
+        Raw, DNG-Version und Seitenlaenge gleich sind (auch nach einem Update des Converters);
+        ein vermerkter Fehler nur, solange auch der Converter derselbe ist."""
         d = dstate.get(rel)
-        if d and st is not None and d["raw_size"] == st.st_size and d["raw_mtime"] == st.st_mtime \
-                and d["fingerprint"] == fp:
-            return d["state"]
-        return None
+        if not d or st is None or d["raw_size"] != st.st_size or d["raw_mtime"] != st.st_mtime:
+            return None
+        if d["state"] == "ok":
+            return "ok" if dng.params_of(d["fingerprint"]) == dng.params_of(fp) else None
+        return d["state"] if d["fingerprint"] == fp else None
 
     todo: list[tuple[Path, str, os.stat_result | None]] = []
     for path in find_raws(shoot, cfg):
@@ -368,8 +371,13 @@ def run(
 
     def handle(got: dict, final: bool) -> list[str]:
         failed = {r: v for r, v in got.items() if isinstance(v, str)}
+        aborted = [r for r, v in failed.items() if isinstance(v, dng.LaunchFailed)]
+        if aborted:                                  # eine Anmerkung je Aufruf, nichts je Raw vermerkt
+            notes.append(Note("", f"{failed[aborted[0]]}; {len(aborted)} Raws nur mit dem "
+                                  "eingebetteten Preview, beim naechsten Lauf neu versucht"))
         for rel, why in failed.items():
-            notes.append(Note(rel, f"DNG-Sidecar fehlgeschlagen ({why}); eingebetteter Preview"))
+            if not isinstance(why, dng.LaunchFailed):
+                notes.append(Note(rel, f"DNG-Sidecar fehlgeschlagen ({why}); eingebetteter Preview"))
         redo = finish([(r, v) for r, v in got.items() if isinstance(v, Path)], final)
         finish([(rel, None) for rel in failed], True)
         for rel, why in failed.items():

@@ -582,7 +582,8 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
             "SELECT COUNT(*) FROM cluster_member WHERE pick_rank IS NOT NULL").fetchone()[0],
         # Was (neu) bewertet werden muss: unbewertet, von einem anderen Modell oder veraltet.
         "to_score": len(score.pending(con)),
-        "dng_failed": con.execute("SELECT COUNT(*) FROM dng_state WHERE state = 'failed'").fetchone()[0],
+        "dng_failed": con.execute("SELECT COUNT(*) FROM dng_state d JOIN image i ON i.rel_path = d.rel_path "
+                               "WHERE d.state = 'failed'").fetchone()[0],
         "open_groups": con.execute(
             """SELECT COUNT(*) FROM (
                  SELECT c.id FROM cluster c JOIN cluster_member m ON m.cluster_id = c.id

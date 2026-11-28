@@ -108,8 +108,9 @@ def test_shoot_info_zaehlt_gescheiterte_wandlungen_und_zu_bewertende(shoot, tmp_
     monkeypatch.setattr(server, "OPEN", tmp_path / "open.json")
     server.state.shoots.clear()
     c = db.connect(shoot)
+    c.execute("INSERT INTO image (rel_path, filename) VALUES ('a.ARW', 'a.ARW')")
     c.execute("INSERT INTO dng_state (rel_path, raw_size, raw_mtime, fingerprint, state) "
-              "VALUES ('a.ARW', 1, 1.0, 'x', 'failed')")
+              "VALUES ('a.ARW', 1, 1.0, 'x', 'failed'), ('weg.ARW', 1, 1.0, 'x', 'failed')")
     c.commit()
     c.close()
     client = TestClient(server.app)
