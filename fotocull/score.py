@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from . import backends
+from . import backends, wertung
 from .db import cache_dir
 
 
@@ -110,7 +110,7 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, backend_name: str | Non
     if not rows:
         return {"pending": 0, "scored": 0, "state": "fertig"}
 
-    measured = con.execute("SELECT 1 FROM measure LIMIT 1").fetchone() is not None
+    measured = wertung.model_measured(con)
     backend = backends.make(cfg, "score", backend_name, measured)
     if hasattr(backend, "attach"):
         backend.attach(con)            # `lokal` liest die Messung aus derselben Datenbank

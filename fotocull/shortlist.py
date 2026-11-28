@@ -102,12 +102,23 @@ def store(con: sqlite3.Connection, cluster_id: int, image_ids: list[int]) -> Non
 
 def local_order(rows: list[dict], cfg: dict) -> list[int]:
     """Reihenfolge einer Serie nach Wertung der Arbeitsweise, ohne Modellaufruf.
-    Geschlossene Augen beim Hauptgesicht kommen hinter jedes offene Bild; ohne
-    Messung entscheidet wie sonst die Technik."""
-    rest = list(rows)
+
+    Nur der *Vertreter* einer Landschaftsserie folgt dem Dynamikumfang
+    (``cluster.pick_representative``); welche Bilder der Serie weiterkommen,
+    entscheidet die Wertung. Beim Portrait kommen geschlossene Augen beim
+    Hauptgesicht hinter jedes offene Bild. Ohne Messung entscheidet wie sonst die
+    Technik - dann ohne den Dynamikumfang, den der Vertreter-Zweig liest."""
+    genre = (cfg.get("shoot") or {}).get("genre")
+    if any(r.get("score") is not None for r in rows):
+        def key(r: dict):
+            closed = bool(r.get("main_eyes_closed")) and genre == "portrait"
+            return (closed, -(r["score"] if r.get("score") is not None else -1.0), r["id"])
+        return [r["id"] for r in sorted(rows, key=key)]
+    rest = [{**r, "dynamic_range": None, "score": None} for r in rows]
     out: list[int] = []
     while rest:
-        offen = [r for r in rest if not r.get("main_eyes_closed")] or rest
+        offen = ([r for r in rest if not r.get("main_eyes_closed")] or rest
+                 ) if genre == "portrait" else rest
         best = pick_representative(offen, cfg)
         out.append(best)
         rest = [r for r in rest if r["id"] != best]

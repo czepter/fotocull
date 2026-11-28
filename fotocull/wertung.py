@@ -29,6 +29,30 @@ COLUMNS = ("faces", "face_ratio", "eyes_closed", "main_eyes_closed", "eye_sharpn
            "composition", "dynamic_range", "contrast")
 
 
+# Das Modell, ohne das es keine Wertung gibt. Dynamikumfang und Kontrast kommen
+# ohne Modell und laufen immer; eine Wertung allein daraus waere Rauschen: ein
+# Portrait waehlt dann nach Kontrast. Die Aesthetik traegt in allen drei
+# Arbeitsweisen das groesste Gewicht und ist darum die Schwelle.
+MAIN = "aesthetic"
+
+
+def model_measured(con: sqlite3.Connection) -> bool:
+    """Ist mindestens ein Bild von einem Messmodell (nicht nur von ``tonal``)
+    gemessen? Die eine Stelle, an der `lokal` angeboten und von `auto` gewaehlt wird."""
+    return con.execute(
+        "SELECT 1 FROM measure WHERE passes LIKE ? LIMIT 1",
+        (f'%"{MAIN}"%',)).fetchone() is not None
+
+
+LOKAL_REASON = ("Die Modelle haben noch nichts gemessen (nur Dynamik und Kontrast). "
+                "Erst Gewichte laden (`fotocull models --download`) und messen.")
+
+
+def lokal_reason(con: sqlite3.Connection) -> str | None:
+    """Warum `lokal` nicht angeboten wird, fuer die Oberflaeche; ``None`` wenn es geht."""
+    return None if model_measured(con) else LOKAL_REASON
+
+
 def genre_of(cfg: dict) -> str:
     g = ((cfg.get("shoot") or {}).get("genre") or DEFAULT_GENRE).lower()
     return g if g in GENRES else DEFAULT_GENRE
@@ -112,7 +136,10 @@ def weights_of(genre: str, cfg: dict) -> dict[str, float]:
 
 def scores(rows: list[dict], genre: str, cfg: dict) -> dict[int, float | None]:
     w = weights_of(genre, cfg)
-    return {i: weighted(p, w) for i, p in parts_of(rows, cfg).items()}
+    # Ohne Aesthetik keine Wertung: sonst wuerden Bilder allein nach Kontrast
+    # oder Belichtung gewertet, solange die Modelle fehlen.
+    return {i: (weighted(p, w) if p.get(MAIN) is not None else None)
+            for i, p in parts_of(rows, cfg).items()}
 
 
 def run(con: sqlite3.Connection, cfg: dict) -> int:
