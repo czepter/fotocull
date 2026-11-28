@@ -74,28 +74,27 @@ def _ranks(values: np.ndarray) -> np.ndarray:
 
 
 def role_of(has_face: bool | None, face_ratio: float, subject_ratio: float | None,
-            p_wide: float, p_detail: float, cfg: dict) -> str:
-    """Rolle aus Zero-Shot und Messwerten (Stufe 3, Abschnitt 'Rolle'):
+            wide_minus_detail: float, cfg: dict) -> str:
+    """Rolle aus Zero-Shot und Messwerten (Stufe 3, Abschnitt 'Rolle'). ``wide_minus_detail``
+    ist der Abstand der Logits der Prompts 'weit' und 'Detail' - ein Kontrast statt einer
+    absoluten Schwelle, denn die Wahrscheinlichkeit eines Prompts haengt stark vom Bild ab,
+    der Abstand zweier Prompts am selben Bild kaum:
 
     - ohne Gesicht und mit grossem Motiv (``subject_ratio`` >= 0,35): ``detail``, was immer
       der Prompt sagt;
-    - ohne Gesicht, kleines Motiv und weit: ``establisher``;
-    - sonst entscheidet der staerkere Prompt, wenn er die Schwelle erreicht;
-    - mit Gesicht ist es ``anchor``, ausser das Gesicht ist winzig (< 0,5 % des Bildes) und
-      der Prompt 'weit' schlaegt kraeftig an: ``establisher``.
+    - ohne Gesicht, kleines Motiv: ``establisher``, wenn 'weit' um ``role_margin`` Logits
+      vorn liegt, ``detail``, wenn 'Detail' so weit vorn liegt, sonst ``anchor``;
+    - mit Gesicht ``anchor``, ausser das Gesicht ist winzig (< 0,5 % des Bildes) und 'weit'
+      liegt vorn: ``establisher``.
     ``bracket`` kommt erst danach (``brackets``)."""
-    z = cfg["zeroshot"]
-    hit = z.get("role_threshold", 0.30)
+    margin = float(cfg["zeroshot"].get("role_margin", 1.0))
     if has_face:
-        if face_ratio < 0.005 and p_wide >= max(hit, 0.6):
-            return "establisher"
-        return "anchor"
-    sub = subject_ratio if subject_ratio is not None else 0.0
-    if subject_ratio is not None and sub >= 0.35:
+        return "establisher" if face_ratio < 0.005 and wide_minus_detail >= margin else "anchor"
+    if subject_ratio is not None and subject_ratio >= 0.35:
         return "detail"
-    if p_wide >= hit and p_wide >= p_detail and (subject_ratio is None or sub < 0.35):
+    if wide_minus_detail >= margin:
         return "establisher"
-    if p_detail >= hit:
+    if wide_minus_detail <= -margin:
         return "detail"
     return "anchor"
 
@@ -158,7 +157,7 @@ def analyse(con: sqlite3.Connection, cfg: dict, ps: dict) -> dict[int, dict]:
     mom_raw = lab["moment+"] - lab["moment-"]
     emo = 10 * _ranks(emo_raw)
     mom = 10 * _ranks(mom_raw)
-    p_wide, p_detail = sigmoid(lab["role:wide"]), sigmoid(lab["role:detail"])
+    wide_minus_detail = lab["role:wide"] - lab["role:detail"]
     # Kind: absolute SigLIP-Wahrscheinlichkeit, aber nur wo das Bild den Kind-Prompts naeher
     # liegt als "nur Erwachsene / keine Menschen" (sonst schlaegt jedes Bild ein wenig an).
     p_child = np.where(lab["child+"] >= lab["child-"], sigmoid(lab["child+"]), 0.0)
@@ -181,7 +180,7 @@ def analyse(con: sqlite3.Connection, cfg: dict, ps: dict) -> dict[int, dict]:
         if faces == 0:
             e = 0.0                          # "kein Gesicht ist 0" (wie der alte Prompt)
         role = role_of(has_face, get(i, "face_ratio") or 0.0, get(i, "subject_ratio"),
-                       float(p_wide[k]), float(p_detail[k]), cfg)
+                       float(wide_minus_detail[k]), cfg)
         if i in br and role != "establisher":
             role = "bracket"
         thr = {t: prompts.TAG_THRESHOLD.get(t, z["tag_threshold"]) for t in tag_names}

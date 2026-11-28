@@ -20,6 +20,8 @@ def _load(args) -> dict:
     """Konfiguration des Shootings; ``--genre`` wird dort festgehalten, damit die
     folgenden Stufen dieselbe Arbeitsweise sehen."""
     cfg = config.load(args.shoot)
+    if getattr(args, "offline", False):
+        cfg["offline"] = True              # sperrt nur Installation und Downloads
     genre = getattr(args, "genre", None)
     if genre:
         config.save(args.shoot / "fotocull.toml", "shoot", {"genre": genre})
@@ -215,7 +217,7 @@ def cmd_status(args) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="fotocull", description=__doc__)
     parser.add_argument("--offline", action="store_true",
-                        help="jeden Netzaufruf fehlschlagen lassen, statt ihn still zu tun")
+                        help="sperrt die Installation und die Downloads der Modelle; alles andere braucht kein Netz")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     def add(name, func, help_):

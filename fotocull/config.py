@@ -58,10 +58,10 @@ DEFAULTS: dict[str, Any] = {
     },
     # Stufe 3 - Zero-Shot ueber die Vektoren (zeroshot.py).
     "zeroshot": {
-        "tag_threshold": 0.35,       # Sigmoid-Wahrscheinlichkeit, ab der ein Tag gilt
+        "tag_threshold": 0.35,       # Sigmoid-Wahrscheinlichkeit, ab der ein Tag gilt (an echten Hochzeitsbildern abzustimmen)
         "child_threshold": 0.30,     # Zweifel neigt zu 'Kind': niedrig gewaehlt
         "min_age": 18,               # ein Gesicht darunter setzt minors
-        "role_threshold": 0.30,      # Sigmoid-Wahrscheinlichkeit fuer 'weit' und 'Detail'
+        "role_margin": 1.0,          # Abstand der Logits von 'weit' und 'Detail' fuer die Rolle
         "bracket_cosine": 0.90,      # dasselbe Motiv, fuer die Rolle 'Klammer'
         "bracket_min": 3,
     },

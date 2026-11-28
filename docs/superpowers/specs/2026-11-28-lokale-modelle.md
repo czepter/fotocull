@@ -199,12 +199,18 @@ Textmodell lädt also nur beim ersten Mal. Kein weiterer Bilddurchlauf.
   Torte, Rede, Anstoßen, Brautstrauß, Einzug, Umarmung) gegen gestelltes Portrait
   und ruhiges Detail, ebenso gerankt.
 - **Rolle** `establisher | anchor | detail | bracket`: Zero-Shot (weite Aufnahme des
-  Ortes oder Außenansicht; Nahaufnahme von Gegenständen) mit den Messwerten
+  Ortes oder Außenansicht; Nahaufnahme von Gegenständen) als Kontrast der Logits von „weit“
+  und „Detail“ (`zeroshot.role_margin`; ein Abstand zweier Prompts am selben Bild ist
+  stabiler als eine absolute Schwelle) mit den Messwerten
   verknüpft: ohne Gesicht und mit großem Motivanteil ist es ein Detail, ohne Gesicht
   mit kleinem Motiv und weit ein Establisher. **Bracket** ist dasselbe Motiv, das in
   einer Phase ohne Gesicht mehrfach wiederkehrt: mindestens drei nicht zur selben
   Serie gehörende Bilder mit Kosinus-Nähe, in der Phase ohne Gesicht.
-- **Tags**: die 17 TAGS per Zero-Shot, je Tag eine Schwelle, höchstens drei.
+- **Tags**: die 17 TAGS per Zero-Shot, je Tag eine Schwelle auf der Sigmoid-Wahrscheinlichkeit
+  (`zeroshot.tag_threshold`, 0,35), höchstens drei. Die absoluten Wahrscheinlichkeiten hängen
+  stark vom Bild ab; an Bildern, die keine Hochzeit sind (die Prüfung hier lief mit
+  Testbildern aus scikit-image), schlägt kein Tag an. Die Schwellen sind an echten
+  Hochzeitsbildern abzustimmen.
 - **Minderjährige**: das Alter jedes erkannten Gesichts aus dem Modell `genderage`;
   ein Gesicht unter 18 setzt `minors`. Ein Prompt „Kind“ ist das zweite Signal, wenn
   es keine brauchbaren Gesichter gibt (das Kind schaut weg). Die Kostenasymmetrie des

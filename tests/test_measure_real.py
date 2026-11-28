@@ -14,6 +14,7 @@ pytestmark = pytest.mark.skipif(os.environ.get("FOTOCULL_REAL_MODELS") != "1",
 # Messgroesse -> (Untergrenze, Obergrenze) laut Tabelle in Abschnitt 4
 RANGES = {
     "faces": (0, 50), "face_ratio": (0, 1), "eyes_closed": (0, 50), "main_eyes_closed": (0, 1),
+    "min_age": (0, 120),
     "score": (0, 1),
     "face_iqa": (0, 1), "subject_ratio": (0, 1), "aesthetic": (1, 10),
     "quality": (1, 5), "composition": (1, 5), "dynamic_range": (0, 1), "contrast": (0, 1),
