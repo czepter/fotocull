@@ -61,12 +61,9 @@ const VERDIKT = {ok:'in Ordnung', soft:'unscharf', dark:'zu dunkel', eyes:'Augen
 const ROLLE = {establisher:'Establisher', anchor:'Anker', detail:'Detail',
                bracket:'Klammer'};
 const STUFE = {scan:'Einlesen', measure:'Messen', cluster:'Serien', shortlist:'Vorauswahl',
-               score:'Bewerten', collect:'Einsammeln',
+               score:'Bewerten', prepare:'Arbeitsbilder', measure:'Messen',
                select:'Auswählen', export:'Exportieren',
                quick:'Schnellauswahl'};
-const BEWERTER = {'api-batch':'Cloud, gesammelt', api:'Cloud, sofort',
-                  'claude-cli':'Claude-Abo', fastvlm:'auf diesem Mac',
-                  lokal:'Lokale Messung'};
 const ARBEITSWEISE = {hochzeit:'Hochzeit', portrait:'Portrait', landschaft:'Landschaft'};
 
 const S = { shoot:null, view:'open', tab:'aktiv', images:[], cursor:0, marked:new Set(), filters:{},
@@ -387,7 +384,13 @@ async function openShoot(path, view = 'overview') {
   S.shoot = shoot;
   S.images = []; S.cursor = 0; S.marked = new Set();
   S.tabs = await api('/api/shoots', {}, null);
-  setView(view === 'overview' ? erstAnsicht(shoot) : view);
+  const ansicht = view === 'overview' ? erstAnsicht(shoot) : view;
+  setView(ansicht);
+  // Die Arbeitsbilder (Stufe 0) entstehen beim Oeffnen, ohne dass jemand etwas drueckt.
+  // Nicht in der Weiche und nicht im Schnellweg: dort faengt der gewaehlte Auftrag selbst
+  // mit dem Einlesen an, und zwei Auftraege im selben Shooting gehen nicht.
+  if (ansicht === 'overview' && !shoot.job && shoot.counts.images < shoot.counts.on_disk)
+    startJob('prepare', {});
 }
 
 // Welche Ansicht ein frisch geoeffnetes Shooting bekommt. Die Weiche nur, wo
@@ -404,30 +407,28 @@ function erstAnsicht(shoot) {
 // Die Abschnitte der Konfiguration in der Reihenfolge der Stufen. Der Server
 // liefert Werte, Vorgaben und Grenzen; hier stehen nur die Wörter dazu.
 const EINSTELLUNGEN = [
-  ['shortlist', 'Vorauswahl', 'Aus jeder Serie wählt ein Modell die besten Bilder. Nur die gewählten werden danach bewertet.'],
-  ['score', 'Bewerten', 'Jedes vorausgewählte Bild bekommt Werte für Gefühl, Moment und Bildaufbau.'],
-  ['select', 'Auswählen', 'Vollauswahl rechnet der Code, die Highlight-Folge stellt ein Modell zusammen.'],
+  ['shortlist', 'Vorauswahl', 'Aus jeder Serie kommen die Bilder weiter, die sich unterscheiden: offene Augen zuerst, dann Schärfe der Augen, Gesichtsqualität und Ästhetik. Ohne Modellaufruf.'],
+  ['select', 'Auswählen', 'Vollauswahl und Highlights rechnet der Code, ohne Netz: Szenen, eine Quote je Phase, Vielfalt über die Bildvektoren.'],
+  ['scenes', 'Szenen', 'Wann ein neuer Teil des Tages beginnt: eine Lücke in den Aufnahmezeiten, bei „adaptiv“ gemessen am Tempo des Shootings. Höchstens ein Highlight je Szene.'],
+  ['dng', 'Arbeitsbilder (Adobe DNG Converter)', 'Aus jedem Raw wird einmal ein kleines DNG; sein Preview ist das Bild, das alle Modelle und die Oberfläche sehen. Kleiner ist schneller. Die Dateien liegen im Cache, nie im Shooting-Ordner.'],
   ['cluster', 'Serien', 'Wann zwei Aufnahmen als dieselbe Serie gelten, und wer davon der Erste ist.'],
-  ['gewichte', 'Auswählen, gemessen', 'Formel der Hochzeit, sobald Modelle gemessen haben: Gefühl, Moment und Bildaufbau von Claude, dazu die Messung an Stelle der Technik. Die Gewichte sollten sich zu 1 addieren.'],
-  ['technical', 'Technik', 'Schwellen der Messung auf dem Preview. Sie entscheiden über die Worte unter den Bildern, nicht über Aufnahme oder Ausschluss.'],
+  ['gewichte', 'Auswählen, gemessen', 'Formel der Hochzeit, sobald Modelle gemessen haben: Gefühl, Moment und Bildaufbau aus dem Zero-Shot, dazu die Messung an Stelle der Technik. Die Gewichte sollten sich zu 1 addieren.'],
+  ['technical', 'Technik', 'Schwellen der Messung auf dem Arbeitsbild. Sie entscheiden über die Worte unter den Bildern, nicht über Aufnahme oder Ausschluss.'],
 ];
 
 const FELD = {
-  backend: ['Wer rechnet', ''],
-  model: ['Modell in der Cloud', 'Kennung wie claude-haiku-4-5-20251001'],
-  cli_model: ['Modell über das Abo', 'haiku, sonnet oder opus'],
-  local_model: ['Modell auf diesem Mac', ''],
-  max_picks: ['Bilder je Serie', 'höchstens so viele kommen weiter'],
-  max_candidates: ['Kandidaten je Serie', 'so viele sieht das Modell, technisch vorsortiert'],
-  min_group: ['Modell ab Seriengröße', 'kleinere Serien entscheidet die Technik allein — die Schraube für die Kosten'],
-  preview_px: ['Bildgröße', 'lange Kante in Pixeln, kleiner ist billiger'],
-  workers: ['gleichzeitige Aufrufe', ''],
-  cli_workers: ['gleichzeitige Aufrufe', ''],
-  cli_batch: ['Bilder je Aufruf', ''],
-  cli_timeout: ['Zeitlimit', 'Sekunden je Aufruf'],
-  local_max_tokens: ['Antwortlänge lokal', ''],
+  converter: ['Pfad zum Converter', 'leer = der übliche Ort (macOS, Windows)'],
+  side_px: ['Lange Kante des DNG', 'Pixel; kleiner ist schneller'],
+  batch: ['Raws je Aufruf', 'der Start des Converters kostet einmal je Aufruf'],
+  max_picks: ['Bilder je Serie', 'höchstens so viele kommen weiter, solange sie sich unterscheiden'],
+  distinct_cosine: ['Ab dieser Ähnlichkeit dasselbe Bild', 'Kosinus, 1,0 = identisch; darüber reicht eines von zwei'],
+  mmr_lambda: ['Relevanz gegen Vielfalt', '1,0 = nur die besten, 0,0 = nur das Verschiedenste'],
+  gap_minutes: ['Lücke für eine neue Szene', 'Minuten, mindestens'],
+  adaptive_k: ['Adaptiv: Vielfaches des Medians', 'weitet die Lücke bei einem lockeren Tag'],
+  max_scene_size: ['Größte Szene', 'größere werden an der größten Lücke geteilt'],
+  scene_seconds: ['Sekunden für die Vektor-Regel', 'gleiche Szene, wenn die Aufnahmen so nah beieinander liegen und sich ähneln'],
+  min_cosine: ['Ähnlichkeit für die Vektor-Regel', 'Kosinus, 1,0 = identisch'],
   candidates: ['Kandidaten für die Highlights', ''],
-  with_images: ['Bilder mitschicken', 'nur für die Cloud-Backends'],
   role_floor: ['Anteil je Rolle', 'so viel des Materials einer Rolle kommt garantiert durch'],
   weight_emotion: ['Gewicht Gefühl', ''], weight_moment: ['Gewicht Moment', ''],
   weight_composition: ['Gewicht Bildaufbau', ''], weight_technical: ['Gewicht Technik', ''],
@@ -442,7 +443,6 @@ const FELD = {
   exposure_dark: ['zu dunkel ab', ''], exposure_bright: ['zu hell ab', ''],
   clipping_max: ['ausgefressen ab', ''], face_quality_eyes: ['Augen zu ab', ''],
   faces: ['Gesichter erkennen', 'Vision auf diesem Mac, wenn vorhanden'],
-  claude_binary: ['Pfad zu claude', ''],
 };
 
 function feld(tab, key, wert, cfg) {
@@ -451,17 +451,7 @@ function feld(tab, key, wert, cfg) {
   const vorgabe = cfg.defaults[tab][key];
   const lokal = cfg.local[tab].includes(key);
   let eingabe;
-  if (key === 'backend') {
-    // Nur, was diese Stufe kann: lokal und fastvlm bewerten, vergleichen und wählen können sie nicht.
-    const opts = cfg.stage_backends[tab] || ['auto', ...Object.keys(cfg.backend_names)];
-    eingabe = `<select class="field w-full" data-key="${key}">${opts.map(o =>
-      `<option value="${o}" ${o === wert ? 'selected' : ''}>${
-        o === 'auto' ? 'automatisch' : esc(cfg.backend_names[o])}${
-        o !== 'auto' && !cfg.backends[o] ? ' — hier nicht verfügbar' : ''}</option>`).join('')}</select>`;
-  } else if (key === 'local_model' && cfg.local_models.length) {
-    eingabe = `<select class="field w-full" data-key="${key}">${cfg.local_models.map(m =>
-      `<option ${m === wert ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>`;
-  } else if (typeof vorgabe === 'boolean') {
+  if (typeof vorgabe === 'boolean') {
     eingabe = `<label class="flex items-center gap-2 h-9 text-[13px] cursor-pointer">
       <input type="checkbox" data-key="${key}" ${wert ? 'checked' : ''}>${wert ? 'an' : 'aus'}</label>`;
   } else if (typeof vorgabe === 'number') {
@@ -519,10 +509,7 @@ async function renderSettings() {
         ? `, mit „nur hier" in <span class="path">${esc(cfg.paths.shoot)}</span>` : ''}.</div>
     </div>
     <div id="modelleKarte">${m ? modelleKarteHtml(m) : ''}</div>
-    ${Object.keys(cfg.backends).length ? '' : `<div class="card p-4 text-[13px] text-full">
-      Auf diesem Rechner ist kein Backend erreichbar: weder ein API-Schlüssel in
-      ANTHROPIC_API_KEY noch <span class="path">claude</span> im PATH. Die Werte
-      lassen sich trotzdem setzen, gerechnet wird erst wieder mit einem davon.</div>`}
+
     <div class="card p-4 text-[13px] ${gemessen ? 'border-full' : ''}">
       Stufe 4 rechnet für dieses Shooting ${gemessen
         ? '<b>mit der Messung</b>: Gefühl, Moment, Bildaufbau und die Wertung der Modelle (Karte „Auswählen, gemessen“). Die klassischen Gewichte für Gefühl, Moment, Bildaufbau und Technik gelten hier nicht.'
@@ -593,6 +580,15 @@ function modelleKarteHtml(m) {
     </div>
     <div id="modellFortschritt">${laeuft ? fortschrittInstall(m.install) : ''}</div>
     <div class="flex flex-col gap-1.5">${m.passes.map(zeile).join('')}</div>
+    <div class="row justify-between gap-4 pt-2 border-t border-line">
+      <div class="min-w-0">
+        <div class="text-[13px]">Adobe DNG Converter: <b>${m.dng.found ? 'gefunden' : 'fehlt'}</b></div>
+        <div class="path">${m.dng.found ? esc(m.dng.path)
+          : m.dng.supported ? 'Er macht aus jedem Raw ein kleines Arbeitsbild mit Adobes Farben. Ohne ihn nimmt fotocull den eingebetteten Preview. Das erste Öffnen eines Ordners dauert mit ihm länger: er liest jedes Raw ganz.'
+          : 'Auf diesem System gibt es ihn nicht. Die Arbeitsbilder kommen aus den eingebetteten Previews; ein Pfad in den Einstellungen (Abschnitt dng) geht trotzdem.'}</div>
+      </div>
+      ${!m.dng.found && m.dng.supported ? '<button class="btn shrink-0" id="mDngSeite">Download-Seite öffnen</button>' : ''}
+    </div>
     <div class="muted">Insgesamt ${gb(m.total_mb)} Gewichte${rt === 'none' && m.mode === 'missing'
       ? ` und rund ${gb(m.plan.runtime_mb)} Pakete in <span class="path">~/.fotocull/runtime</span>` : ''}.
       Frei: ${gb(m.free_mb)}.${m.offline ? ' Offline: Die Installation braucht das Netz.' : ''}${
@@ -602,6 +598,8 @@ function modelleKarteHtml(m) {
 
 function bindeModelle() {
   $('#mInstall')?.addEventListener('click', () => installDialog());
+  $('#mDngSeite')?.addEventListener('click', () =>
+    api('/api/dng/download-page', {method:'POST'}, null).catch(e => toast(e.message)));
   $('#mAbbruch')?.addEventListener('click', () => fetch('/api/models/install', {method:'DELETE'}));
   $('#mEntfernen')?.addEventListener('click', async () => {
     if (!confirm('Die Laufzeit unter ~/.fotocull/runtime löschen? Die geladenen Gewichte bleiben.')) return;
@@ -739,7 +737,7 @@ function verschachtelt(nested) {
 
 async function renderOverview() {
   await refreshShoot();
-  const c = S.shoot.counts, backendRows = Object.entries(S.shoot.backends);
+  const c = S.shoot.counts;
   const cl = S.shoot.cluster || {max_seconds: 3, max_hamming: 8};
   const lokal = (S.shoot.cluster_local || []).length > 0;
   // Der Fortschritt gehoert zu der Stufe, die ihn ausloest - darum bekommt
@@ -796,8 +794,7 @@ async function renderOverview() {
     ${stage('shortlist', 'Vorauswahl',
         (c.picked ? `${c.picked} aus ${c.clusters} Serien gewählt${
                       c.open_groups ? ` · ${c.open_groups} Serien offen` : ''}`
-                  : `${c.open_groups} Serien mit mehreren Bildern warten`)
-        + (c.to_compare ? ` · ${c.to_compare} Bilder gingen ans Modell` : ''),
+                  : `${c.open_groups} Serien mit mehreren Bildern warten`),
         `<button class="btn" id="jShortlist" ${c.clusters ? '' : 'disabled'}>Vorauswahl</button>`)}
     ${stage('score', 'Bewerten', c.scored ? `${c.scored} von ${c.to_score} bewertet`
                                          : `${c.to_score} Bilder warten`,
@@ -816,14 +813,10 @@ async function renderOverview() {
 
     <div class="card p-4 mt-2 row justify-between gap-4">
       <div class="min-w-0">
-        <div class="text-[13px] font-semibold">Wer rechnet</div>
-        <div class="text-[13px] text-dim mt-0.5">${backendRows.length
-          ? `Vorauswahl und Bewerten: ${esc(BEWERTER[S.shoot.backend_choice] ||
-              (S.shoot.genre !== 'hochzeit' && S.shoot.backends.lokal
-                ? 'Lokale Messung, automatisch gewählt' : 'automatisch gewählt'))}`
-          + (S.shoot.genre !== 'hochzeit' && !S.shoot.backends.lokal && S.shoot.lokal_reason
-              ? ` · Lokale Messung nicht verfügbar: ${esc(S.shoot.lokal_reason)}` : '')
-          : 'Kein Bewerter gefunden. Claude auf diesem Rechner anmelden oder einen API-Schlüssel hinterlegen.'}</div>
+        <div class="text-[13px] font-semibold">Alles läuft auf diesem Rechner</div>
+        <div class="text-[13px] text-dim mt-0.5">Kein Netz, kein Konto. ${S.shoot.scoring_ready
+          ? 'Die Modelle haben gemessen.'
+          : esc(S.shoot.lokal_reason || '')}</div>
       </div>
       <button class="btn shrink-0" id="btnSettings2">Einstellungen</button>
     </div>
@@ -833,11 +826,7 @@ async function renderOverview() {
   $('#footer').innerHTML = '';
 
   $('#runs').innerHTML = S.shoot.runs.map(r =>
-    `${STUFE[r.stage] || r.stage} · ${BEWERTER[r.backend] || r.backend || '–'} · ${r.state} · ` +
-    `${r.done} von ${r.items} · ` +
-    (r.backend === 'claude-cli' ? 'keine Rechnung, über das Abo'
-     : ['fastvlm', 'lokal'].includes(r.backend) ? 'keine Rechnung, lokal gerechnet'
-     : `${(r.cost_usd||0).toFixed(3)} $`)
+    `${STUFE[r.stage] || r.stage} · ${esc(r.model || '–')} · ${r.state} · ${r.done} von ${r.items}`
   ).join('<br>');
 
   if (S.shoot.job) followJob(S.shoot.job.id);
@@ -886,8 +875,8 @@ function arbeitsweiseHtml() {
     <div class="min-w-0">
       <div class="text-[15px] font-medium">${offen ? 'Was für ein Shooting ist das?' : 'Arbeitsweise'}</div>
       <div class="text-[13px] text-dim">${offen
-        ? 'Hochzeit fragt Claude nach Gefühl und Moment. Portrait und Landschaft werten lokal, ohne Netz.'
-        : {hochzeit:'Claude bewertet, die Messung zählt mit.',
+        ? 'Hochzeit wertet Gefühl und Moment aus den Bildvektoren, Portrait und Landschaft Augen, Gesicht und Ästhetik. Alles lokal.'
+        : {hochzeit:'Gefühl und Moment aus den Bildvektoren, dazu die Messung.',
            portrait:'Wertung aus Augen, Gesicht und Ästhetik, ohne Netz.',
            landschaft:'Wertung aus Licht, Aufbau und Ästhetik, ohne Netz.'}[g]}</div>
     </div>
@@ -1028,9 +1017,7 @@ async function renderQuick() {
       </div>
 
       <div class="card p-5 flex flex-col gap-3.5">
-        <div class="kv"><span class="path">Bewerter</span>
-          <span class="text-[13px] text-ink">${esc(BEWERTER[S.shoot.backend_choice] || 'automatisch gewählt')}</span></div>
-        <div class="kv"><span class="path">Bilder ans Modell</span>
+        <div class="kv"><span class="path">Bilder</span>
           <span class="font-mono text-[13px] text-ink">${summe}</span></div>
       </div>
     </div>
@@ -1148,23 +1135,19 @@ function ergebnisSatz(stufe, r) {
     return `${r.modelled} Messungen`;
   if (stufe === 'cluster')
     return `${r.clusters} Serien aus ${r.images} Bildern`;
+  if (stufe === 'prepare')
+    return `${r.indexed} Arbeitsbilder · ${r.measured} auf Schärfe geprüft` +
+      (r.modelled ? ` · ${r.modelled} Messungen` : '');
   if (stufe === 'score')
-    return r.state === 'eingereicht'
-      ? `${r.pending} eingereicht. Das Ergebnis kommt später.`
-      : `${r.scored} von ${r.pending} bewertet` +
-        (r.errors?.length ? ` · ${r.errors.length} ohne Bewertung: ${gruende(r.errors)}` : '');
+    return `${r.scored} von ${r.pending} bewertet` +
+      (r.errors?.length ? ` · ${r.errors.length} ohne Bewertung: ${gruende(r.errors)}` : '');
   if (stufe === 'shortlist')
-    return `${r.picked} Bilder aus ${r.groups + (r.computed || 0)} Serien` +
-      (r.computed ? ` · ${r.computed} davon technisch entschieden` : '') +
-      (r.errors?.length ? ` · ${r.errors.length} Serien ohne Antwort: ${gruende(r.errors)}` : '');
+    return `${r.picked} Bilder aus ${r.groups} Serien`;
   if (stufe === 'select')
     return `${r.highlights} Highlights · ${r.full} in der Vollauswahl`;
   if (stufe === 'quick')
-    return r.state === 'eingereicht'
-      ? `${r.pending} eingereicht. Das Ergebnis kommt später.`
-      : `${r.full} von ${r.images} ausgewählt` +
-        (r.excluded ? ` · ${r.excluded} mit Kindern ausgeschlossen` : '') +
-        (r.errors?.length ? ` · ${r.errors.length} ohne Bewertung: ${gruende(r.errors)}` : '');
+    return `${r.full} von ${r.images} ausgewählt` +
+      (r.excluded ? ` · ${r.excluded} mit Kindern ausgeschlossen` : '');
   return Object.entries(r).map(([k,v]) => `${k}: ${v}`).join(' · ').slice(0, 180);
 }
 
@@ -1413,6 +1396,7 @@ async function renderSingle() {
           ['ok','nopreview'].includes(full.verdict) ? kv('Technik', VERDIKT[full.verdict]) : ''}
         ${kv('Schärfe', mess(full.labels.sharpness, full.sharpness, 0))}
         ${kv('Belichtung', mess(full.labels.exposure, full.exposure, 2))}
+        ${kv('Arbeitsbild', {embedded:'eingebettet', rendered:'aus dem Raw gerechnet'}[full.preview_source] ?? '–')}
         ${kv('Gesichter', full.face_count ?? '–')}
         ${kv('Augen', mess(full.labels.eyes, full.face_quality, 2))}
       </div>
@@ -1450,6 +1434,7 @@ function messungHtml(full, kv) {
     ${kv('Motivschärfe', full.subject_sharpness == null ? '–'
         : `<span title="Laplacian-Varianz im Motiv">${Math.round(full.subject_sharpness)}</span>`)}
     ${kv('Qualität', full.quality == null ? '–' : `${zahl(full.quality)} von 5`)}
+    ${full.min_age == null ? '' : kv('Jüngstes Gesicht', `${full.min_age} Jahre`)}
   </div>`;
 }
 

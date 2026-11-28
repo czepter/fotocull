@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import platform
 import queue
 import shutil
 import sqlite3
@@ -25,7 +26,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (backends, cluster, config, db, export, index, installer, measure, runtime,
+from . import (cluster, config, dng, db, export, index, installer, measure, runtime,
                score, select, shortlist, technical, wertung)
 from .measure import weights
 
@@ -44,10 +45,9 @@ def migrate_recent() -> None:
 
 # Die Stufen heissen in der Oberflaeche anders als im Code. Der Server braucht
 # die Namen nur fuer Fehlermeldungen, die der Nutzer liest.
-STUFEN = {"scan": "Einlesen", "cluster": "Serien", "shortlist": "Vorauswahl",
-          "score": "Bewerten",
-          "collect": "Einsammeln", "select": "Auswählen", "export": "Exportieren",
-          "quick": "Schnellauswahl"}
+STUFEN = {"scan": "Einlesen", "prepare": "Arbeitsbilder", "measure": "Messen",
+          "cluster": "Serien", "shortlist": "Vorauswahl", "score": "Bewerten",
+          "select": "Auswählen", "export": "Exportieren", "quick": "Schnellauswahl"}
 
 
 # ------------------------------------------------------------------ Zustand
@@ -542,11 +542,8 @@ def api_config(shoot: str | None = Query(None)) -> dict:
         # welche Stufe kann (sonst bietet die Oberflaeche `lokal` fuer die Auswahl an).
         "formula": ("gemessen" if offen and offen.cfg["shoot"]["genre"] == "hochzeit"
                     and gemessen else "klassisch"),
-        "stage_backends": {k: list(v) for k, v in backends.STAGE_BACKENDS.items()},
         "paths": {"global": str(config.USER_CONFIG), "shoot": str(lokal) if lokal else None},
-        "backends": backends.available(gemessen),
-        "backend_names": {k: v for k, v in backends.NAMEN.items()},
-        "local_models": backends.local_models(),
+        "scoring_ready": gemessen,
         "shoot": offen.key if offen else None,
     }
 
@@ -589,15 +586,6 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
                  SELECT c.id FROM cluster c JOIN cluster_member m ON m.cluster_id = c.id
                  GROUP BY c.id HAVING COUNT(*) > 1
                     AND SUM(CASE WHEN m.pick_rank IS NOT NULL THEN 1 ELSE 0 END) = 0)""").fetchone()[0],
-        # Was die Vorauswahl bei den aktuellen Einstellungen kosten wuerde,
-        # gemessen in Bildern: das ist die Zahl, die den Preis treibt.
-        "to_compare": con.execute(
-            """SELECT COALESCE(SUM(MIN(n, ?)), 0) FROM (
-                 SELECT COUNT(*) n, SUM(CASE WHEN m.pick_rank IS NOT NULL THEN 1 ELSE 0 END) p
-                 FROM cluster c JOIN cluster_member m ON m.cluster_id = c.id GROUP BY c.id)
-               WHERE p = 0 AND n >= ?""",
-            (int(shoot.cfg["shortlist"]["max_candidates"]),
-             max(2, int(shoot.cfg["shortlist"].get("min_group", 2))))).fetchone()[0],
         "scored": con.execute("SELECT COUNT(*) FROM score").fetchone()[0],
         "measured": con.execute("SELECT COUNT(*) FROM measure").fetchone()[0],
         "model_measured": wertung.model_measured(con),
@@ -632,10 +620,9 @@ def api_shoot(shoot: Shoot = Depends(current)) -> dict:
         "disk_phases": disk_phases(shoot.path, shoot.cfg),
         "mode": read_mode(shoot.path),
         "offline": shoot.cfg.get("offline", False),
-        "backends": backends.available(counts["model_measured"]),
-        # Warum `lokal` fehlt, in Worten (leer, wenn es angeboten wird).
+        # Ob die Wertung ueberhaupt rechnen kann, und wenn nicht, warum (in Worten).
+        "scoring_ready": counts["model_measured"],
         "lokal_reason": None if counts["model_measured"] else wertung.LOKAL_REASON,
-        "backend_choice": shoot.cfg["score"]["backend"],
         "genre": shoot.cfg["shoot"]["genre"],
         # Steht die Arbeitsweise in <shoot>/fotocull.toml? Wenn nicht, fragt die
         # Oberflaeche beim Oeffnen.
@@ -754,7 +741,7 @@ def api_image(image_id: int, shoot: Shoot = Depends(current)) -> dict:
     row = con.execute(
         """SELECT i.*, d.tier, d.source, d.rank, s.emotion, s.moment, s.composition,
                   s.role, s.tags, t.*,
-                  me.faces, me.face_ratio, me.eyes_closed, me.main_eyes_closed,
+                  i.preview_source, me.min_age, me.faces, me.face_ratio, me.eyes_closed, me.main_eyes_closed,
                   me.eye_sharpness, me.face_iqa, me.subject_sharpness, me.subject_ratio,
                   me.aesthetic, me.quality, me.composition AS composition_measure,
                   me.dynamic_range, me.contrast, me.score AS measure_score
@@ -952,19 +939,19 @@ def api_export(body: ExportBody, shoot: Shoot = Depends(current)) -> dict:
 # gebracht (Zahl, Text, Ja/Nein).
 GRENZEN: dict[str, dict[str, tuple]] = {
     "cluster": {"max_seconds": (float, 0.0, 60.0), "max_hamming": (int, 1, 32),
+                "scene_seconds": (float, 0.0, 600.0), "min_cosine": (float, 0.5, 1.0),
                 "weight_face_quality": (float, 0.0, 1.0),
                 "weight_sharpness": (float, 0.0, 1.0),
                 "weight_face_count": (float, 0.0, 1.0)},
-    "shortlist": {"max_picks": (int, 1, 10), "max_candidates": (int, 2, 40),
-                  "min_group": (int, 2, 20),
-                  "preview_px": (int, 200, 2000), "workers": (int, 1, 16)},
-    "score": {"preview_px": (int, 200, 2000), "cli_workers": (int, 1, 16),
-              "cli_timeout": (int, 10, 900), "cli_batch": (int, 1, 20),
-              "local_max_tokens": (int, 40, 1000)},
+    "shortlist": {"max_picks": (int, 1, 10), "distinct_cosine": (float, 0.5, 1.0)},
     "select": {"candidates": (int, 10, 500), "role_floor": (float, 0.0, 2.0),
+               "mmr_lambda": (float, 0.0, 1.0),
                "weight_emotion": (float, 0.0, 1.0), "weight_moment": (float, 0.0, 1.0),
                "weight_composition": (float, 0.0, 1.0),
                "weight_technical": (float, 0.0, 1.0)},
+    "dng": {"side_px": (int, 800, 4000), "batch": (int, 1, 200)},
+    "scenes": {"gap_minutes": (float, 1.0, 600.0), "adaptive_k": (float, 1.0, 50.0),
+               "max_scene_size": (int, 5, 500)},
     "technical": {"sharpness_soft": (float, 1.0, 5000.0),
                   "exposure_dark": (float, 0.0, 1.0), "exposure_bright": (float, 0.0, 1.0),
                   "clipping_max": (float, 0.0, 1.0), "face_quality_eyes": (float, 0.0, 1.0)},
@@ -972,7 +959,7 @@ GRENZEN: dict[str, dict[str, tuple]] = {
 
 # Was die Einstellungsseite anfassen darf. Alles andere bleibt der Datei
 # vorbehalten - `index` etwa aendert man nicht zwischen zwei Klicks.
-TABELLEN = ("shortlist", "score", "select", "cluster", "technical", "gewichte")
+TABELLEN = ("shortlist", "select", "scenes", "cluster", "dng", "technical", "gewichte")
 
 # "gewichte" ist die Hochzeitsformel der Stufe 4 mit Messung. Sie steht in der
 # Konfiguration unter [genre.hochzeit.weights], die Einstellungsseite kennt sie
@@ -1004,15 +991,9 @@ def _wert(table: str, key: str, roh):
             raise HTTPException(400, f"{key}: keine Zahl") from None
     if isinstance(vorgabe, bool):
         return bool(roh)
-    if key == "backend":
-        erlaubt = backends.STAGE_BACKENDS.get(table, backends.STAGE_BACKENDS["score"])
-        if roh not in erlaubt:
-            raise HTTPException(
-                400, f"{roh}: kann die Stufe {table} nicht. Möglich sind {', '.join(erlaubt)}")
-        return roh
     if isinstance(vorgabe, str):
         text = str(roh).strip()
-        if not text:
+        if not text and key != "converter":          # leer = der uebliche Ort
             raise HTTPException(400, f"{key}: leer")
         return text
     raise HTTPException(400, f"{key} laesst sich hier nicht setzen")
@@ -1077,29 +1058,38 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
             images, groups = cluster.run(con, cfg)
             job.result = {"indexed": total, "measured": measured, "modelled": modelled,
                           "images": images, "clusters": groups}
-        elif job.stage == "quick":
-            # Der Schnellweg fuer fertig sortierte Reportagen: kein Clustern,
-            # keine Vorauswahl, keine Schaerfemessung. Was der Fotograf schon
-            # aussortiert hat, muss fotocull nicht noch einmal aussortieren.
+        elif job.stage == "prepare":
+            # Beim Oeffnen eines Ordners: Arbeitsbilder (Stufe 0), Technik, und - wenn die
+            # Modelle da sind - die Messung. Ohne Gruppieren: dessen Regler bleiben beim
+            # Benutzer. Idempotent, ein zweiter Lauf kostet nur, was neu ist.
             total, notes = index.run(shoot.path, con, cfg, job.progress)
             job.notes += [f"{n.rel_path}: {n.reason}" for n in notes]
+            measured, tnotes = technical.run(shoot.path, con, cfg, job.progress)
+            job.notes += tnotes
+            modelled = 0
+            if measure.is_enabled(cfg):
+                modelled, mnotes = measure.run(shoot.path, con, cfg, job.progress)
+                job.notes += mnotes
+            job.result = {"indexed": total, "measured": measured, "modelled": modelled}
+        elif job.stage == "quick":
+            # Der Schnellweg fuer fertig sortierte Reportagen, lokal: einlesen,
+            # messen, bewerten (Zero-Shot), waehlen. Kein Gruppieren und keine
+            # Vorauswahl: was der Fotograf schon aussortiert hat, muss fotocull
+            # nicht noch einmal aussortieren.
+            total, notes = index.run(shoot.path, con, cfg, job.progress)
+            job.notes += [f"{n.rel_path}: {n.reason}" for n in notes]
+            modelled = 0
+            if measure.is_enabled(cfg):
+                modelled, mnotes = measure.run(shoot.path, con, cfg, job.progress)
+                job.notes += mnotes
             bilder = cluster.singles(con)
-            scored = score.run(shoot.path, con, cfg, params.get("backend"), job.progress)
-            if scored.get("state") == "eingereicht":
-                # Gesammelte Cloud-Bewertung: das Ergebnis kommt spaeter. Ohne
-                # Bewertungen waere die Auswahl leer, also hier Schluss.
-                job.result = {"indexed": total, "images": bilder,
-                              "pending": scored["pending"], "state": "eingereicht"}
-                job.state = "fertig"
-                return
+            scored = score.run(shoot.path, con, cfg, job.progress)
             gewaehlt = select.run(shoot.path, con, cfg, 0,
                                   int(params.get("target", 0)),
-                                  params.get("backend"),
                                   params.get("targets") or None,
                                   bool(params.get("exclude_minors")))
-            job.result = {"indexed": total, "images": bilder,
+            job.result = {"indexed": total, "images": bilder, "modelled": modelled,
                           "scored": scored.get("scored", 0),
-                          "errors": scored.get("errors", []),
                           "excluded": gewaehlt["excluded"],
                           "full": gewaehlt["full"]}
         elif job.stage == "measure":
@@ -1117,16 +1107,13 @@ def _run_job(job: Job, shoot: Shoot, params: dict) -> None:
             images, groups = cluster.run(con, cfg)
             job.result = {"images": images, "clusters": groups}
         elif job.stage == "shortlist":
-            job.result = shortlist.run(shoot.path, con, cfg, params.get("backend"), job.progress)
+            job.result = shortlist.run(shoot.path, con, cfg, None, job.progress)
         elif job.stage == "score":
-            job.result = score.run(shoot.path, con, cfg, params.get("backend"), job.progress)
-        elif job.stage == "collect":
-            job.result = score.collect_batch(shoot.path, con, cfg, int(params["run_id"]))
+            job.result = score.run(shoot.path, con, cfg, job.progress)
         elif job.stage == "select":
             job.result = select.run(shoot.path, con, cfg,
                                     int(params.get("highlights", 30)),
-                                    int(params.get("full", 550)),
-                                    params.get("backend"))
+                                    int(params.get("full", 550)))
         else:
             raise ValueError(f"Unbekannte Stufe: {job.stage}")
         job.state = "fertig"
@@ -1281,6 +1268,12 @@ def api_models() -> dict:
         "offline": bool(cfg.get("offline")),
         "uv_ok": bool(runtime.find_uv() or runtime.uv_target() in runtime.UV_SHA256),
         "busy": measure.busy(),
+        # Adobe DNG Converter: macht die Arbeitsbilder (siehe dng.py). Auf Linux gibt es ihn nicht.
+        "dng": {"found": dng.converter_path(cfg) is not None,
+                "path": str(dng.converter_path(cfg) or ""),
+                "supported": platform.system() in ("Darwin", "Windows") or bool(
+                    (cfg.get("dng") or {}).get("converter")),
+                "url": dng.DOWNLOAD_PAGE},
         "install": inst.payload() if inst else None,
         "installed": measure.mode() != "missing" and all(r["cached"] for r in rows),
     }
@@ -1343,6 +1336,16 @@ def api_models_install_cancel() -> dict:
         raise HTTPException(404, "Es läuft keine Installation.")
     inst.cancel.set()
     return {"ok": True}
+
+
+@app.post("/api/dng/download-page")
+def api_dng_download_page() -> dict:
+    """Adobes Seite zum DNG Converter im Browser oeffnen. fotocull laedt Adobes Installer
+    nicht selbst: er braucht Administratorrechte und Adobes Bedingungen."""
+    import webbrowser
+
+    opened = webbrowser.open(dng.DOWNLOAD_PAGE)
+    return {"opened": bool(opened), "url": dng.DOWNLOAD_PAGE}
 
 
 @app.delete("/api/models/runtime")
