@@ -140,15 +140,24 @@ def test_ohne_jede_messung_verweigert_der_filter_den_lauf(shoot: Path, monkeypat
     con.close()
 
 
-def test_alter_aus_der_gesichtsmessung_schliesst_aus_auch_ohne_bewertung(shoot: Path, monkeypatch, tmp_path):
+def test_gesichtsmessung_allein_ist_keine_antwort_der_filter_bleibt_zu(shoot: Path, monkeypatch, tmp_path):
     cfg, con = _shoot_mit_bewertung(shoot, monkeypatch, tmp_path)
     ids = [r[0] for r in con.execute("SELECT id FROM image ORDER BY id")]
-    for i in ids:                       # nur Gesichtsmessung, keine Bewertung
-        con.execute("INSERT INTO measure (image_id, faces, min_age, passes) VALUES (?, 1, ?, '{}')",
+    for i in ids:                       # nur Gesichtsmessung (Alter 40), keine Bewertung
+        con.execute("INSERT INTO measure (image_id, faces, min_age, passes) VALUES (?, 3, ?, '{}')",
                     (i, 9 if i == ids[0] else 40))
     con.commit()
+    # Das Altersmodell uebersieht Kinder: ohne Zero-Shot-Antwort weiss man nichts. Die
+    # Verweigerung benutzt denselben Begriff wie der Filter.
+    with pytest.raises(ValueError, match="bewertet"):
+        select.run(shoot, con, cfg, highlights=0, full=4, exclude_minors=True)
+    assert not select.minors_known({"minors": None, "faces": 3, "min_age": 22})
+    # Ist ein Bild bewertet (minors gesetzt), bleibt es; die unbewerteten fallen aus.
+    con.execute("INSERT INTO score (image_id, emotion, moment, composition, role, tags, minors, model) "
+                "VALUES (?, 5, 5, 5, 'anchor', '[]', 0, 'x')", (ids[1],))
+    con.commit()
     select.run(shoot, con, cfg, highlights=0, full=4, exclude_minors=True)
-    assert ids[0] not in _gewaehlt(con) and set(ids[1:4]) <= _gewaehlt(con)
+    assert _gewaehlt(con) == {ids[1]}
     con.close()
 
 
@@ -169,7 +178,10 @@ def test_unbekannt_zaehlt_als_kind_und_ein_alter_unter_18_schlaegt_eine_verneine
     gewaehlt = _gewaehlt(con)
     assert ids[1] in gewaehlt and ids[0] not in gewaehlt and ids[2] not in gewaehlt
     assert select.shows_minors({"minors": 0, "min_age": 17}) and not select.shows_minors({"minors": 0, "min_age": 18})
-    assert select.shows_minors({}) and not select.shows_minors({"faces": 0})
+    assert select.shows_minors({}) and select.shows_minors({"faces": 0})
+    # Das Alter allein genuegt nicht: ohne Zero-Shot-Antwort bleibt das Bild ausgeschlossen.
+    assert select.shows_minors({"minors": None, "faces": 3, "min_age": 22})
+    assert not select.shows_minors({"minors": 0, "faces": 3, "min_age": 22})
     con.close()
 
 

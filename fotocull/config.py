@@ -59,7 +59,7 @@ DEFAULTS: dict[str, Any] = {
     # Stufe 3 - Zero-Shot ueber die Vektoren (zeroshot.py).
     "zeroshot": {
         "tag_threshold": 0.0003,     # Sigmoid-Wahrscheinlichkeit, ab der ein Tag gilt; SigLIP-2-Wahrscheinlichkeiten sind winzig (siehe Spezifikation, Abschnitt Abstimmung)
-        "child_threshold": 0.0006,   # Zweifel neigt zu 'Kind': bewusst niedrig, Rueckruf vor Genauigkeit
+        "child_threshold": 0.0002,   # Zweifel neigt zu 'Kind': bewusst niedrig, Rueckruf vor Genauigkeit
         "min_age": 18,               # ein Gesicht darunter setzt minors
         "role_margin": 1.0,          # Abstand der Logits von 'weit' und 'Detail' fuer die Rolle
         "bracket_cosine": 0.90,      # dasselbe Motiv, fuer die Rolle 'Klammer'

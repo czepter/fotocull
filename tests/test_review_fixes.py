@@ -296,7 +296,8 @@ def test_offline_aus_der_konfiguration_erreicht_die_durchgaenge(tmp_path):
     cfg["offline"] = True
     assert measure._make(measure.Embedding, tmp_path, cfg)._offline is True
     cfg["offline"] = False
-    assert measure._make(measure.Embedding, tmp_path, cfg)._offline is False
+    # Die Option ist aus; geladen wird trotzdem nur lokal (ausser im Download, siehe test_offline_load).
+    assert measure._make(measure.Embedding, tmp_path, cfg).options["offline"] is False
 
 
 # 8 ---------------------------- Neu gruppieren behaelt die Vorauswahl
@@ -366,7 +367,7 @@ def test_messen_job_gruppiert_neu_wenn_es_serien_gibt(previews, monkeypatch):
 def test_transformers_untergrenze_kennt_dtype():
     import pathlib
     text = (pathlib.Path(__file__).parent.parent / "pyproject.toml").read_text("utf-8")
-    assert '"transformers>=4.56"' in text            # ab 4.56 heisst es dtype=
+    assert '"transformers>=5.2"' in text             # 5.2 ist die erste mit Qwen3_5 (dtype= gibt es seit 4.56)
 
 
 # 11 ------------------------ Regler passen zur geltenden Formel

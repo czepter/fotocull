@@ -34,9 +34,11 @@ def role_of(row: dict) -> str:
 
 
 def minors_known(row: dict) -> bool:
-    """Weiss die Auswahl etwas ueber Kinder in diesem Bild? Ja, wenn es eine Bewertung mit
-    Antwort gibt (``score.minors``) oder eine Gesichtsmessung (``measure.faces``)."""
-    return row.get("minors") is not None or row.get("faces") is not None
+    """Weiss die Auswahl etwas ueber Kinder in diesem Bild? Nur, wenn der Zero-Shot gelaufen ist
+    und geantwortet hat (``score.minors``). Eine Gesichtsmessung allein zaehlt nicht: das
+    Altersmodell hat an Hochzeitsbildern alle beschrifteten Kinder uebersehen (juengstes
+    Gesicht 22 bis 37 Jahre), 'Gesicht gemessen, kein Kind erkannt' ist also keine Antwort."""
+    return row.get("minors") is not None
 
 
 def shows_minors(row: dict, cfg: dict | None = None) -> bool:
@@ -44,9 +46,8 @@ def shows_minors(row: dict, cfg: dict | None = None) -> bool:
 
     ``minors = score.minors ODER measure.min_age < 18``. Das Alter kommt aus dem Modell
     ``genderage`` (Stufe 1b), ``score.minors`` aus dem Zero-Shot (Stufe 3), der das Alter und
-    einen Kind-Prompt verbindet. Weiss man von einem Bild weder das eine noch das andere
-    (weder bewertet noch auf Gesichter gemessen), gilt es als *unbekannt* und damit als
-    wahr: ein Bild zu viel aus der Auswahl kostet wenig, ein Kind in einer Auswahl, die
+    einen Kind-Prompt verbindet. Ein Bild ohne ``score.minors`` (der Zero-Shot ist nicht
+    gelaufen) gilt als *unbekannt* und damit als wahr, auch mit gemessenem Alter: ein Bild zu viel aus der Auswahl kostet wenig, ein Kind in einer Auswahl, die
     keins zeigen soll, viel (die alte Kostenasymmetrie)."""
     limit = int(((cfg or {}).get("zeroshot") or {}).get("min_age", 18))
     if row.get("minors"):
@@ -493,9 +494,8 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, highlights: int, full: 
     genre = wertung.genre_of(cfg)
     if exclude_minors and not any(minors_known(r) for r in rows):
         # Sonst schloesse der Lauf stumm alles aus (alles "unbekannt") oder nichts.
-        raise ValueError("Kinder ausschließen braucht die Modelle: noch nichts ist auf "
-                         "Gesichter gemessen oder bewertet (Einstellungen › Lokale Modelle, "
-                         "dann messen und bewerten).")
+        raise ValueError("Kinder ausschließen braucht die Modelle: noch kein Bild ist "
+                         "bewertet (Einstellungen › Lokale Modelle, dann messen und bewerten).")
 
     # Ausgeschlossene Bilder fallen nur aus der Wahl, nicht aus dem Shooting:
     # sie bleiben in ``rows`` und bekommen unten die Stufe 'out'. In der

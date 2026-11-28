@@ -235,14 +235,14 @@ Textmodell lädt also nur beim ersten Mal. Kein weiterer Bilddurchlauf.
   Kontrast zwischen Bildern ist gut, die absolute Höhe nicht); Schwellen wie 0,35 schlagen nie an.
   **Abstimmung** an 63 Wikimedia-Commons-Bildern von Hand beschriftet (frei lizenziert, nicht
   im Repository), Vorher (0,35) / Nachher: Tags micro Genauigkeit – / 0,58, Rückruf 0,02 / 0,61;
-  Rolle 0,74 / 0,75; Minderjährige Rückruf 2/6 / 6/6 (zwei Fehlalarme in 57). Grenzen: kleine
+  Rolle 0,74 / 0,75; Minderjährige Rückruf 2/6 / 6/6 (bei der Schwelle 0,0002 vier Fehlalarme in 57). Die Gesichtsmessung (`min_age`) fand in dieser Stichprobe **keines** der sechs Kinder (jüngstes Gesicht 22 bis 37 Jahre); der Rückruf kommt allein vom Prompt „Kind“. Das schwächste richtig erkannte Kind lag bei 0,00075, die Schwelle 0,0002 hält rund 1,3 Logits Abstand (eine erste Schwelle 0,0006 lag nur knapp darunter und war an denselben 63 Bildern gewählt; sie ist bewusst weiter gesenkt, mit zwei Fehlalarmen mehr als Preis). Bei anderer Kamera und anderem Licht kann der Abstand schrumpfen. Grenzen: kleine
   Stichprobe, nicht unsere Kamera, Auswahl der Commons-Kategorien verzerrt (viele Orte, Ringe,
   Torten, Kinder), Beschriftung aus Titel und Kategorie, tears/laughter/speech kommen nicht
   vor. Tags sind Vorschläge zum Suchen; der Wert gilt als Größenordnung, nicht als Messung der
   Kamera des Nutzers.
 - **Minderjährige**: ODER aus zwei Signalen. (1) Das jüngste erkannte Gesicht ist unter
   `zeroshot.min_age` (18), Alter aus dem Modell `genderage` (`measure.min_age`). (2) Der beste
-  Prompt „Kind“ erreicht `zeroshot.child_threshold` (0,0006, bewusst niedrig, **eine** Schwelle),
+  Prompt „Kind“ erreicht `zeroshot.child_threshold` (0,0002, bewusst niedrig, **eine** Schwelle, Rückruf vor Genauigkeit),
   auch wenn Gesichter erkannt wurden und alle erwachsen wirken: ein Kind mit zu kleinem Gesicht
   darf ein Erwachsenengesicht daneben nicht übertönen. Die Prompts „nur Erwachsene“ und „keine
   Menschen“ gehen nicht ein. Im Zweifel wahr: die alte Kostenasymmetrie.
