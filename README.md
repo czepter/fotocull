@@ -66,6 +66,12 @@ Shooting-Ordner**, und sind jederzeit neu zu erzeugen.
   und DNG. Danach ist alles Zwischengespeichertes; ein zweiter Lauf wandelt nur, was neu
   oder geändert ist. Wie lange es je Datei dauert, ist hier nicht gemessen (kein Converter
   auf Linux).
+- **Fehlgeschlagene Wandlungen** werden je Raw vermerkt und nicht bei jedem Scan neu versucht;
+  **„Erneut versuchen“** in der Oberfläche (Kommandozeile: `fotocull scan <shoot> --retry-dng`)
+  versucht sie noch einmal, ein neuer Stand des Converters ebenfalls. Fertige Arbeitsbilder
+  bleiben dabei gültig: nur eine andere DNG-Version oder `dng.side_px` wandelt alles neu.
+  Bricht der Converter selbst ab (Absturz, nichts erzeugt, Platte voll), steht eine Anmerkung
+  „Converter-Abbruch“ da und es wird **nichts** je Raw vermerkt; der nächste Lauf versucht es wieder.
 - **Ohne Converter** nimmt fotocull den eingebetteten Preview des Raws, mit Anmerkung.
   Ist der Converter später da, wertet der nächste Lauf diese Bilder auf und misst sie neu;
   Entscheidungen von Hand bleiben.
@@ -150,8 +156,20 @@ wie SigLIP selbst, mit Sigmoid und `logit_scale`/`logit_bias`. Daraus entstehen 
 und **Moment** (Kontrast gegen Neutral, im Shooting auf 0–10 gerankt; ohne Gesicht ist das
 Gefühl 0), die **Rolle** (Establisher, Anker, Detail, Klammer, mit den Messwerten
 verknüpft), bis zu drei **Tags** und **Kinder**: das Alter jedes Gesichts aus dem Modell
-`genderage`, ein Zero-Shot-Prompt als zweites Signal, wenn das Kind wegschaut; im Zweifel
-„Kind“.
+`genderage` und der Zero-Shot-Prompt „Kind“, **immer beide** und mit ODER verknüpft (das
+Altersmodell übersieht Kinder; der Prompt gilt auch, wenn ein erwachsenes Gesicht im Bild ist);
+im Zweifel „Kind“. „Kinder ausschließen“ lässt nur Bilder zu, deren Bewertung geantwortet hat:
+ein Bild ohne Bewertung gilt als Kind, auch mit gemessenem Alter.
+
+**Wann eine Bewertung veraltet ist.** Sie speichert ihre Grundlage und wird neu gerechnet,
+sobald sich eine Eingabe ändert: das Modell oder der Wortlaut der Prompts, die Schwellen im
+Abschnitt `[zeroshot]`, die Gesichtsmessung (Anzahl, Alter, Anteil), der Bildvektor, was die
+Rolle bestimmt (Motivanteil, Bildaufbau), was die Klammer bestimmt (Serie, Phase, die
+gesichtslosen Bilder derselben Phase) und, falls an, die Antwort von `vlm_tags`. Ein zweiter
+Lauf ohne Änderung bewertet nichts neu. **„Neu bewerten“** in der Oberfläche (Kommandozeile:
+`fotocull score <shoot> --neu`) rechnet alles neu und ersetzt die alten Bewertungen erst am
+Ende; bricht man ab, bleiben sie. Entscheidungen von Hand bleiben immer. Bilder ohne Bildvektor
+warten nicht, sondern stehen als „ohne Embedding“ auf der Karte: erst messen.
 
 Mit den Vektoren kommen zwei Dinge in die Oberfläche: das Suchfeld
 (`GET /api/search?q=ringtausch`) und „Ähnliche“ (`GET /api/images/{id}/similar`)
@@ -159,7 +177,7 @@ im Einzelbild. Das Textmodell bleibt nach der ersten Suche geladen.
 
 ### Optional: Bildbeschreibung (`vlm_tags`)
 
-Ein kleines Sprachmodell (Qwen3.5-2B, Apache-2.0, rund 4,6 GB) kann jedes Arbeitsbild lesen und
+Ein kleines Sprachmodell (Qwen3.5-2B, Apache-2.0, rund 4,6 GB Gewichte, im Speicher rund 5 GB mit bfloat16 und rund 9 GB in float32; nur für Hochzeiten) kann jedes Arbeitsbild lesen und
 Tags, Rolle und Minderjährige selbst benennen. Es ist **aus**, bis du es in den Einstellungen
 unter „Lokale Modelle“ als Zusatz installierst (die Installation schaltet es ein, ein Knopf
 schaltet es wieder aus; Konfiguration `measure.vlm_tags`). Seine Tags und seine Rolle gehen den
