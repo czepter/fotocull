@@ -1,23 +1,32 @@
-# fotocull — Lokale Modelle aus Facet
+# fotocull — Lokal, wie Facet
 
-Stand: 2026-11-28
+Stand: 2026-11-28 (zweite Fassung)
 
-## 1. Zweck
+Diese Fassung ersetzt den Teil des Entwurfs vom 2026-08-30, der die Bewertung und
+Auswahl über Claude beschreibt (Stufen 3, 4 und die Vorauswahl 2.5). Der Rest
+dieses Entwurfs (Index, Preview, XMP-Export, Oberfläche) gilt weiter.
 
-fotocull bewertet heute in Stufe 3 über Claude (API oder Abo) oder grob über
-FastVLM. Alles, was sich ohne Sprachmodell messen lässt — Ästhetik, Bildaufbau,
-technische Qualität, offene Augen, Schärfe auf dem Motiv, Ähnlichkeit — misst
-es nur mit Laplacian, Median und pHash.
+## 1. Zweck und Entscheidung
 
-Facet (MIT, github.com/czepter/facet, Fork von ncoevoet/facet) hat dafür
-erprobte Modelle. Dieses Dokument legt fest, welche davon fotocull übernimmt,
-wie sie ohne Docker auf einem Mac mit Apple Silicon (und jedem anderen Rechner)
-laufen, und wie aus einer Hochzeitsvorauswahl drei Arbeitsweisen werden:
-**Hochzeit, Portrait, Landschaft**.
+fotocull arbeitet **ganz lokal**, wie Facet (MIT, github.com/czepter/facet, Fork von
+ncoevoet/facet): kein Claude, kein API-Schlüssel, kein Abo, kein FastVLM. Nach der
+Installation der Modelle braucht fotocull **kein Netz** mehr. `--offline` sperrt
+nur noch die Installation und die Downloads.
 
-Übernommen wird Code, nicht Facet als Ganzes: kein Angular, keine
-Facet-Datenbank, kein Docker, keine Benutzerverwaltung. fotocull bleibt
-eine Pipeline mit Stufen und einer Datei Oberfläche.
+Bewertet wird in drei Schichten, die alle auf dem Preview laufen:
+
+1. **Messung** (Stufe 1b): Modelle messen, was Laplacian und pHash nicht sehen
+   (Ästhetik, Bildaufbau, Qualität, Augen, Gesichter und ihr Alter, Motivschärfe)
+   und schreiben einen SigLIP-2-Vektor je Bild.
+2. **Zero-Shot über die Vektoren** (Stufe 3): Texte werden einmal eingebettet und
+   gegen die schon vorhandenen Bildvektoren gehalten. Daraus entstehen Emotion,
+   Moment, Rolle, Tags und ein zweites Signal für Kinder. Kein weiterer Bilddurchlauf.
+3. **Auswahl** (Stufe 4): Szenen aus Aufnahmezeiten, Quoten je Phase, MMR über die
+   Vektoren. Alles Rechnung im Code, nachvollziehbar.
+
+Drei Arbeitsweisen: **Hochzeit, Portrait, Landschaft**. Übernommen wird Code, nicht
+Facet als Ganzes: kein Angular, keine Facet-Datenbank, kein Docker, keine
+Benutzerverwaltung.
 
 ## 2. Warum Python und nicht Rust
 
@@ -46,229 +55,199 @@ ein Test es merkt. Der Gewinn auf dem M3 liegt woanders:
 - **Messen statt schätzen:** `fotocull bench <shoot>` misst je Durchgang
   Millisekunden pro Bild auf dem Rechner, auf dem es läuft.
 
-## 3. Was aus Facet kommt
+## 3. Pixelquelle: vorgerenderte Sidecars statt Raw
 
-| Durchgang | Modell | Rechenwerk Mac | Ergebnis | Lizenz der Gewichte |
+Facet entwickelt volle Raws. fotocull **dekodiert nie Sensordaten**: die Modelle
+und die Oberfläche sehen einen fertig gerenderten JPEG-Preview.
+
+**Paarung.** Ein Raw (ARW, CR2, CR3) und eine Datei gleichen Namens (ohne
+Beachtung der Groß-/Kleinschreibung) mit der Endung `.JPG`, `.JPEG`, `.HEIC` oder
+`.DNG` im selben Ordner, oder in einem der Ordner aus `index.sidecar_folders`
+(Namen relativ, gesucht neben dem Ordner des Raws und unterhalb der Shooting-
+Wurzel; Vorgabe leer = nur derselbe Ordner), sind **ein Bild**. Das Raw ist der
+Master: `rel_path`, Entscheidungen und XMP bleiben am Raw. Ein DNG ohne Raw-Partner
+bleibt ein Master, ebenso ein Shooting nur aus JPEGs. Gepaart wird in beide
+Richtungen.
+
+**Quelle des Previews**, in dieser Reihenfolge: JPEG/HEIC-Sidecar, dann der
+eingebettete Preview eines DNG-Sidecars (das größte JPEG darin), dann der
+eingebettete Preview des Raws. Der Cache bekommt jedes Bild auf eine lange Kante von
+`index.preview_px` (2048) skaliert und nach EXIF gedreht; Sonys 1616-px-Previews
+bleiben, wie sie sind. `image.preview_source` hält die Quelle fest
+(`sidecar-jpeg`, `sidecar-dng`, `embedded`), `image.sidecar_path` den Pfad. Eine
+neu hinzugekommene oder geänderte Sidecar-Datei (mtime, Größe) lässt beim nächsten
+Einlesen den Preview neu entstehen und verwirft Messung und Vektor dieses Bildes.
+HEIC braucht das optionale pillow-heif; ohne es wird die Datei mit Anmerkung
+übergangen.
+
+## 4. Was aus Facet kommt
+
+| Durchgang | Modell | Rechenwerk | Ergebnis | Lizenz der Gewichte |
 |---|---|---|---|---|
-| `faces` | InsightFace buffalo_l | ONNX Runtime, CPU (CUDA wo da) | Gesichter, Augen offen/zu, Augenschärfe, Gesichtsanteil | nur nicht-kommerziell |
-| `face_iqa` | TOPIQ-NR-Face (pyiqa) | MPS | Gesichtsqualität 0..1 | nur nicht-kommerziell |
-| `saliency` | BiRefNet_dynamic | MPS | Motivmaske → Motivschärfe, Motivanteil | MIT |
-| `aesthetic` | TOPIQ-IAA (pyiqa) | MPS | Ästhetik 1..10 (AVA) | nur nicht-kommerziell |
-| `quality` | LIQE (pyiqa) | MPS | technische Qualität 1..5 | nur nicht-kommerziell |
-| `composition` | SAMP-Net | MPS | Bildaufbau | unklar |
-| `embedding` | SigLIP 2 so400m NaFlex | MPS | 1152-d-Vektor → Ähnlichkeit, Textsuche | Apache-2.0 |
+| `faces` | InsightFace buffalo_l: SCRFD-Detektor, 106 Landmarks, Alter und Geschlecht | ONNX Runtime, CPU (CUDA wo da) | Gesichter, Augen offen/zu, Augenschärfe, Gesichtsanteil, **jüngstes Alter** | nur nicht-kommerziell |
+| `face_iqa` | TOPIQ-NR-Face (pyiqa) | torch (MPS/CUDA/CPU) | Gesichtsqualität 0..1 | nur nicht-kommerziell |
+| `saliency` | BiRefNet_dynamic | torch | Motivmaske, Motivschärfe, Motivanteil | MIT |
+| `aesthetic` | TOPIQ-IAA (pyiqa) | torch | Ästhetik 1..10 (AVA) | nur nicht-kommerziell |
+| `quality` | LIQE (pyiqa) | torch | technische Qualität 1..5 | nur nicht-kommerziell |
+| `composition` | SAMP-Net | torch | Bildaufbau | unklar |
+| `embedding` | SigLIP 2 so400m NaFlex | torch | 1152-d-Vektor | Apache-2.0 |
+| `vlm_tags` (optional) | Qwen3.5-2B | torch | Tags, Rolle, Kinder aus dem Bild | Apache-2.0 |
 
-Dazu ohne Modell, mit numpy auf dem Preview: **Dynamikumfang** (Spanne der
-Luminanz zwischen 1. und 99. Perzentil) und **Kontrast** (Standardabweichung
-der Luminanz).
+Dazu ohne Modell: **Dynamikumfang** und **Kontrast** (numpy auf dem Preview).
 
-**Lizenz:** fotocull ist für den eigenen Gebrauch. Vier der Modelle dürfen
-nicht in ein verkauftes Produkt. Jeder Durchgang trägt seine Lizenz im Code,
-`fotocull models` zeigt sie an. Wer später verkaufen will, findet in Facets
-`licensing.py` die kommerziell freien Ersatzmodelle (YuNet/SFace für
-Gesichter, CLIP-MLP für Ästhetik).
+**InsightFace ohne das Paket `insightface`.** Das Paket hat kein Rad für macOS arm64
+und braucht einen Compiler; das bräche die Installation in der App. fotocull nutzt
+nur drei ONNX-Dateien aus `buffalo_l` (`det_10g`, `2d106det`, `genderage`) und
+rechnet sie selbst mit onnxruntime: SCRFD-Anker und NMS, Landmark- und Alters-
+Vorverarbeitung nach dem `model_zoo` von InsightFace (MIT). `buffalo_l.zip` kommt von
+der Release-Seite von InsightFace mit fester SHA-256.
 
-Was bewusst **nicht** kommt: Qwen-VLM-Tagging (Stufe 3 hat dafür Claude und
-FastVLM), Gesichter-Clustering über Personen (Design 2026-08-30, Nicht-Ziele:
-keine Identifikation), Karten, Kapseln, Alben, Gewichtsoptimierung.
+Was bewusst **nicht** kommt: Gesichter-Clustering über Personen (keine
+Identifikation), Karten, Kapseln, Alben. Gewichte und Lizenzen: `THIRD_PARTY.md`.
 
-Facets Code steht unter MIT; übernommene Dateien behalten den Hinweis, und
-`THIRD_PARTY.md` nennt Facet und jedes Modell mit Quelle und Lizenz.
-
-## 4. Einbau in die Pipeline
+## 5. Pipeline
 
 ```
-Stufe 0  Index          unverändert
-Stufe 1  Technik        unverändert (Laplacian, Belichtung, Apple Vision, pHash)
-Stufe 1b Messung   NEU  lokale Modelle, je nach Arbeitsweise
-Stufe 2  Serien         + Ähnlichkeit über Embeddings
-Stufe 2.5 Vorauswahl    Hochzeit unverändert; Portrait und Landschaft
-                        wählen je Serie nach Wertung, ohne Modellaufruf
-Stufe 3  Bewertung      + Backend `lokal`: Wertung aus Stufe 1b, ohne Netz
-Stufe 4  Auswahl        Gewichte je Arbeitsweise; Highlights für Portrait und
-                        Landschaft ohne Sprachmodell
+Stufe 0   Index          Paarung Raw + Sidecar, Preview auf 2048 px
+Stufe 1   Technik        Laplacian, Belichtung, Apple Vision, pHash
+Stufe 1b  Messung        lokale Modelle, je nach Arbeitsweise
+Stufe 2   Serien         Zeit + pHash, dazu Zeit + Kosinus
+Stufe 2.5 Vorauswahl     je Serie die Bilder, die sich unterscheiden (Burst-Regel)
+Stufe 3   Bewertung      Zero-Shot über die Vektoren: Emotion, Moment, Rolle, Tags, Kinder
+Stufe 4   Auswahl        Szenen, Quoten, MMR; Vollauswahl nach Wertung
 ```
 
 ### Stufe 1b — Messung
 
-Modul `fotocull/measure/`. Je Durchgang eine Datei mit derselben
-Schnittstelle:
+Modul `fotocull/measure/`, je Durchgang eine Datei mit derselben Schnittstelle
+(`load`, `run`, `unload`). Ein Modell nach dem anderen über alle noch nicht
+gemessenen Bilder, danach entladen; idempotent je Durchgang (`measure.passes`).
+Ein Durchgang ohne Paket oder Gewichte wird mit Vermerk übersprungen. Rechenwerk:
+torch `mps` > `cuda` > `cpu`; `FOTOCULL_DEVICE=cpu` erzwingt die CPU. Die Gesichter
+laufen über ONNX Runtime auf der CPU (CUDA, wo vorhanden), auch auf dem Mac.
 
-```python
-class Pass:
-    name: str                 # 'faces', 'aesthetic', ...
-    licence: str
-    def load(self, device: Device) -> None: ...
-    def run(self, images: list[Path]) -> list[dict]: ...   # gebündelt
-    def unload(self) -> None: ...
-```
-
-`measure.run(shoot, con, cfg, progress)` nimmt die Durchgänge der
-Arbeitsweise, lädt einen, schickt alle noch nicht gemessenen Bilder in Bündeln
-durch, schreibt, entlädt, nimmt den nächsten. Idempotent je Durchgang: ein
-Abbruch nach `faces` wirft `faces` nicht weg, ein zweiter Lauf misst nur, was
-fehlt. Ein Durchgang, dessen Paket fehlt, wird mit Vermerk übersprungen, nicht
-zum Fehler — wie Apple Vision heute.
-
-Gemessen wird auf dem Preview im Cache, nie auf dem Raw.
-
-**Rechenwerk** (`fotocull/measure/device.py`): torch `mps` > `cuda` > `cpu`,
-ONNX Runtime (nur die Gesichter) `CUDAExecutionProvider` >
-`CPUExecutionProvider`, auf dem Mac also CPU. `FOTOCULL_DEVICE=cpu` erzwingt die CPU. float16 nur,
-wo der Durchgang es ausdrücklich verträgt.
-
-**Gewichte** liegen unter `~/.fotocull/models/` (Hugging Face über `cache_dir`,
-InsightFace über `root`, SAMP-Net als Datei mit SHA-256). `fotocull models`
-zeigt Rechenwerk, Pakete, Gewichte und Lizenzen; `fotocull models --download`
-lädt alles vorab, damit der erste Lauf nicht mitten in der Hochzeit 3 GB zieht.
-
-**Tabelle:**
-
-```sql
-CREATE TABLE IF NOT EXISTS measure (
-  image_id        INTEGER PRIMARY KEY REFERENCES image(id),
-  -- faces
-  faces           INTEGER,  -- Anzahl, InsightFace
-  face_ratio      REAL,     -- Fläche des größten Gesichts / Bildfläche
-  eyes_closed     INTEGER,  -- Gesichter mit geschlossenen Augen (EAR)
-  eye_sharpness   REAL,     -- Laplacian auf den Augen des größten Gesichts
-  -- face_iqa
-  face_iqa        REAL,     -- 0..1
-  -- saliency
-  subject_sharpness REAL,   -- Laplacian innerhalb der Motivmaske
-  subject_ratio   REAL,     -- Anteil der Maske am Bild
-  -- aesthetic / quality / composition
-  aesthetic       REAL,     -- 1..10
-  quality         REAL,     -- 1..5
-  composition     REAL,     -- SAMP-Net, roh
-  -- ohne Modell
-  dynamic_range   REAL,     -- 0..1
-  contrast        REAL,     -- 0..1
-  -- welcher Durchgang ist gelaufen (JSON-Objekt name -> Modellkennung)
-  passes          TEXT
-);
-CREATE TABLE IF NOT EXISTS embedding (
-  image_id  INTEGER PRIMARY KEY REFERENCES image(id),
-  model     TEXT,
-  vector    BLOB              -- float16, L2-normiert
-);
-```
-
-`passes` statt einer Spalte je Durchgang „gelaufen": ein Bild ohne Gesicht
-hat `faces = 0`, das ist ein Messwert und nicht „nicht gemessen".
+Tabelle `measure`: `faces`, `face_ratio`, `eyes_closed`, `main_eyes_closed`,
+`eye_sharpness`, `min_age`, `face_iqa`, `subject_sharpness`, `subject_ratio`,
+`aesthetic`, `quality`, `composition`, `dynamic_range`, `contrast`, `score`,
+`score_genre`, `passes`. `faces = 0` ist ein Messwert, kein Fehlen.
+Tabelle `embedding`: Modell, Vektor (float16, L2-normiert).
 
 ### Stufe 2 — Serien
 
-Bisher gehören zwei Bilder zusammen, wenn Zeit **und** pHash passen. Neu
-kommt eine zweite Regel dazu, nur wenn Embeddings da sind:
+Zwei Bilder gehören zusammen, wenn Zeit **und** pHash passen, oder (mit Vektoren)
+die Aufnahmezeit unter `cluster.scene_seconds` (20 s) liegt **und** die
+Kosinus-Ähnlichkeit `cluster.min_cosine` (0,93) erreicht. Der Vertreter ist das
+Bild mit der höchsten Wertung der Arbeitsweise, in der Landschaft das mit dem
+größten Dynamikumfang ohne ausgefressene Lichter.
 
-- Aufnahmezeit unter `cluster.scene_seconds` (20 s) auseinander **und**
-  Kosinus-Ähnlichkeit über `cluster.min_cosine` (0,93).
+### Stufe 2.5 — Vorauswahl, jede Arbeitsweise
 
-Das fängt, was pHash nicht sieht: dieselbe Szene aus der zweiten Kamera, eine
-Belichtungsreihe (Landschaft), den Kuss zwei Sekunden später mit anderem
-Ausschnitt. Ohne Embeddings rechnet die Stufe wie bisher.
+Nach Facets Burst-Regel (`processing/burst_score.py`, Auto-Cull): je Serie zuerst die
+Bilder mit offenen Augen beim Hauptgesicht, dann nach Augenschärfe, Gesichtsqualität
+und Ästhetik. Bis zu `shortlist.max_picks` Bilder, aber nur, solange sie sich
+unterscheiden: liegt die Kosinus-Ähnlichkeit eines Kandidaten zu einem schon
+gewählten über `shortlist.distinct_cosine` (0,97), reicht eines von beiden. Ohne
+Vektoren zählt allein die Reihenfolge. Kein Modellaufruf.
 
-Der Repräsentant einer Serie ist bei vorhandener Messung das Bild mit der
-höchsten Wertung der Arbeitsweise (Abschnitt 5), sonst wie bisher.
+### Stufe 3 — Zero-Shot über die Vektoren
 
-### Stufe 3 — Backend `lokal`
+Facets Weg (`models/prompt_scorer.py`, `tagger.py`, `moment_classifier.py`): Texte
+einmal mit dem SigLIP-2-Textturm einbetten (feste Länge 64, kleingeschrieben),
+gegen die gespeicherten Bildvektoren halten, je Label über die Prompts maximal
+poolen. Kalibriert wird wie bei SigLIP selbst, mit Sigmoid statt Softmax:
+`p = sigmoid(exp(logit_scale) * cos + logit_bias)`; die zwei Zahlen stammen aus dem
+Modell und werden mit den Texten zwischengespeichert. Die Textvektoren liegen auf der
+Platte, geschlüsselt nach Modell und Hash der Prompts (`~/.fotocull/prompts/`), das
+Textmodell lädt also nur beim ersten Mal. Kein weiterer Bilddurchlauf.
 
-Ein Backend wie die anderen, aber ohne Modellaufruf: es liest die Messung und
-schreibt die Wertung der Arbeitsweise. Kein Netz, deshalb auch unter
-`--offline` erlaubt. `auto` wählt es nie für Hochzeiten (dort fehlen ohne
-Sprachmodell Emotion, Moment, Rolle und Minderjährige) und immer für Portrait
-und Landschaft, wenn die Messung gelaufen ist.
-
-Für Hochzeiten bleibt Claude die Bewertung; die Messung geht als vierter
-Summand in Stufe 4 ein und ersetzt `technik_normalisiert`.
+- **Emotion 0..10**: Kontrast aus Prompts für Lachen, Weinen, Umarmung, Freude gegen
+  neutrales Gesicht und keine Personen; Perzentilrang im Shooting auf 0..10. Ohne
+  Gesicht (`faces = 0`) ist die Emotion niedrig gedeckelt: „kein Gesicht ist 0“.
+- **Moment 0..10**: Hochzeitsmomente (Kuss, Ringtausch, Hochzeitstanz, Anschnitt der
+  Torte, Rede, Anstoßen, Brautstrauß, Einzug, Umarmung) gegen gestelltes Portrait
+  und ruhiges Detail, ebenso gerankt.
+- **Rolle** `establisher | anchor | detail | bracket`: Zero-Shot (weite Aufnahme des
+  Ortes oder Außenansicht; Nahaufnahme von Gegenständen) mit den Messwerten
+  verknüpft: ohne Gesicht und mit großem Motivanteil ist es ein Detail, ohne Gesicht
+  mit kleinem Motiv und weit ein Establisher. **Bracket** ist dasselbe Motiv, das in
+  einer Phase ohne Gesicht mehrfach wiederkehrt: mindestens drei nicht zur selben
+  Serie gehörende Bilder mit Kosinus-Nähe, in der Phase ohne Gesicht.
+- **Tags**: die 17 TAGS per Zero-Shot, je Tag eine Schwelle, höchstens drei.
+- **Minderjährige**: das Alter jedes erkannten Gesichts aus dem Modell `genderage`;
+  ein Gesicht unter 18 setzt `minors`. Ein Prompt „Kind“ ist das zweite Signal, wenn
+  es keine brauchbaren Gesichter gibt (das Kind schaut weg). Die Kostenasymmetrie des
+  alten Prompts bleibt: im Zweifel wahr, die Schwellen neigen dorthin.
+- Ergebnis in die Spalten der Tabelle `score` (`emotion`, `moment`, `role`, `tags`,
+  `minors`); `model` ist `siglip2-zeroshot@<Hash der Prompts>`. `composition` bleibt
+  der Bildaufbau aus SAMP-Net.
+- **Optional `vlm_tags`**: ein kleines Sprachmodell (Qwen3.5-2B) beschreibt jedes Bild
+  im Schema aus TAGS, Rolle und Minderjährigen. Vorgabe aus; ein Extra-Download in der
+  Installationskarte. Liegt es vor, gehen seine Tags, Rolle und Minderjährigen vor, und
+  Minderjährige verknüpft ein ODER mit dem Zero-Shot.
 
 ### Stufe 4 — Auswahl
 
-Jede Messgröße wird **innerhalb des Shootings** auf 0..1 gerankt
-(Perzentilrang). Die Modelle haben verschiedene Skalen, und ein dunkles
-Kirchenshooting soll nicht gegen eine Sommerwiese verlieren. Fehlt eine Größe,
-fällt ihr Gewicht weg und die übrigen werden auf 1 umgelegt.
+Jede Messgröße wird **im Shooting** auf 0..1 gerankt (Perzentilrang), fehlt eine, legt
+sich ihr Gewicht auf die übrigen. Wertung der **Hochzeit**:
+`0,35 emotion + 0,25 moment + 0,15 composition + 0,25 messung`, mit
+`messung = 0,30 aesthetic + 0,25 eye_sharpness + 0,20 face_iqa + 0,15 subject_sharpness + 0,10 quality`.
 
-## 5. Drei Arbeitsweisen
+**Highlights der Hochzeit**, ohne Sprachmodell:
 
-`shoot.genre` in der Konfiguration, pro Shooting in `<shoot>/fotocull.toml`,
-Vorgabe `hochzeit`. Die Oberfläche fragt beim ersten Öffnen eines Ordners.
+1. **Szenen** nach Facet (`api/routers/scenes.py`): eine Lücke von mehr als
+   `scenes.gap_minutes` (mindestens, bei `adaptive` das 6fache des Medians der
+   Abstände) beginnt eine neue Szene; zu große Szenen werden an der größten Lücke
+   geteilt (`scenes.max_scene_size`).
+2. **Quote je Phase** im Verhältnis ihres Anteils an den Kandidaten, mindestens 1.
+3. Jede Phase **beginnt mit einem Establisher**, wenn es einen gibt; die Rollenquote
+   (`select.role_floor`) bleibt.
+4. Innerhalb der Quote wählt **MMR** über die Vektoren (λ 0,7), **höchstens ein Bild
+   je Szene**, außer die Quote erzwingt mehr.
+5. Die Folge ist die **Aufnahmezeit** mit der Regel `SEQUENCE` (Establisher zuerst,
+   Klammer zuletzt innerhalb einer Verortung).
+6. **Entscheidungen von Hand** stehen fest und zählen zur Quote.
 
-### Hochzeit
+Die **Vollauswahl** behält die Phasenquote und die Rollenquote, mit der neuen Wertung.
+Portrait und Landschaft nehmen für Highlights MMR über ihre Wertung. Beim Portrait ist
+ein Bild mit geschlossenen Augen beim Hauptgesicht nie ein Highlight.
 
-Wie bisher, mit drei Änderungen:
+## 6. Drei Arbeitsweisen
 
-- **Durchgänge:** faces, face_iqa, saliency, aesthetic, quality, embedding.
-- **Augen zu** beim größten Gesicht oder bei mehr als einem Drittel einer
-  Gruppe setzt `verdict = 'eyes'` (heute nur über die Vision-Qualität).
-- **Stufe 4:**
-  `0,35·emotion + 0,25·moment + 0,15·composition + 0,25·messung`, mit
-  `messung = 0,30·aesthetic + 0,25·eye_sharpness + 0,20·face_iqa +
-  0,15·subject_sharpness + 0,10·quality`. Die Highlights gehen weiter an
-  Claude, weil nur ein Sprachmodell den Tag als Erzählung sieht.
+`shoot.genre`, pro Shooting in `<shoot>/fotocull.toml`, Vorgabe `hochzeit`; die
+Oberfläche fragt beim ersten Öffnen.
 
-### Portrait
+- **Hochzeit**: Durchgänge Gesichter, Gesichtsqualität, Motiv, Ästhetik, Qualität,
+  Vektor. Augen zu beim größten Gesicht oder bei mehr als einem Drittel einer Gruppe
+  setzt `verdict = 'eyes'`. Stufe 3 und 4 wie oben.
+- **Portrait**: Gesichter, Gesichtsqualität, Ästhetik, Qualität, Bildaufbau, Vektor;
+  Wertung `0,35 aesthetic + 0,18 eye_sharpness + 0,16 face_iqa + 0,14 composition +
+  0,09 quality + 0,04 contrast + 0,04 exposure_ok`; harte Regel für geschlossene Augen.
+- **Landschaft**: Motiv, Ästhetik, Qualität, Bildaufbau, Vektor; Wertung
+  `0,55 aesthetic + 0,14 dynamic_range + 0,12 composition + 0,10 quality +
+  0,06 subject_sharpness + 0,03 contrast`; kein `noface`; Belichtungsreihen über die
+  Vektor-Regel.
 
-Ein Mensch, viele Posen. Entscheidend sind Augen und Gesicht; Emotion und
-Moment liefern die Modelle aus Facet nicht, und ein Portraitshooting braucht
-sie weniger als eine Hochzeit.
+Alle Gewichte stehen in `config.DEFAULTS["genre"]` und sind pro Shooting
+überschreibbar.
 
-- **Durchgänge:** faces, face_iqa, aesthetic, quality, composition, embedding.
-- **Wertung** (nach Facets Kategorie `portrait`, auf die Messgrößen hier
-  umgelegt): `0,35·aesthetic + 0,18·eye_sharpness + 0,16·face_iqa +
-  0,14·composition + 0,09·quality + 0,04·contrast + 0,04·exposure_ok`.
-- **Harte Regel:** Augen zu beim Hauptgesicht → nie Highlight, in der
-  Vollauswahl nur, wenn die Serie kein anderes Bild hat.
-- **Serien** sind Posen: pro Serie bis zu `shortlist.max_picks` Bilder nach
-  Wertung, ohne Modellaufruf.
-- **Highlights** ohne Sprachmodell: Auswahl nach Wertung mit Vielfalt über
-  Embeddings (MMR, λ = 0,7) — sonst sind die zehn besten zehn Mal dieselbe
-  Pose.
+## 7. Suche und Ähnliche
 
-### Landschaft
+`GET /api/search?q=` rechnet den Text mit SigLIP 2 und sortiert nach Kosinus;
+`GET /api/images/{id}/similar` nimmt die nächsten Bilder im ganzen Shooting. Das
+Textmodell bleibt nach dem ersten Aufruf geladen.
 
-Keine Gesichter, dafür Licht, Aufbau und Belichtungsreihen.
-
-- **Durchgänge:** saliency, aesthetic, quality, composition, embedding.
-- **Wertung** (nach Facets Kategorie `landscape`): `0,55·aesthetic +
-  0,14·dynamic_range + 0,12·composition + 0,10·quality +
-  0,06·subject_sharpness + 0,03·contrast`.
-- **Serien** fangen Belichtungsreihen über die Embedding-Regel; der
-  Repräsentant ist das Bild mit dem höchsten Dynamikumfang ohne Clipping.
-- **Highlights** wie Portrait: Wertung mit Vielfalt über Embeddings.
-- **Kein `verdict = 'noface'`:** in der Landschaft ist das kein Hinweis.
-
-Alle Gewichte stehen in `config.DEFAULTS["genre"]` und sind wie die übrigen
-Schwellen pro Shooting überschreibbar.
-
-## 6. Suche und Ähnliche
-
-Mit Embeddings kommen zwei Dinge in die Oberfläche, die heute fehlen:
-
-- **Textsuche:** `GET /api/search?q=ringtausch` rechnet den Text mit
-  SigLIP 2 und sortiert die Bilder nach Kosinus. Das Textmodell bleibt nach
-  dem ersten Aufruf geladen.
-- **Ähnliche:** `GET /api/images/{id}/similar` — die nächsten Bilder im
-  ganzen Shooting, nicht nur in der Serie.
-
-## 7. Installation
+## 8. Installation
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -e '.[api,faces,desktop,lokal]'
+python3 -m venv .venv && .venv/bin/pip install -e '.[desktop,lokal]'
 fotocull models --download
 fotocull ui "<shoot>" --desktop
 ```
 
-Das Extra `lokal` zieht torch, torchvision, transformers, pyiqa, insightface,
-onnxruntime, opencv-python-headless, timm, einops und kornia. Auf macOS mit
-Apple Silicon bringt das PyPI-Rad von torch MPS mit; die Gesichter rechnen über
-onnxruntime auf der CPU. Docker braucht es nirgends.
-
-Das DMG bleibt schlank und ohne torch (PyInstaller schließt torch, transformers
-und timm aus, das bleibt so). Die Modelle kommen **aus der App selbst**, siehe
-den nächsten Abschnitt; `pip install` und `fotocull models --download` bleiben
-der Weg für Entwickler.
+Das Extra `lokal` zieht torch, torchvision, transformers, pyiqa, onnxruntime,
+opencv-python-headless, timm, einops, kornia und pillow-heif (optional). Das
+Paket `insightface` ist **nicht** mehr dabei. Das DMG bleibt schlank und ohne torch
+(PyInstaller schließt es mit Absicht aus). Die Modelle kommen aus der App selbst:
 
 ### Installation in der App
 
@@ -338,19 +317,25 @@ Durchgang aus und die Installation meldet es, die anderen laufen. Die App ist
 nicht signiert; ein von uv geholtes Python und die Pakete in `~/.fotocull`
 unterliegen Gatekeeper nur, soweit sie ausführbar heruntergeladen werden.
 
-## 8. Prüfung
+## 9. Prüfung
 
 Die Tests laufen ohne torch und ohne Gewichte: jeder Durchgang bekommt eine
-Attrappe mit festen Werten. Geprüft wird, was still falsch sein kann:
+Attrappe mit festen Werten, der Zero-Shot bekommt feste Textvektoren. Geprüft wird,
+was still falsch sein kann:
 
-- ein Durchgang ohne Paket fällt aus, ohne die anderen mitzunehmen
-- ein zweiter Lauf misst nur, was fehlt; `faces = 0` gilt als gemessen
-- der Perzentilrang hängt nicht von der Skala des Modells ab
-- ein fehlendes Maß legt sein Gewicht auf die übrigen um, statt mit 0 zu zählen
-- die Embedding-Regel verbindet Bilder nur innerhalb von `scene_seconds`
-- Augen zu verhindert ein Portrait-Highlight, aber keine menschliche Entscheidung
-- MMR nimmt von zwei fast gleichen Bildern nur eins in die Highlights
-- eine menschliche Entscheidung überlebt einen erneuten Lauf von 1b bis 4
+- ein Durchgang ohne Paket fällt aus, ohne die anderen mitzunehmen; zweiter Lauf misst
+  nur, was fehlt; `faces = 0` gilt als gemessen
+- Perzentilrang unabhängig von der Skala; fehlendes Maß legt sein Gewicht um
+- Embedding-Regel nur innerhalb von `scene_seconds`; Burst-Regel behält nur sich
+  unterscheidende Bilder
+- ARW + DNG ist ein Bild, ARW + JPG nimmt das JPG, ein neues Sidecar misst neu,
+  eine Entscheidung am ARW überlebt den Wechsel
+- Zero-Shot: Kalibrierung mit Sigmoid, Cache nach Prompt-Hash, „kein Gesicht ist 0“,
+  Minderjährige im Zweifel wahr
+- Highlights: eines je Szene, Quote je Phase, Establisher zuerst, Folge nach Zeit
+- Augen zu verhindert ein Portrait-Highlight, aber keine menschliche Entscheidung;
+  eine menschliche Entscheidung überlebt einen Lauf von 1b bis 4
+- SCRFD-Dekodierung und Altersmodell gleichen dem Paket `insightface`
 
 Dazu ein Rauchtest gegen die echten Modelle, nur wenn `FOTOCULL_REAL_MODELS=1`
-gesetzt ist: zwei Bilder durch jeden Durchgang, Werte im erwarteten Bereich.
+gesetzt ist.
