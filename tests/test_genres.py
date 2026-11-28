@@ -31,7 +31,10 @@ def add_image(con, i, *, t="2026-07-12T14:22:%02d", sec=0, phase="01 Trauung", s
                 (i, sharp, exposure, clipping, face_count, phash or f"{i:016x}"))
     if m:
         cols = ", ".join(m)
-        con.execute(f"INSERT INTO measure (image_id, {cols}, passes) VALUES (?, {', '.join('?' * len(m))}, '{{}}')",
+        # Wie die Messung selbst: der Durchgang steht in passes, sonst gilt das Bild
+        # nicht als von einem Modell gemessen.
+        passes = '{"aesthetic": "fake"}' if m.get("aesthetic") is not None else "{}"
+        con.execute(f"INSERT INTO measure (image_id, {cols}, passes) VALUES (?, {', '.join('?' * len(m))}, '{passes}')",
                     (i, *m.values()))
     if vec is not None:
         con.execute("INSERT INTO embedding (image_id, model, vector) VALUES (?, ?, ?)",
@@ -430,7 +433,7 @@ def test_suche_rechnet_den_text_und_sortiert(client, shoot, monkeypatch):
     _embedded(shoot)
     seen = []
 
-    def fake_text(texts, models_dir=None, device=None):
+    def fake_text(texts, models_dir=None, device=None, offline=False):
         seen.append(texts)
         return np.stack([unit(0, 1, 0)])
 

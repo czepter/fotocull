@@ -208,19 +208,14 @@ def test_ladefehler_ist_eine_anmerkung_kein_absturz(previews, cfg):
     assert "aesthetic" in notes[0] and "nicht erreichbar" in notes[0]
 
 
-def test_ohne_pakete_laeuft_nur_das_modelllose_tonal(previews):
+def test_ohne_pakete_laeuft_nur_das_modelllose_tonal(previews, monkeypatch):
     """Die echte Registry, wie ein Rechner ohne das Extra `lokal` sie sieht."""
     shoot, con, ids = previews
     cfg = config.load(shoot)
     cfg["measure"]["passes"] = ["tonal", "faces"]
-    absent = lambda self: ["insightface"]                    # noqa: E731
     from fotocull.measure.faces import Faces
-    orig = Faces.missing
-    Faces.missing = absent
-    try:
-        gemessen, notes = measure.run(shoot, con, cfg)
-    finally:
-        Faces.missing = orig
+    monkeypatch.setattr(Faces, "missing", lambda self: ["insightface"])
+    gemessen, notes = measure.run(shoot, con, cfg)
     assert gemessen == 4
     rows = measure.measures(con)
     for r in rows.values():
@@ -469,4 +464,4 @@ def test_measure_job(previews, monkeypatch):
     s.cfg["measure"]["passes"] = ["aesthetic"]
     job = server.Job(id=2, stage="measure")
     server._run_job(job, s, {})
-    assert job.state == "fertig" and job.result == {"modelled": 4}
+    assert job.state == "fertig" and job.result == {"modelled": 4, "clusters": None}
