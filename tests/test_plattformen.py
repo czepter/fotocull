@@ -249,8 +249,9 @@ def test_der_intel_satz_ist_gepinnt_und_hat_torch_2_2_mit_numpy_1():
 
 
 def test_der_zustand_nennt_das_gemerkte_torch_backend(rt, monkeypatch):
-    (rt / "venv" / "bin").mkdir(parents=True)
-    (rt / "venv" / "bin" / "python").write_text("")
+    py = runtime.venv_python()                  # je nach System bin/python oder Scripts/python.exe
+    py.parent.mkdir(parents=True)
+    py.write_text("")
     runtime.marker_path().write_text(json.dumps({
         "requirements_sha256": runtime.requirements_hash(), "python": "3.12.1",
         "torch": "2.15.0+cu132", "torch_backend": "cu132"}))
@@ -363,6 +364,13 @@ def test_die_erkennung_meldet_fortschritt_und_ist_abbrechbar(monkeypatch):
         _backend(monkeypatch, cancel=threading.Event())
 
 
+# Diese beiden starten echte Prozesse: mit vorgetaeuschtem Windows auf einem POSIX-Rechner
+# (creationflags) gehen sie nicht, auf einem echten Windows schon.
+echtes_system = pytest.mark.skipif(runtime.is_windows() != (os.name == "nt"),
+                                   reason="startet echte Prozesse, das System ist nur vorgetaeuscht")
+
+
+@echtes_system
 def test_run_beendet_ein_haengendes_kommando_nach_der_zeitgrenze():
     hang = [sys.executable, "-c", "import time; time.sleep(60)"]
     t0 = time.monotonic()
@@ -371,6 +379,7 @@ def test_run_beendet_ein_haengendes_kommando_nach_der_zeitgrenze():
     assert time.monotonic() - t0 < 20 and exc.value.tail == ""
 
 
+@echtes_system
 def test_run_bricht_ab_und_gibt_das_ende_der_ausgabe_mit(monkeypatch):
     cancel = threading.Event()
     hang = [sys.executable, "-c", "import time; time.sleep(60)"]
