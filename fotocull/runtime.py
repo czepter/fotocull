@@ -714,10 +714,48 @@ def build(progress: Progress, cancel: threading.Event, offline: bool = False,
     label = {"cpu": " (Prozessor)", None: ""}.get(backend, f" (NVIDIA CUDA, {backend})")
     if backend_note.startswith(CUDA_CHECK_FAILED):
         label = f" ({CUDA_CHECK_FAILED})"
-    _run([*base, "-r", str(requirements_path()), "--override", str(overrides_path())],
-         env, progress, cancel, f"Pakete installieren{label}", watch=root,
-         expect_mb=PACKAGES_MB, step="packages")
 
+    def install(label: str, extra: tuple[str, ...] = ()) -> None:
+        _run([*base, *extra, "-r", str(requirements_path()), "--override", str(overrides_path())],
+             env, progress, cancel, label, watch=root, expect_mb=PACKAGES_MB, step="packages")
+
+    install(f"Pakete installieren{label}")
+    python_version, torch_version = _import_check(py)
+    installed = installed_backend(torch_version)
+    if backend and installed != backend:
+        # uv haelt eine schon installierte torch-Fassung fuer erfuellt: ``torch==2.15.0`` passt
+        # auf ``2.15.0+cpu`` ("Checked 1 package"), auch wenn --torch-backend cu132 verlangt war.
+        # Dann torch und torchvision ausdruecklich neu installieren.
+        install(f"Pakete installieren (torch auf {backend} umstellen)",
+                ("--reinstall-package", "torch", "--reinstall-package", "torchvision"))
+        python_version, torch_version = _import_check(py)
+        installed = installed_backend(torch_version)
+        if installed != backend:
+            backend_note = (backend_note + "\n" if backend_note else "") + (
+                f"Angefordert war {backend}, installiert ist torch {torch_version}.")
+    if cancel.is_set():
+        raise Cancelled()
+    tmp = marker_path().with_suffix(".tmp")
+    tmp.write_text(json.dumps({
+        "fotocull": __version__, "requirements_sha256": requirements_hash(),
+        "python": python_version, "torch": torch_version,
+        # Was wirklich installiert ist (aus torch.__version__), nicht was verlangt war:
+        # die Oberflaeche nennt danach CUDA oder Prozessor.
+        "torch_backend": installed if backend else "pypi", "torch_backend_note": backend_note,
+        "uv": UV_VERSION, "built": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }, indent=1), "utf-8")
+    os.replace(tmp, marker_path())
+
+
+def installed_backend(torch_version: str) -> str:
+    """Das torch-Backend einer installierten Fassung aus ihrem lokalen Zusatz
+    (``2.15.0+cu132`` -> ``cu132``, ``2.15.0+cpu`` -> ``cpu``); ohne Zusatz (PyPI-Rad) ``pypi``."""
+    found = re.search(r"\+(\S+)\s*$", torch_version)
+    return found.group(1).lower() if found else "pypi"
+
+
+def _import_check(py: Path) -> tuple[str, str]:
+    """Importiert alle Pakete im venv. Gibt (Python-Version, ``torch.__version__``) zurueck."""
     check = subprocess.run([str(py), "-c", "import importlib,sys\n"
                             f"[importlib.import_module(m) for m in {IMPORT_CHECK!r}]\n"
                             "import torch\n"
@@ -728,16 +766,8 @@ def build(progress: Progress, cancel: threading.Event, offline: bool = False,
     if check.returncode != 0:
         raise InstallError("Die Pakete lassen sich nicht importieren:\n"
                            + (check.stderr or check.stdout)[-600:])
-    if cancel.is_set():
-        raise Cancelled()
-    tmp = marker_path().with_suffix(".tmp")
-    tmp.write_text(json.dumps({
-        "fotocull": __version__, "requirements_sha256": requirements_hash(),
-        "python": check.stdout.split()[-2], "torch": check.stdout.split()[-1],
-        "torch_backend": backend or "pypi", "torch_backend_note": backend_note, "uv": UV_VERSION,
-        "built": time.strftime("%Y-%m-%dT%H:%M:%S"),
-    }, indent=1), "utf-8")
-    os.replace(tmp, marker_path())
+    out = check.stdout.split()
+    return out[-2], out[-1]
 
 
 def remove() -> None:

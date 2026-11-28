@@ -445,23 +445,82 @@ def _build(rt, monkeypatch, system, machine, compile_out, py_out="3.12.3\n2.15.0
         return ""
 
     monkeypatch.setattr(runtime, "_run", fake_run)
+    outs = [py_out] if isinstance(py_out, str) else list(py_out)      # je Importtest eine Antwort
     monkeypatch.setattr(runtime.subprocess, "run",              # der Importtest
-                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, py_out, ""))
+                        lambda cmd, **kw: subprocess.CompletedProcess(
+                            cmd, 0, outs.pop(0) if len(outs) > 1 else outs[0], ""))
     runtime.build(lambda e: None, threading.Event())
     return cmds
 
 
 def test_cuda_backend_steht_in_jedem_installationsaufruf_und_in_der_markierung(rt, monkeypatch):
-    cmds = _build(rt, monkeypatch, "Linux", "x86_64", "torch==2.15.0+cu132\n")
+    cmds = _build(rt, monkeypatch, "Linux", "x86_64", "torch==2.15.0+cu132\n", "3.12.3\n2.15.0+cu132\n")
     installs = [c for c in cmds if c[1:3] == ["pip", "install"]]
-    assert installs, cmds
-    for cmd in installs:                       # jeder Aufruf, der torch beruehren kann
-        assert cmd[cmd.index("--torch-backend") + 1] == "cu132"
-    assert "-r" in installs[-1] and "--override" in installs[-1]
+    assert len(installs) == 1, cmds                    # stimmt die Fassung, bleibt es bei einem Aufruf
+    assert installs[0][installs[0].index("--torch-backend") + 1] == "cu132"
+    assert "-r" in installs[0] and "--override" in installs[0]
+    assert "--reinstall-package" not in installs[0]
     marker = json.loads(runtime.marker_path().read_text())
     assert marker["torch_backend"] == "cu132" and marker["torch"] == "2.15.0+cu132"
     assert marker["python"] == "3.12.3"
     assert runtime.state()["torch_backend"] == "cu132"
+
+
+def test_bleibt_ein_altes_cpu_torch_stehen_wird_es_neu_installiert(rt, monkeypatch):
+    """uv haelt ``2.15.0+cpu`` fuer ``torch==2.15.0`` erfuellt ("Checked 1 package"), auch mit
+    --torch-backend cu132. Der Importtest meldet die echte Fassung: erst +cpu, nach dem zweiten
+    Aufruf +cu132. Die Markierung nennt, was installiert ist."""
+    cmds = _build(rt, monkeypatch, "Linux", "x86_64", "torch==2.15.0+cu132\n",
+                  ["3.12.3\n2.15.0+cpu\n", "3.12.3\n2.15.0+cu132\n"])
+    installs = [c for c in cmds if c[1:3] == ["pip", "install"]]
+    assert len(installs) == 2
+    assert "--reinstall-package" not in installs[0]
+    second = installs[1]
+    assert [second[i + 1] for i, a in enumerate(second) if a == "--reinstall-package"] == ["torch", "torchvision"]
+    assert second[second.index("--torch-backend") + 1] == "cu132"
+    assert "-r" in second and "--no-build" in second
+    assert any("umstellen" in lb for lb in cmds.labels)
+    marker = json.loads(runtime.marker_path().read_text())
+    assert marker["torch_backend"] == "cu132" and marker["torch"] == "2.15.0+cu132"
+    assert marker["torch_backend_note"] == ""
+
+
+def test_die_markierung_nennt_das_installierte_backend_nicht_das_verlangte(rt, monkeypatch):
+    """Auch nach der Neuinstallation noch +cpu (etwa, weil der Index nichts anderes hergab): die
+    Markierung sagt cpu, damit die Oberflaeche nicht NVIDIA CUDA verspricht; der Hinweis erklaert."""
+    _build(rt, monkeypatch, "Linux", "x86_64", "torch==2.15.0+cu132\n", "3.12.3\n2.15.0+cpu\n")
+    marker = json.loads(runtime.marker_path().read_text())
+    assert marker["torch_backend"] == "cpu" and marker["torch"] == "2.15.0+cpu"
+    assert "Angefordert war cu132" in marker["torch_backend_note"]
+    assert "2.15.0+cpu" in marker["torch_backend_note"]
+    st = runtime.state()
+    assert st["torch_backend"] == "cpu" and "Angefordert" in st["torch_backend_note"]
+    monkeypatch.setattr(measure, "mode", lambda: "runtime")
+    assert measure.device_words() == "Die Modelle rechnen auf dem Prozessor."        # nicht NVIDIA
+
+
+def test_verlangt_cpu_und_steht_cuda_da_wird_auch_umgestellt(rt, monkeypatch):
+    cmds = _build(rt, monkeypatch, "Windows", "AMD64", "torch==2.15.0+cpu\n",
+                  ["3.12.3\n2.15.0+cu132\n", "3.12.3\n2.15.0+cpu\n"])
+    installs = [c for c in cmds if c[1:3] == ["pip", "install"]]
+    assert len(installs) == 2 and "--reinstall-package" in installs[1]
+    assert installs[1][installs[1].index("--torch-backend") + 1] == "cpu"
+    assert json.loads(runtime.marker_path().read_text())["torch_backend"] == "cpu"
+
+
+def test_der_mac_prueft_das_backend_nicht(rt, monkeypatch):
+    """PyPI-torch ohne lokalen Zusatz: kein --torch-backend, also nichts anzugleichen."""
+    cmds = _build(rt, monkeypatch, "Darwin", "arm64", "", "3.12.3\n2.15.0\n")
+    assert len([c for c in cmds if c[1:3] == ["pip", "install"]]) == 1
+    assert json.loads(runtime.marker_path().read_text())["torch_backend"] == "pypi"
+
+
+@pytest.mark.parametrize("version,erwartet", [
+    ("2.15.0+cu132", "cu132"), ("2.15.0+cpu", "cpu"), ("2.15.0+CU132", "cu132"),
+    ("2.15.0+rocm7.0", "rocm7.0"), ("2.2.2", "pypi"), ("2.15.0", "pypi"),
+])
+def test_das_installierte_backend_kommt_aus_dem_lokalen_zusatz(version, erwartet):
+    assert runtime.installed_backend(version) == erwartet
 
 
 def test_ohne_gpu_wird_cpu_gebaut_auch_unter_windows(rt, monkeypatch):
