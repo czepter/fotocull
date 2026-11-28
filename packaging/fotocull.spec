@@ -52,13 +52,13 @@ a = Analysis(
     datas=datas,
     hiddenimports=hiddenimports,
     # torch und Freunde bleiben draussen, das Bundle waere mehrere Gigabyte gross. Die
-    # Modelle der Messung (torch, pyiqa, onnxruntime, rawpy, ...) installiert die App auf
+    # Modelle der Messung (torch, pyiqa, onnxruntime, ...) installiert die App auf
     # Wunsch selbst in eine Laufzeit unter ~/.fotocull/runtime (installer.py); sie
     # gehoeren nicht ins Bundle und bleiben hier ausgeschlossen.
     excludes=["tkinter", "pytest", "PyInstaller", "py2app", "numpy.tests",
               "mlx", "mlx_vlm", "torch", "timm", "transformers", "llguidance",
               # Das Extra `lokal`: auch wenn der Bau-venv es hat, kommt es nicht ins Bundle.
-              "torchvision", "pyiqa", "insightface", "onnxruntime", "kornia", "einops", "cv2", "rawpy"],
+              "torchvision", "pyiqa", "insightface", "onnxruntime", "kornia", "einops", "cv2"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

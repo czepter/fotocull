@@ -53,6 +53,18 @@ CREATE TABLE IF NOT EXISTS technical (
   verdict       TEXT
 );
 
+-- Stand der DNG-Sidecars je Raw (dng.py): was gewandelt ist, und was scheiterte, damit ein
+-- Scan nicht jedes Mal von neuem versucht. Aendert sich Groesse, Zeit oder der Stand des
+-- Converters (fingerprint), gilt der Eintrag nicht mehr.
+CREATE TABLE IF NOT EXISTS dng_state (
+  rel_path    TEXT PRIMARY KEY,
+  raw_size    INTEGER,
+  raw_mtime   REAL,
+  fingerprint TEXT,
+  state       TEXT,              -- 'ok' | 'failed'
+  note        TEXT
+);
+
 CREATE TABLE IF NOT EXISTS cluster (
   id             INTEGER PRIMARY KEY,
   representative INTEGER REFERENCES image(id)
@@ -76,7 +88,10 @@ CREATE TABLE IF NOT EXISTS score (
   tags          TEXT,
   -- Kinder oder Jugendliche im Bild. NULL = das Modell hat nichts gesagt.
   minors        INTEGER,
-  scored_at     TEXT
+  scored_at     TEXT,
+  -- Woraus die Bewertung entstand (Gesichts- und Vektormessung): aendert sie sich, ist
+  -- die Bewertung veraltet (score.pending).
+  basis         TEXT
 );
 
 CREATE TABLE IF NOT EXISTS decision (
@@ -447,6 +462,8 @@ def _migrate(con: sqlite3.Connection) -> None:
             # Indizes aus der ersten Fassung der Messung: leer, bis Stufe 1b neu laeuft.
             con.execute(f"ALTER TABLE measure ADD COLUMN {col} {typ}")
     have = {r["name"] for r in con.execute("PRAGMA table_info(score)")}
+    if have and "basis" not in have:
+        con.execute("ALTER TABLE score ADD COLUMN basis TEXT")
     if have and "role" not in have:
         # Bleibt leer, bis das Shooting neu bewertet wird - Stufe 4 liest ein
         # fehlendes Feld als 'anchor' und waehlt dann wie vor der Rollenachse.

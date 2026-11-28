@@ -115,14 +115,19 @@ def test_sidecars_liegen_im_cache_und_nichts_im_shooting_ordner(tmp_path, cfg):
     assert dng.sidecar_dir(root).parent == db.state_dir(root)
 
 
-def test_arbeitsbild_ist_der_preview_aus_dem_dng_auf_preview_px(tmp_path, cfg):
+def test_side_px_hat_ein_minimum_und_gehoert_zum_fingerabdruck(tmp_path, cfg, fake):
     root = make_shoot(tmp_path)
-    cfg["dng"]["side_px"] = 1200
+    cfg["dng"]["side_px"] = 1200                         # kleiner als das Arbeitsbild: angehoben
     con = db.connect(root)
     index.run(root, con, cfg)
+    assert {c["side"] for c in fake.calls()} == {1536}
     sha = con.execute("SELECT preview_sha1 FROM image LIMIT 1").fetchone()[0]
-    w, h = Image.open(db.cache_dir(root) / f"{sha}.jpg").size
-    assert max(w, h) == 1200, "kleiner als preview_px: nie vergroessert"
+    assert max(Image.open(db.cache_dir(root) / f"{sha}.jpg").size) == 1536
+    n = len(fake.calls())
+    assert index.run(root, con, cfg)[0] == 0 and len(fake.calls()) == n
+    cfg["dng"]["side_px"] = 2000                         # ein anderer Fingerabdruck: neu wandeln
+    assert index.run(root, con, cfg)[0] == 5
+    assert {c["side"] for c in fake.calls()[n:]} == {2000}
     con.close()
 
 
@@ -193,47 +198,45 @@ def test_fehlt_einzelnen_raws_das_dng_geht_es_mit_dem_eingebetteten_preview_weit
     con.close()
 
 
-def test_dng_ohne_preview_wird_von_rawpy_gerechnet_oder_faellt_zurueck(tmp_path, cfg, monkeypatch):
+def test_dng_ohne_preview_wird_einmal_neu_gewandelt_dann_rueckfall(tmp_path, cfg, fake, monkeypatch):
     root = make_shoot(tmp_path, n=3)
     monkeypatch.setenv("FAKE_DNG_NOPREVIEW", "1")
     con = db.connect(root)
-    # Ohne rawpy: eingebetteter Preview, mit Anmerkung.
-    monkeypatch.setattr(index.render, "importable", lambda: False)
     _t, notes = index.run(root, con, cfg)
-    assert any("ohne Preview" in n.reason for n in notes)
+    assert any("ohne Preview" in n.reason or "nicht dekodierbar" in n.reason for n in notes)
     assert {r[0] for r in con.execute("SELECT preview_source FROM image")} == {"embedded"}
+    # Zweimal gewandelt (der erste Versuch plus die einmalige Wiederholung), nicht oefter.
+    assert sum(len(c["files"]) for c in fake.calls()) == 6
+    assert {r[0] for r in con.execute("SELECT state FROM dng_state")} == {"failed"}
     con.close()
 
-    root2 = make_shoot(tmp_path / "zwei", n=3)
-    con = db.connect(root2)
-    monkeypatch.setattr(index.render, "importable", lambda: True)
+
+def _zweifarbig(w, h):
+    """Links rot, rechts blau: an den Farben sieht man, wohin gedreht wurde."""
+    im = Image.new("RGB", (w, h), (0, 0, 255))
+    im.paste((255, 0, 0), (0, 0, w // 2, h))
     buf = io.BytesIO()
-    Image.new("RGB", (2000, 1300), (10, 120, 200)).save(buf, "JPEG")
-    gerufen = []
-    monkeypatch.setattr(index.render, "render_dng", lambda p, px: (gerufen.append(p), buf.getvalue())[1])
-    index.run(root2, con, cfg)
-    assert len(gerufen) == 3 and all(p.suffix == ".dng" for p in gerufen)
-    assert {r[0] for r in con.execute("SELECT preview_source FROM image")} == {"adobe-dng"}
-    con.close()
+    im.save(buf, "JPEG", quality=95)
+    return buf.getvalue()
 
 
-def test_orientierung_wird_ins_arbeitsbild_gebacken(tmp_path, cfg):
-    root = make_shoot(tmp_path, n=3, orientation=6)
+@pytest.mark.parametrize("lage,w,h,oben", [(6, 1600, 1000, "rot"), (8, 1600, 1000, "blau"),
+                                          (6, 1200, 1200, "rot"), (8, 1200, 1200, "blau")])
+def test_lage_des_dng_wird_auf_den_preview_angewandt(tmp_path, cfg, lage, w, h, oben):
+    """Die Lage steht im IFD0 des DNG; der Preview darin ist ungedreht. Hoch- und Quadrat-
+    format gleichermassen: es wird nichts geraten, die Lage gilt immer."""
+    root = tmp_path / "S"
+    root.mkdir()
+    build_arw(root / "A.ARW", _zweifarbig(w, h), "2026:07:12 14:00:00", orientation=lage)
     con = db.connect(root)
     index.run(root, con, cfg)
-    rows = con.execute("SELECT filename, preview_sha1, width, height, orientation FROM image "
-                       "WHERE filename IN ('DSC00002.ARW')").fetchall()
-    r = rows[0]
-    assert r["orientation"] == 1 and r["height"] > r["width"], "Hochformat: die Drehung ist im Bild"
-    assert Image.open(db.cache_dir(root) / f"{r['preview_sha1']}.jpg").size[1] > Image.open(
-        db.cache_dir(root) / f"{r['preview_sha1']}.jpg").size[0]
+    r = con.execute("SELECT preview_sha1, width, height, orientation FROM image").fetchone()
+    assert r["orientation"] == 1 and r["height"] >= r["width"]
+    im = Image.open(db.cache_dir(root) / f"{r['preview_sha1']}.jpg").convert("RGB")
+    farbe = im.getpixel((im.width // 2, 5))
+    # Lage 6 (im Uhrzeigersinn gedreht): die linke Haelfte (rot) kommt nach oben; 8: nach unten.
+    assert (farbe[0] > 200) == (oben == "rot"), farbe
     con.close()
-
-
-def test_hochkant_vorgerenderter_preview_wird_nicht_ein_zweites_mal_gedreht():
-    assert index._upright(6, 800, 1200) == 1          # Adobe hat schon gedreht
-    assert index._upright(6, 1200, 800) == 6          # noch quer: die Lage gehoert drauf
-    assert index._upright(1, 1200, 800) == 1
 
 
 def test_abbruch_beendet_den_converter_und_laesst_keine_temp_dateien(tmp_path, cfg, monkeypatch):
@@ -299,3 +302,119 @@ def test_api_nennt_den_converter_und_oeffnet_adobes_seite(tmp_path, monkeypatch,
         **real(*a, **k), "dng": {**real(*a, **k)["dng"], "converter": str(fake.path)}})(config.load))
     d = client.get("/api/models").json()["dng"]
     assert d["found"] and d["supported"] and d["path"] == str(fake.path)
+
+
+def test_abbruch_bei_neunzig_prozent_verliert_nur_den_letzten_aufruf(tmp_path, cfg, fake):
+    root = make_shoot(tmp_path, n=6)                      # 6 Raws, Aufrufe zu 3 -> mindestens zwei
+    con = db.connect(root)
+
+    sicht = db.connect(root, create=False)               # sieht nur, was festgeschrieben ist
+
+    def abbrechen(done, total, name):
+        if sicht.execute("SELECT COUNT(*) FROM image").fetchone()[0] >= 3:
+            raise KeyboardInterrupt("abgebrochen")
+
+    with pytest.raises(KeyboardInterrupt):
+        index.run(root, con, cfg, abbrechen)
+    con.close()
+    # Der fertige Aufruf steht in der Datenbank, auch ohne dass der Lauf zu Ende kam.
+    neu = db.connect(root, create=False)
+    fertig = neu.execute("SELECT COUNT(*) FROM image WHERE preview_source = 'adobe-dng'").fetchone()[0]
+    assert fertig >= 3
+    assert neu.execute("SELECT COUNT(*) FROM dng_state WHERE state = 'ok'").fetchone()[0] == fertig
+    gewandelt = sum(len(c["files"]) for c in fake.calls())
+    index.run(root, neu, cfg)
+    nachher = sum(len(c["files"]) for c in fake.calls()) - gewandelt
+    assert nachher == 6 - fertig, "nur der Rest wird gewandelt"
+    assert neu.execute("SELECT COUNT(*) FROM image WHERE preview_source = 'adobe-dng'").fetchone()[0] == 6
+    neu.close()
+
+
+def test_gescheiterte_wandlung_wird_nicht_bei_jedem_scan_neu_versucht(tmp_path, cfg, fake, monkeypatch):
+    root = make_shoot(tmp_path, n=3)
+    monkeypatch.setenv("FAKE_DNG_SKIP", "DSC00002")
+    con = db.connect(root)
+    index.run(root, con, cfg)
+    n = len(fake.calls())
+    assert con.execute("SELECT state FROM dng_state WHERE rel_path LIKE '%DSC00002%'").fetchone()[0] == "failed"
+    index.run(root, con, cfg)
+    assert len(fake.calls()) == n, "nichts hat sich geaendert: kein neuer Versuch"
+    monkeypatch.delenv("FAKE_DNG_SKIP")
+    index.run(root, con, cfg)
+    assert len(fake.calls()) == n                        # auch nicht von selbst
+    assert index.run(root, con, cfg, retry_failed=True)[0] == 1          # "Erneut versuchen"
+    src = dict(con.execute("SELECT filename, preview_source FROM image").fetchall())
+    assert src["DSC00002.ARW"] == "adobe-dng"
+    # Ein geaenderter Stand des Converters (Fingerabdruck) versucht es ebenfalls neu.
+    con.execute("UPDATE dng_state SET state = 'failed', fingerprint = 'alt'")
+    con.commit()
+    assert index.run(root, con, cfg)[0] == 3
+    con.close()
+
+
+def test_abgeschnittenes_sidecar_wird_nicht_ewig_wiederverwendet(tmp_path, cfg, fake):
+    root = make_shoot(tmp_path, n=3)
+    con = db.connect(root)
+    index.run(root, con, cfg)
+    rel = "01 Trauung/DSC00002.ARW"
+    sc = dng.sidecar_path(root, rel)
+    sc.write_bytes(sc.read_bytes()[:40])                 # abgeschnitten, der Stand sagt weiter "ok"
+    # Das Arbeitsbild im Cache ist weg (etwa weil der Cache geleert wurde): es muss neu entstehen.
+    sha = con.execute("SELECT preview_sha1 FROM image WHERE rel_path = ?", (rel,)).fetchone()[0]
+    (db.cache_dir(root) / f"{sha}.jpg").unlink()
+    n = sum(len(c["files"]) for c in fake.calls())
+    index.run(root, con, cfg)
+    assert sum(len(c["files"]) for c in fake.calls()) == n + 1       # einmal neu gewandelt
+    assert dng.sidecar_path(root, rel).stat().st_size > 1000
+    assert con.execute("SELECT preview_source FROM image WHERE rel_path = ?", (rel,)).fetchone()[0] == "adobe-dng"
+    con.close()
+
+
+def test_lesefehler_laesst_die_alte_zeile_und_ihre_ableitungen_stehen(tmp_path):
+    root = make_shoot(tmp_path, n=3)
+    con = db.connect(root)
+    index.run(root, con, config.load())
+    iid = con.execute("SELECT id FROM image ORDER BY id LIMIT 1").fetchone()[0]
+    con.execute("INSERT INTO measure (image_id, aesthetic, passes) VALUES (?, 4.0, '{}')", (iid,))
+    con.execute("UPDATE image SET orientation = NULL")   # erzwingt das erneute Lesen
+    con.commit()
+    (root / "01 Trauung" / "DSC00001.ARW").write_bytes(b"kaputt")    # ein Lesefehler wie auf einem ruckelnden NAS
+    index.run(root, con, config.load())
+    row = con.execute("SELECT preview_sha1 FROM image WHERE id = ?", (iid,)).fetchone()
+    assert row["preview_sha1"] is not None
+    assert con.execute("SELECT COUNT(*) FROM measure WHERE image_id = ?", (iid,)).fetchone()[0] == 1
+    con.close()
+
+
+def test_start_des_converters_scheitert_ohne_den_job_abzubrechen(tmp_path, cfg):
+    root = make_shoot(tmp_path, n=3)
+    kaputt = tmp_path / "kaputt"
+    kaputt.write_text("#!/gibt/es/nicht\n")
+    kaputt.chmod(0o755)
+    cfg["dng"]["converter"] = str(kaputt)
+    con = db.connect(root)
+    total, notes = index.run(root, con, cfg)
+    assert total == 3 and any("startet nicht" in n.reason for n in notes)
+    assert {r[0] for r in con.execute("SELECT preview_source FROM image")} == {"embedded"}
+    # Ein Startfehler ist kein Merkmal der Dateien: nichts wird als gescheitert vermerkt.
+    assert con.execute("SELECT COUNT(*) FROM dng_state").fetchone()[0] == 0
+    con.close()
+
+
+def test_befehlszeile_bleibt_unter_der_windows_grenze():
+    lang = "x" * 400
+    items = [(f"r{i}", Path(f"//nas/{lang}/DSC{i:05d}.ARW")) for i in range(100)]
+    got = dng.batches(items, 100, max_chars=5000)
+    assert len(got) > 1 and sum(len(b) for b in got) == 100
+    assert all(sum(len(str(p)) + 3 for _r, p in b) <= 5000 for b in got)
+    assert dng.MAX_COMMAND_CHARS < 32767
+
+
+def test_zwei_gleich_benannte_sidecars_in_verschiedenen_phasen_bleiben_getrennt(tmp_path, cfg):
+    root = make_shoot(tmp_path)
+    con = db.connect(root)
+    index.run(root, con, cfg)
+    a = dng.sidecar_path(root, "01 Trauung/DSC00001.ARW")
+    b = dng.sidecar_path(root, "02 Feier/DSC00001.ARW")
+    assert a != b and a.exists() and b.exists()
+    con.close()

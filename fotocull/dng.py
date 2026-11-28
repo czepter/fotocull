@@ -22,13 +22,14 @@ und an Anwenderberichten, siehe Hinweis unten):
   beschaeftigt, darum laufen die Aufrufe hintereinander, nicht nebeneinander;
 - ``-d DIR``  Ausgabeordner (Dateiname: ``<Raw-Name ohne Endung>.dng``).
 
-Hinweis: Adobes PDF (dng_commandline.pdf) liess sich hier nicht abrufen; ``-fl``, ``-mp``,
-``-d``, ``-c``, ``-u``, ``-l``, ``-e``, ``-p0``/``-p2`` und ``-lossy`` stehen in
-dokumentierten Beispielen, ``-side`` nur in Anwenderberichten. Der Converter meldet Fehler
-still, darum zaehlt allein, ob die Ausgabedatei da ist - nicht der Exit-Code.
+Hinweis: Adobes PDF (dng_commandline.pdf) liess sich hier nicht abrufen, die Flags stehen
+aber alle in Adobes eigener Beschreibung der Kommandozeile (auch ``-side``) und in
+dokumentierten Beispielen. Der Converter meldet Fehler still, darum zaehlt allein, ob die
+Ausgabedatei da ist - nicht der Exit-Code.
 
-Auf Linux gibt es keinen Converter; ein ueber ``dng.converter`` eingestellter Pfad (etwa
-ein wine-Aufruf) wird wie jeder andere behandelt.
+Auf Linux gibt es keinen Converter; ein ueber ``dng.converter`` eingestellter Pfad wird wie
+jeder andere behandelt. Er muss eine **ausfuehrbare Datei** sein: ein wine-Aufruf gehoert in
+ein Wrapper-Skript (``exec wine "Adobe DNG Converter.exe" "$@"``), nicht in den Pfad.
 """
 
 from __future__ import annotations
@@ -44,6 +45,29 @@ from pathlib import Path
 from typing import Callable
 
 from . import db, runtime
+
+MIN_SIDE = 1536             # so gross ist das Arbeitsbild; ein kleineres DNG waere nur Verlust
+MAX_COMMAND_CHARS = 24000   # Windows erlaubt 32 767 Zeichen je Befehlszeile
+
+
+class LaunchFailed(str):
+    """Fehlertext: der Converter liess sich nicht starten (nicht: er scheiterte an einem Raw).
+    Das ist kein Merkmal der Datei und wird darum nicht fuer sie vermerkt."""
+
+
+def side_px(cfg: dict) -> int:
+    return max(MIN_SIDE, int((cfg.get("dng") or {}).get("side_px", 1600)))
+
+
+def fingerprint(cfg: dict, exe: Path) -> str:
+    """Wovon ein Sidecar abhaengt ausser dem Raw: Groesse und Stand des Converters. Aendert
+    sich eines, wird neu gewandelt (und ein vermerkter Fehler neu versucht)."""
+    try:
+        st = exe.stat()
+        stand = f"{st.st_size}:{int(st.st_mtime)}"
+    except OSError:
+        stand = "?"
+    return f"side={side_px(cfg)};exe={stand}"
 
 MAC = "/Applications/Adobe DNG Converter.app/Contents/MacOS/Adobe DNG Converter"
 WINDOWS = r"C:\Program Files\Adobe\Adobe DNG Converter\Adobe DNG Converter.exe"
@@ -73,22 +97,26 @@ def sidecar_path(shoot: Path, rel_path: str) -> Path:
     return sidecar_dir(shoot) / f"{hashlib.sha1(rel_path.encode('utf-8')).hexdigest()[:16]}.dng"
 
 
-def batches(items: list[tuple[str, Path]], size: int) -> list[list[tuple[str, Path]]]:
+def batches(items: list[tuple[str, Path]], size: int,
+            max_chars: int = MAX_COMMAND_CHARS) -> list[list[tuple[str, Path]]]:
     """In Aufrufe zu hoechstens ``size`` Dateien. Der Converter benennt die Ausgabe nach
     dem Raw ohne Endung, also darf kein Name zweimal in einem Aufruf vorkommen
     (A.ARW und A.CR2, oder dieselbe Nummer aus zwei Unterordnern): solche Dateien
-    kommen in den naechsten Aufruf."""
+    kommen in den naechsten Aufruf. Die Befehlszeile bleibt unter ``max_chars`` Zeichen
+    (Windows: 32 767), auch bei langen Pfaden auf einem Netzlaufwerk."""
     out: list[list[tuple[str, Path]]] = []
     pending = list(items)
     while pending:
-        batch, seen, rest = [], set(), []
+        batch, seen, rest, chars = [], set(), [], 0
         for rel, path in pending:
             key = path.stem.lower()
-            if key in seen or len(batch) >= size:
+            need = len(str(path)) + 3
+            if key in seen or len(batch) >= size or (batch and chars + need > max_chars):
                 rest.append((rel, path))
             else:
                 seen.add(key)
                 batch.append((rel, path))
+                chars += need
         out.append(batch)
         pending = rest
     return out
@@ -100,49 +128,66 @@ def _spawn(cmd: list[str]) -> subprocess.Popen:
 
 
 def convert(shoot: Path, items: list[tuple[str, Path]], cfg: dict,
-            progress: Callable[[int, int, str], None] | None = None) -> dict[str, Path | str]:
+            progress: Callable[[int, int, str], None] | None = None,
+            on_batch: Callable[[dict[str, "Path | str"]], None] | None = None
+            ) -> dict[str, Path | str]:
     """Raws in DNG-Sidecars wandeln. ``items``: (rel_path, Pfad). Gibt je rel_path den
-    Pfad des Sidecars oder einen Fehlertext zurueck. Ein Abbruch (die ``progress``-
-    Funktion wirft KeyboardInterrupt) beendet den Converter samt Kindprozessen."""
+    Pfad des Sidecars oder einen Fehlertext zurueck (``LaunchFailed``, wenn der Converter gar
+    nicht startete). ``on_batch`` bekommt die Ergebnisse jedes fertigen Aufrufs sofort, damit
+    der Index sie festschreiben kann: ein Abbruch bei 90 % verliert nichts. Ein Abbruch (die
+    ``progress``-Funktion wirft KeyboardInterrupt) beendet den Converter samt Kindprozessen."""
     exe = converter_path(cfg)
     if exe is None:
-        return {rel: "Adobe DNG Converter nicht gefunden" for rel, _ in items}
+        return {rel: LaunchFailed("Adobe DNG Converter nicht gefunden") for rel, _ in items}
     d = cfg["dng"]
-    side, size = int(d["side_px"]), max(1, int(d["batch"]))
+    side, size = side_px(cfg), max(1, int(d["batch"]))
     root = sidecar_dir(shoot)
     root.mkdir(parents=True, exist_ok=True)
     out: dict[str, Path | str] = {}
     done = 0
+    broken: str | None = None
     for batch in batches(items, size):
-        tmp = Path(tempfile.mkdtemp(prefix="batch-", dir=root))
-        cmd = [str(exe), "-lossy", "-side", str(side), "-p2", "-fl", "-mp", "-d", str(tmp),
-               *[str(p) for _, p in batch]]
-        try:
-            proc = _spawn(cmd)
+        got: dict[str, Path | str] = {}
+        if broken:                          # der Start scheiterte schon einmal: nicht weiter versuchen
+            got = {rel: LaunchFailed(broken) for rel, _ in batch}
+        else:
+            tmp = Path(tempfile.mkdtemp(prefix="batch-", dir=root))
+            cmd = [str(exe), "-lossy", "-side", str(side), "-p2", "-fl", "-mp", "-d", str(tmp),
+                   *[str(p) for _, p in batch]]
             try:
-                while proc.poll() is None:
-                    time.sleep(0.4)
-                    if progress:
-                        got = sorted(tmp.glob("*.dng"), key=lambda f: f.stat().st_mtime)
-                        progress(done + len(got), len(items),
-                                 f"DNG: {got[-1].stem}" if got else "DNG: warte auf den Converter")
-            except BaseException:
-                runtime.kill_group(proc)
-                raise
-            for rel, path in batch:
-                made = tmp / f"{path.stem}.dng"
-                if not made.exists():                 # die Dateinamen-Gross/Klein-Schreibung
-                    made = next((f for f in tmp.glob("*.dng") if f.stem.lower() == path.stem.lower()),
-                                made)
-                if made.exists() and made.stat().st_size > 0:
-                    final = sidecar_path(shoot, rel)
-                    os.replace(made, final)
-                    out[rel] = final
+                try:
+                    proc = _spawn(cmd)
+                except OSError as exc:
+                    broken = f"Converter startet nicht: {exc}"
+                    got = {rel: LaunchFailed(broken) for rel, _ in batch}
                 else:
-                    out[rel] = f"kein DNG erzeugt (Exit-Code {proc.returncode})"
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+                    try:
+                        while proc.poll() is None:
+                            time.sleep(0.4)
+                            if progress:
+                                made = sorted(tmp.glob("*.dng"), key=lambda f: f.stat().st_mtime)
+                                progress(done + len(made), len(items),
+                                         f"DNG: {made[-1].stem}" if made else "DNG: warte auf den Converter")
+                    except BaseException:
+                        runtime.kill_group(proc)
+                        raise
+                    for rel, path in batch:
+                        made = tmp / f"{path.stem}.dng"
+                        if not made.exists():             # Gross-/Kleinschreibung des Namens
+                            made = next((f for f in tmp.glob("*.dng")
+                                         if f.stem.lower() == path.stem.lower()), made)
+                        if made.exists() and made.stat().st_size > 0:
+                            final = sidecar_path(shoot, rel)
+                            os.replace(made, final)
+                            got[rel] = final
+                        else:
+                            got[rel] = f"kein DNG erzeugt (Exit-Code {proc.returncode})"
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+        out.update(got)
         done += len(batch)
+        if on_batch:
+            on_batch(got)                       # festschreiben, bevor der naechste Aufruf beginnt
         if progress:
             progress(done, len(items), f"DNG: {batch[-1][1].name}")
     return out

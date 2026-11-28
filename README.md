@@ -110,7 +110,7 @@ fotocull models                 # Rechenwerk, Pakete, Gewichte, Lizenzen
 fotocull bench "<shoot>"        # Millisekunden je Bild und Durchgang auf diesem Rechner
 ```
 
-Das Extra `lokal` zieht torch, transformers, pyiqa, onnxruntime, rawpy und Zubehör. Das
+Das Extra `lokal` zieht torch, transformers, pyiqa, onnxruntime und Zubehör. Das
 Paket `insightface` gehört **nicht** dazu (kein Rad für macOS arm64, braucht einen
 Compiler): fotocull rechnet die drei ONNX-Dateien aus `buffalo_l` selbst. Sind die Modelle da (Pakete oder Laufzeit), läuft die Messung im Scan mit (`measure.enabled =
 "auto"`). Fehlen Gewichte, wird der Durchgang mit einem Hinweis übersprungen;
@@ -200,7 +200,7 @@ Motiv für die Motivschärfe; wer es auf der CPU nicht abwarten will, lässt es 
 Das DMG bleibt schlank und ohne torch (PyInstaller schließt es mit Absicht aus).
 Die Modelle kommen aus der App selbst, siehe „Installieren aus der App“. Die
 `.py`-Quellen von fotocull liegen als Daten im Bundle (`fotocull-src`), damit der
-Worker der Laufzeit sie findet. rawpy gehört zur Laufzeit.
+Worker der Laufzeit sie findet.
 
 ## Oberfläche
 

@@ -7,8 +7,8 @@ dieses Bild, nie wieder das Raw. Quelle, in dieser Reihenfolge:
 
 1. der Adobe DNG Converter wandelt das Raw in ein verkleinertes DNG-Sidecar (``dng.py``);
    das Arbeitsbild ist der von Adobe gerechnete Preview darin
-   (``preview_source = 'adobe-dng'``). Hat das DNG keinen brauchbaren Preview, rechnet
-   rawpy es (nur wenn installiert);
+   (``preview_source = 'adobe-dng'``), mit der Lage aus dem IFD0 des DNG gedreht. Ein DNG
+   ohne brauchbaren Preview wird einmal neu gewandelt, dann gilt Punkt 2;
 2. ohne Converter der eingebettete Preview des Raws (``preview_source = 'embedded'``),
    mit Anmerkung. Sobald der Converter da ist, wertet ein erneuter Lauf diese Bilder auf
    und verwirft ihre Messung.
@@ -27,7 +27,7 @@ from typing import Callable, Iterable
 
 from PIL import Image
 
-from . import dng, raw, render
+from . import dng, raw
 from .db import cache_dir
 
 
@@ -84,37 +84,43 @@ def make_working_image(data: bytes, orientation: int | None, px: int) -> tuple[b
         im.load()
         if op is not None:
             im = im.transpose(op)
-        out = render.to_jpeg(im, px)
+        out = _to_jpeg(im, px)
     w, h = _jpeg_size(out)
     return out, w or 0, h or 0
 
 
-def _upright(orientation: int | None, pw: int, ph: int) -> int | None:
-    """Welche Drehung noch auf den Preview eines DNG-Sidecars gehoert. Adobe rechnet die
-    Previews aufrecht, das DNG selbst behaelt die Lage des Raws im IFD0. Ist die Lage eine
-    Vierteldrehung (5 bis 8) und der Preview *quer*, gehoert sie noch drauf; ist er schon
-    hochkant, wurde sie angewandt. (Angenommen nach Adobes Verhalten - an einem echten
-    Converter noch nicht geprueft.)"""
-    if orientation in (5, 6, 7, 8) and pw < ph:
-        return 1
-    return orientation
+def _to_jpeg(img: Image.Image, px: int) -> bytes:
+    """Auf lange Kante ``px`` verkleinern (nie vergroessern) und als JPEG q90."""
+    img = img.convert("RGB")
+    img.thumbnail((px, px), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=90)
+    return buf.getvalue()
 
 
-def _from_sidecar(info, data: bytes | None, sidecar: Path, px: int, rel, notes):
-    """Das Arbeitsbild aus den Preview-Bytes eines DNG-Sidecars, oder ``None``, wenn es
-    keine gibt oder sie sich nicht dekodieren lassen."""
-    if data is None:
-        return None
+def _sidecar_image(sidecar: Path, px: int):
+    """(info, (Bytes, Breite, Hoehe)) aus einem DNG-Sidecar, oder ``(None, Grund)``. Ein
+    Sidecar zaehlt nur, wenn es sich lesen laesst und einen dekodierbaren Preview traegt: eine
+    abgeschnittene oder preview-lose Datei darf nicht fuer immer wiederverwendet werden.
+    Die Lage ist die aus dem IFD0 des DNG (das Standardverfahren fuer Previews aus DNG)."""
     try:
-        pw, ph = _jpeg_size(data)
-        return make_working_image(data, _upright(info.orientation, pw or 0, ph or 0), px)
+        info = raw.read(sidecar)
+    except (raw.NotARawError, OSError) as exc:
+        return None, f"nicht lesbar: {exc}"
+    if info.preview is None:
+        return None, "ohne Preview"
+    try:
+        return info, make_working_image(info.preview, info.orientation, px)
     except (OSError, ValueError, SyntaxError):
-        return None
+        return None, "Preview nicht dekodierbar"
 
 
-def _index_one(shoot: Path, path: Path, cfg: dict, cache: Path,
-               sidecar: Path | None, stat: os.stat_result | None) -> tuple[dict, list[Note]]:
-    """Liest EXIF und Preview, aus dem DNG-Sidecar, wo es einen gibt, sonst aus dem Raw."""
+def _index_one(shoot: Path, path: Path, cfg: dict, cache: Path, sidecar: Path | None,
+               stat: os.stat_result | None, fallback: bool = True
+               ) -> tuple[dict, list[Note], str]:
+    """Liest EXIF und Preview, aus dem DNG-Sidecar, wo es einen gibt, sonst aus dem Raw.
+    Der dritte Wert: ``ok`` (aus dem Sidecar), ``bad`` (Sidecar unbrauchbar; mit
+    ``fallback=False`` wird dann gar nicht erst das Raw gelesen) oder ``none``."""
     rel = path.relative_to(shoot)
     px = int(cfg["index"]["preview_px"])
     row = {
@@ -125,47 +131,41 @@ def _index_one(shoot: Path, path: Path, cfg: dict, cache: Path,
         "raw_mtime": stat.st_mtime if stat else None, "raw_size": stat.st_size if stat else None,
     }
     notes: list[Note] = []
+    status = "none"
     if sidecar is not None:
-        try:
-            info = raw.read(sidecar)
-        except (raw.NotARawError, OSError) as exc:
-            notes.append(Note(str(rel), f"DNG-Sidecar nicht lesbar: {exc}"))
-        else:
-            result = _from_sidecar(info, info.preview, sidecar, px, rel, notes)
-            if result is None and render.importable():
-                # Kein brauchbarer Preview im DNG: rawpy rechnet das kleine DNG.
+        info, got = _sidecar_image(sidecar, px)
+        if info is not None:
+            out, w, h = got
+            row["captured_at"] = info.captured_at
+            row["camera_serial"] = info.camera_serial or row["camera_serial"]
+            if row["captured_at"] is None:               # selten: EXIF im DNG fehlt
                 try:
-                    info.orientation = 1
-                    result = _from_sidecar(info, render.render_dng(sidecar, px), sidecar, px,
-                                           rel, notes)
-                except Exception as exc:                     # noqa: BLE001
-                    notes.append(Note(str(rel), f"DNG nicht gerechnet: {exc}"))
-            if result is not None:
-                out, w, h = result
-                row["captured_at"] = info.captured_at
-                row["camera_serial"] = info.camera_serial or row["camera_serial"]
-                if row["captured_at"] is None:               # selten: EXIF im DNG fehlt
-                    try:
-                        row["captured_at"] = raw.read(path).captured_at
-                    except (raw.NotARawError, OSError):
-                        pass
-                _store(cache, row, out, w, h, "adobe-dng")
-                return row, notes
-            notes.append(Note(str(rel), "DNG-Sidecar ohne Preview"))
+                    row["captured_at"] = raw.read(path).captured_at
+                except (raw.NotARawError, OSError):
+                    pass
+            _store(cache, row, out, w, h, "adobe-dng")
+            return row, notes, "ok"
+        notes.append(Note(str(rel), f"DNG-Sidecar {got}"))
+        status = "bad"
+        if not fallback:
+            return row, notes, status
 
     # Rueckfall: der eingebettete Preview des Raws.
     try:
         info = raw.read(path)
     except (raw.NotARawError, OSError) as exc:
-        return row, notes + [Note(str(rel), f"nicht lesbar: {exc}")]
+        return row, notes + [Note(str(rel), f"nicht lesbar: {exc}")], status
     row["captured_at"] = info.captured_at
     row["orientation"] = info.orientation
     row["camera_serial"] = info.camera_serial or row["camera_serial"]
     if info.preview is None:
-        return row, notes + [Note(str(rel), "nopreview")]
-    data, w, h = make_working_image(info.preview, info.orientation, px)
+        return row, notes + [Note(str(rel), "nopreview")], status
+    try:
+        data, w, h = make_working_image(info.preview, info.orientation, px)
+    except (OSError, ValueError, SyntaxError):
+        return row, notes + [Note(str(rel), "Preview nicht dekodierbar")], status
     _store(cache, row, data, w, h, "embedded")
-    return row, notes
+    return row, notes, status
 
 
 def _store(cache: Path, row: dict, data: bytes, w: int, h: int, source: str) -> None:
@@ -227,25 +227,62 @@ def _stat(path: Path) -> os.stat_result | None:
         return None
 
 
+def _write(con: sqlite3.Connection, known: dict, row: dict, notes: list[Note],
+           note_list: list[Note]) -> None:
+    """Eine Zeile festschreiben. Hat das Lesen diesmal nichts ergeben (das Netzlaufwerk
+    ruckelte), bleibt die alte Zeile samt ihren abgeleiteten Daten, wie sie war. Nur ein
+    tatsaechlich anderes neues Arbeitsbild verwirft Technik, Messung, Vektor und Bewertung."""
+    prev = known.get(row["rel_path"])
+    if row["preview_sha1"] is None and prev is not None and prev["preview_sha1"]:
+        note_list.append(Note(row["rel_path"], "Lesen schlug fehl, die vorhandene Zeile bleibt"))
+        return
+    if prev and row["preview_sha1"] and prev["preview_sha1"] != row["preview_sha1"]:
+        _invalidate(con, row["rel_path"])
+    con.execute(_UPSERT, row)
+
+
+def _state(con: sqlite3.Connection, rel: str, st: os.stat_result | None, fp: str | None,
+           state: str, note: str = "") -> None:
+    con.execute(
+        """INSERT INTO dng_state (rel_path, raw_size, raw_mtime, fingerprint, state, note)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(rel_path) DO UPDATE SET raw_size=excluded.raw_size,
+             raw_mtime=excluded.raw_mtime, fingerprint=excluded.fingerprint,
+             state=excluded.state, note=excluded.note""",
+        (rel, st.st_size if st else None, st.st_mtime if st else None, fp, state, note))
+
+
 def run(
     shoot: Path,
     con: sqlite3.Connection,
     cfg: dict,
     progress: Callable[[int, int, str], None] | None = None,
+    retry_failed: bool = False,
 ) -> tuple[int, list[Note]]:
-    """Idempotent: ein Raw, dessen Arbeitsbild im Cache liegt und das sich seit dem Wandeln
-    nicht geaendert hat (Groesse, Zeit), wird uebersprungen. Ein zweiter Lauf nach Nachschub
-    kostet nur die neuen. Ohne Converter reicht das vorhandene Bild; mit Converter werden
-    Bilder, die nur aus dem eingebetteten Preview stammen, aufgewertet."""
+    """Idempotent. Ein Raw, dessen Arbeitsbild im Cache liegt und das sich seit dem Wandeln
+    nicht geaendert hat (Groesse, Zeit, Stand des Converters), wird uebersprungen; ein
+    Raw, dessen Wandlung scheiterte, erst wieder, wenn sich eines davon aendert oder
+    ``retry_failed`` gesetzt ist. Jeder fertige Aufruf des Converters wird sofort
+    festgeschrieben: ein Abbruch bei 90 % kostet bei der Wiederholung nur die letzten 10 %.
+    Ohne Converter reicht das vorhandene Bild; mit Converter werden Bilder, die nur aus dem
+    eingebetteten Preview stammen, aufgewertet."""
     cache = cache_dir(shoot)
     cache.mkdir(parents=True, exist_ok=True)
     converter = dng.converter_path(cfg)
+    fp = dng.fingerprint(cfg, converter) if converter else None
 
-    known: dict[str, sqlite3.Row] = {
-        r["rel_path"]: r
-        for r in con.execute(
-            "SELECT rel_path, preview_sha1, orientation, preview_source, raw_mtime, raw_size FROM image")
-    }
+    known = {r["rel_path"]: r for r in con.execute(
+        "SELECT rel_path, preview_sha1, orientation, preview_source, raw_mtime, raw_size FROM image")}
+    dstate = {r["rel_path"]: r for r in con.execute("SELECT * FROM dng_state")}
+
+    def same(rel: str, st) -> str | None:
+        """Der vermerkte Stand dieses Raws, wenn er noch gilt (Groesse, Zeit, Converter)."""
+        d = dstate.get(rel)
+        if d and st is not None and d["raw_size"] == st.st_size and d["raw_mtime"] == st.st_mtime \
+                and d["fingerprint"] == fp:
+            return d["state"]
+        return None
+
     todo: list[tuple[Path, str, os.stat_result | None]] = []
     for path in find_raws(shoot, cfg):
         rel = str(path.relative_to(shoot))
@@ -257,52 +294,93 @@ def run(
         if prev and sha1 and prev["orientation"] and (cache / f"{sha1}.jpg").exists():
             if converter is None:
                 continue                  # schon da; ohne Converter gibt es nichts aufzuwerten
-            if (prev["preview_source"] == "adobe-dng" and st is not None
-                    and prev["raw_size"] == st.st_size and prev["raw_mtime"] == st.st_mtime):
+            stand = same(rel, st)
+            if stand == "ok" and prev["preview_source"] == "adobe-dng":
                 continue                  # schon gewandelt, das Raw ist unveraendert
+            if stand == "failed" and not retry_failed:
+                continue                  # der Versuch scheiterte, nichts hat sich geaendert
         todo.append((path, rel, st))
 
     notes: list[Note] = []
     if not todo:
         return 0, notes
-    # DNG-Sidecars: nur wandeln, was noch keinen aktuellen hat (der Cache der
-    # Arbeitsbilder kann fehlen, die DNGs nicht).
-    sidecars: dict[str, Path | str] = {}
-    if converter:
-        need = []
-        for path, rel, st in todo:
-            existing = dng.sidecar_path(shoot, rel)
-            prev = known.get(rel)
-            fresh = (existing.exists() and prev and st is not None
-                     and prev["raw_size"] == st.st_size and prev["raw_mtime"] == st.st_mtime)
-            if fresh:
-                sidecars[rel] = existing
-            else:
-                need.append((rel, path))
-        if need:
-            sidecars.update(dng.convert(shoot, need, cfg, progress))
-        for rel, res in sidecars.items():
-            if isinstance(res, str):
-                notes.append(Note(rel, f"DNG-Sidecar fehlgeschlagen ({res}); eingebetteter Preview"))
-    else:
+    if converter is None:
         notes.append(Note("", "Adobe DNG Converter nicht gefunden: Arbeitsbilder aus den "
                               "eingebetteten Previews (Einstellungen › Lokale Modelle)"))
+    by_rel = {rel: (path, st) for path, rel, st in todo}
+    total, done = len(todo), 0
+    threads = cfg["index"]["threads"]
 
-    total = len(todo)
-    done = 0
-    with ThreadPoolExecutor(max_workers=cfg["index"]["threads"]) as pool:
-        futures = [pool.submit(_index_one, shoot, p, cfg, cache,
-                               sidecars.get(rel) if isinstance(sidecars.get(rel), Path) else None, st)
-                   for p, rel, st in todo]
-        for (path, rel, st), future in zip(todo, futures):
-            row, row_notes = future.result()
-            notes += row_notes
-            prev = known.get(row["rel_path"])
-            if prev and prev["preview_sha1"] != row["preview_sha1"]:
-                _invalidate(con, row["rel_path"])
-            con.execute(_UPSERT, row)
-            done += 1
-            if progress:
-                progress(done, total, row["filename"])
-    con.commit()
+    def finish(items: list[tuple[str, Path | None]], final: bool) -> list[str]:
+        """Die Raws ``items`` (rel, Sidecar oder None) zu Zeilen machen und festschreiben.
+        Gibt die rel_paths zurueck, deren Sidecar unbrauchbar war und noch einmal gewandelt
+        werden soll (nur wenn nicht ``final``)."""
+        nonlocal done
+        retry: list[str] = []
+        with ThreadPoolExecutor(max_workers=threads) as pool:
+            futures = [(rel, pool.submit(_index_one, shoot, by_rel[rel][0], cfg, cache, sc,
+                                         by_rel[rel][1], final or sc is None))
+                       for rel, sc in items]
+            for rel, fut in futures:
+                row, row_notes, status = fut.result()
+                st = by_rel[rel][1]
+                if status == "bad" and not final:
+                    sc = dng.sidecar_path(shoot, rel)
+                    sc.unlink(missing_ok=True)       # abgeschnitten oder ohne Preview: weg damit
+                    retry.append(rel)
+                    continue
+                notes.extend(row_notes)
+                _write(con, known, row, row_notes, notes)
+                if converter is not None:
+                    if status == "ok":
+                        _state(con, rel, st, fp, "ok")
+                    elif status == "bad":            # auch der zweite Versuch scheiterte
+                        _state(con, rel, st, fp, "failed", "Sidecar unbrauchbar")
+                done += 1
+                if progress and converter is None:
+                    progress(done, total, row["filename"])
+        con.commit()
+        return retry
+
+    if converter is None:
+        finish([(rel, None) for _p, rel, _s in todo], True)
+        return total, notes
+
+    # Konvertieren, was keinen gueltigen Sidecar hat; jeden fertigen Aufruf sofort verarbeiten.
+    need: list[tuple[str, Path]] = []
+    reuse: list[tuple[str, Path | None]] = []
+    skip: list[tuple[str, Path | None]] = []
+    for path, rel, st in todo:
+        sc = dng.sidecar_path(shoot, rel)
+        stand = same(rel, st)
+        if stand == "failed" and not retry_failed:
+            skip.append((rel, None))                 # scheiterte, unveraendert: nur der Rueckfall
+        elif stand == "ok" and sc.exists():
+            reuse.append((rel, sc))
+        else:
+            sc.unlink(missing_ok=True)
+            need.append((rel, path))
+    again: list[str] = []
+    if skip:
+        finish(skip, True)
+    if reuse:
+        again += finish(reuse, False)
+
+    def handle(got: dict, final: bool) -> list[str]:
+        failed = {r: v for r, v in got.items() if isinstance(v, str)}
+        for rel, why in failed.items():
+            notes.append(Note(rel, f"DNG-Sidecar fehlgeschlagen ({why}); eingebetteter Preview"))
+        redo = finish([(r, v) for r, v in got.items() if isinstance(v, Path)], final)
+        finish([(rel, None) for rel in failed], True)
+        for rel, why in failed.items():
+            if not isinstance(why, dng.LaunchFailed):   # ein Startfehler ist kein Merkmal der Datei
+                _state(con, rel, by_rel[rel][1], fp, "failed", str(why))
+        con.commit()
+        return redo
+
+    if need:
+        dng.convert(shoot, need, cfg, progress, lambda got: again.extend(handle(got, False)))
+    if again:                                        # unbrauchbare Sidecars: einmal neu, dann Rueckfall
+        dng.convert(shoot, [(rel, by_rel[rel][0]) for rel in again], cfg, progress,
+                    lambda got: handle(got, True))
     return total, notes

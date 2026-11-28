@@ -62,14 +62,18 @@ Oberfläche sehen ein fertig gerendertes Arbeitsbild, und das Raw wird nur einma
 
 **Ablauf.** Sobald ein Ordner gewählt ist, wandelt fotocull jedes Raw (ARW, CR2, CR3, DNG)
 mit dem **Adobe DNG Converter** in ein **verkleinertes, verlustbehaftetes DNG**
-(`-lossy -side 1600`, konfigurierbar mit `dng.side_px`; kleiner ist schneller). Diese
+(`-lossy -side 1600`, konfigurierbar mit `dng.side_px`, mindestens 1536, der Größe des
+Arbeitsbilds; der Wert gehört zum Fingerabdruck des Sidecars, eine Änderung wandelt neu). Diese
 DNG-Sidecars sind Temp-Dateien im Cache des Shootings (`~/.fotocull/<id>/dng/`), nie im
 Shooting-Ordner und nie etwas, das der Benutzer sieht. („Sidecar“ heißt in diesem Abschnitt
 immer dieses DNG; die XMP-Sidecars des Exports sind etwas anderes.) Das Arbeitsbild ist der
 **von Adobe gerechnete JPEG-Preview** in diesem DNG (`-p2`, volle Größe in der reduzierten
 Auflösung), gelesen mit dem vorhandenen TIFF/DNG-Parser, nach EXIF gedreht und auf
-`index.preview_px` (1536) lange Kante begrenzt, als JPEG q90 in `previews/`. Hat das DNG
-keinen brauchbaren Preview, rechnet **rawpy** das kleine DNG (nur wenn installiert).
+`index.preview_px` (1536) lange Kante begrenzt, als JPEG q90 in `previews/`. Ein
+DNG ohne brauchbaren Preview (abgeschnitten, preview-los) wird verworfen und einmal neu
+gewandelt; gelingt es auch dann nicht, gilt der eingebettete Preview des Raws, mit
+Anmerkung. rawpy ist nicht dabei: der Index läuft im Prozess der App, und das DMG hat
+keine Pakete.
 
 **Aufruf.** `<Converter> -lossy -side <px> -p2 -fl -mp -d <Ausgabeordner> <Raw> ...`, viele
 Dateien je Aufruf (der Start kostet einmal je Aufruf; `dng.batch`). `-mp` verarbeitet
@@ -80,15 +84,23 @@ Unterordnern), und jedes Ergebnis wird unter einem Namen aus dem Hash des Pfads 
 Shooting abgelegt. Als fertig gilt, was als Datei dasteht, nicht der Exit-Code (der
 Converter meldet Fehler still). Ein Abbruch beendet den Converter samt Kindprozessen.
 Die Flags stehen in Adobes „DNG Converter Command Line“; das PDF ließ sich nicht abrufen,
-`-fl`, `-mp`, `-d`, `-lossy`, `-p2` stehen in dokumentierten Beispielen, `-side` in
-Berichten von Anwendern.
+alle Flags stehen in Adobes eigener Beschreibung der Kommandozeile, auch `-side`.
 
 **Wo er liegt.** macOS `/Applications/Adobe DNG Converter.app/Contents/MacOS/Adobe DNG
 Converter`, Windows `C:\Program Files\Adobe\Adobe DNG Converter\Adobe DNG Converter.exe`,
-oder der Pfad aus `dng.converter`. Unter Linux gibt es keinen; ein eingestellter Pfad (etwa
-ein wine-Aufruf) gilt wie jeder andere. fotocull lädt und startet Adobes Installer nicht
+oder der Pfad aus `dng.converter`. Unter Linux gibt es keinen; ein eingestellter Pfad gilt wie jeder andere. Er muss eine
+**ausführbare Datei** sein: ein wine-Aufruf gehört in ein Wrapper-Skript
+(`exec wine "Adobe DNG Converter.exe" "$@"`), nicht in den Pfad. fotocull lädt und startet Adobes Installer nicht
 selbst (er braucht Administratorrechte und Adobes Bedingungen); die Karte „Lokale
 Modelle“ zeigt „gefunden“ oder „fehlt“ und öffnet Adobes Seite im Browser.
+
+**Festschreiben und Fehler.** Jeder fertige Aufruf des Converters wird sofort in die
+Datenbank geschrieben (`image`, `dng_state`): ein Abbruch bei 90 % kostet bei der
+Wiederholung nur die letzten 10 %. Ein gescheitertes Raw wird mit Größe, Zeit und Stand des
+Converters vermerkt und erst wieder versucht, wenn sich eines davon ändert oder der Benutzer
+„Erneut versuchen“ wählt; ein Startfehler des Converters gehört nicht zur Datei und wird nicht
+vermerkt. Ein Lesefehler lässt die alte Zeile samt Messung stehen. Die Befehlszeile bleibt unter
+24 000 Zeichen (Windows: 32 767), auch bei langen Netzpfaden.
 
 **Ohne Converter** nimmt fotocull den eingebetteten Preview des Raws, mit Anmerkung
 (`image.preview_source = 'embedded'`; mit Converter `'adobe-dng'`). Ein späterer Lauf nach
@@ -103,10 +115,10 @@ deshalb länger, einmal. Dafür bekommt fotocull Adobes Farbrendering und ein ei
 Format für ARW, CR2, CR3 und DNG. Die Zeit je Datei ließ sich hier nicht messen (kein
 Converter auf Linux).
 
-**Lage.** Adobe rechnet die Previews aufrecht, das DNG behält die Lage des Raws im IFD0.
-Ist sie eine Vierteldrehung und der Preview quer, wird sie noch angewandt; ist er schon
-hochkant, nicht. Die Drehung steckt danach im Bild, `image.orientation` steht auf 1.
-(Angenommen nach Adobes Verhalten, an einem echten Converter noch nicht geprüft.)
+**Lage.** Der Preview im DNG ist ungedreht; die Lage steht im IFD0 des DNG und wird immer
+auf ihn angewandt (das Standardverfahren für Previews aus DNG, auch bei quadratischen und
+Hochformaten; nichts wird geraten). Die Drehung steckt danach im Bild, `image.orientation`
+steht auf 1.
 
 **Öffnen und Messen.** Beim Öffnen eines Ordners startet Stufe 0 von selbst, mit
 Fortschritt je Datei, danach die Messung, wenn die Modelle installiert sind. Nicht in der
@@ -283,8 +295,7 @@ fotocull ui "<shoot>" --desktop
 ```
 
 Das Extra `lokal` zieht torch, torchvision, transformers, pyiqa, onnxruntime,
-opencv-python-headless, timm, einops, kornia und rawpy (der Rückfall für DNG ohne
-Preview). Das Paket `insightface` ist **nicht** mehr dabei. Das DMG bleibt schlank und ohne torch
+opencv-python-headless, timm, einops, kornia. Das Paket `insightface` ist **nicht** mehr dabei. Das DMG bleibt schlank und ohne torch
 (PyInstaller schließt es mit Absicht aus). Die Modelle kommen aus der App selbst:
 
 ### Installation in der App

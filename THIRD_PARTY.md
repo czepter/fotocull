@@ -69,4 +69,3 @@ ohne Pruefsumme von fotocull.
 |---|---|---|
 | Adobe DNG Converter | wandelt Raws in verkleinerte DNG-Sidecars (Arbeitsbilder); der Benutzer installiert ihn selbst von Adobes Seite | Adobes Lizenzbedingungen |
 | uv (astral-sh/uv) | baut die Laufzeit der App (fest eingetragene Fassung mit SHA-256) | MIT oder Apache-2.0 |
-| rawpy / LibRaw | Rückfall: ein DNG ohne Preview rechnen | MIT (rawpy), LGPL-2.1 oder CDDL-1.0 (LibRaw) |
