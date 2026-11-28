@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS image (
   width         INTEGER,
   height        INTEGER,
   orientation   INTEGER,
+  -- 'adobe-dng' (Preview aus dem DNG-Sidecar des Adobe DNG Converters) oder 'embedded'
+  -- (der eingebettete Preview des Raws, Rueckfall ohne Converter). NULL: aelterer Index.
+  preview_source TEXT,
+  -- Stand des Raws, als sein DNG-Sidecar entstand: aendert er sich, wird neu gewandelt.
+  raw_mtime     REAL,
+  raw_size      INTEGER,
   seen_at       TEXT
 );
 
@@ -108,6 +114,7 @@ CREATE TABLE IF NOT EXISTS measure (
   face_ratio        REAL,      -- Flaeche des groessten Gesichts / Bildflaeche
   eyes_closed       INTEGER,   -- Gesichter mit geschlossenen Augen (EAR)
   main_eyes_closed  INTEGER,   -- 1: beim groessten Gesicht sind die Augen zu
+  min_age           INTEGER,   -- Alter des juengsten erkannten Gesichts (genderage)
   eye_sharpness     REAL,      -- Laplacian auf den Augen des groessten Gesichts
   -- face_iqa
   face_iqa          REAL,      -- 0..1
@@ -276,7 +283,7 @@ def adopt(shoot: Path, quelle: str) -> str:
 
 
 BILD_SPALTEN = ("filename", "phase", "captured_at", "camera_serial",
-                "preview_sha1", "width", "height", "orientation", "seen_at")
+                "preview_sha1", "width", "height", "orientation", "preview_source", "raw_mtime", "raw_size", "seen_at")
 
 
 def merge(ziel: Path, quelle: Path,
@@ -306,7 +313,7 @@ def merge(ziel: Path, quelle: Path,
         setzen = ", ".join(f"{c}=excluded.{c}" for c in BILD_SPALTEN)
         for r in src.execute("SELECT * FROM image ORDER BY id"):
             rel = f"{prefix}/{r['rel_path']}"
-            werte = [rel] + [r[c] for c in BILD_SPALTEN]
+            werte = [rel] + [r[c] if c in r.keys() else None for c in BILD_SPALTEN]
             werte[1 + BILD_SPALTEN.index("phase")] = (
                 phase_of(rel) if phase_of else prefix.split("/")[0])
             con.execute(
@@ -425,13 +432,17 @@ def _migrate(con: sqlite3.Connection) -> None:
     have = {r["name"] for r in con.execute("PRAGMA table_info(image)")}
     if "orientation" not in have:
         con.execute("ALTER TABLE image ADD COLUMN orientation INTEGER")
+    for col, typ in (("preview_source", "TEXT"), ("raw_mtime", "REAL"), ("raw_size", "INTEGER")):
+        if col not in have:
+            con.execute(f"ALTER TABLE image ADD COLUMN {col} {typ}")
     have = {r["name"] for r in con.execute("PRAGMA table_info(cluster_member)")}
     if "pick_rank" not in have:
         # Leer heisst: fuer diese Serie hat die Vorauswahl nie gelaufen. Die
         # naechsten Stufen nehmen dann den Repraesentanten, wie vorher.
         con.execute("ALTER TABLE cluster_member ADD COLUMN pick_rank INTEGER")
     have = {r["name"] for r in con.execute("PRAGMA table_info(measure)")}
-    for col, typ in (("main_eyes_closed", "INTEGER"), ("score", "REAL"), ("score_genre", "TEXT")):
+    for col, typ in (("main_eyes_closed", "INTEGER"), ("min_age", "INTEGER"),
+                     ("score", "REAL"), ("score_genre", "TEXT")):
         if have and col not in have:
             # Indizes aus der ersten Fassung der Messung: leer, bis Stufe 1b neu laeuft.
             con.execute(f"ALTER TABLE measure ADD COLUMN {col} {typ}")
