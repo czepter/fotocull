@@ -8,13 +8,11 @@ Den liefert der native Dialog.
 
 from __future__ import annotations
 
-import os
-import sys
 import threading
 import time
 from pathlib import Path
 
-from . import config, server
+from . import config, plattform, server
 
 
 class Api:
@@ -27,40 +25,20 @@ class Api:
         import webview
 
         window = self.holder.get("window")
-        result = window.create_file_dialog(webview.FOLDER_DIALOG)
+        # pywebview 6 nennt es FileDialog.FOLDER; FOLDER_DIALOG ist dort veraltet, in 5 das einzige.
+        kind = getattr(getattr(webview, "FileDialog", None), "FOLDER", None) or webview.FOLDER_DIALOG
+        result = window.create_file_dialog(kind)
         return str(result[0]) if result else None
 
 
-def _env_fuer_kinder(env: dict, frozen: bool) -> dict:
-    """Die Umgebung fuer einen Browser, den das Bundle startet. PyInstaller setzt unter Linux
-    LD_LIBRARY_PATH auf die gebuendelten Bibliotheken; ein System-Browser, der damit startet,
-    laedt sie statt seiner eigenen und stuerzt ab. Der Bootloader legt den alten Wert in
-    LD_LIBRARY_PATH_ORIG ab (fehlt er, war die Variable vorher leer)."""
-    out = dict(env)
-    if frozen:
-        if "LD_LIBRARY_PATH_ORIG" in out:
-            out["LD_LIBRARY_PATH"] = out["LD_LIBRARY_PATH_ORIG"]
-        else:
-            out.pop("LD_LIBRARY_PATH", None)
-    return out
-
-
 def _browser_oeffnen(url: str) -> None:
-    """``webbrowser.open`` ohne die Bibliothekspfade des Bundles (der Kindprozess erbt os.environ,
-    also gilt die bereinigte Umgebung nur fuer die Dauer des Aufrufs)."""
+    """Die Adresse im Standardbrowser oeffnen. Ohne Browser reicht die Adresse in der Meldung."""
     import webbrowser
 
-    saved = dict(os.environ)
-    clean = _env_fuer_kinder(saved, bool(getattr(sys, "frozen", False)) and sys.platform.startswith("linux"))
     try:
-        os.environ.clear()
-        os.environ.update(clean)
         webbrowser.open(url)
-    except Exception:                      # noqa: BLE001 - ohne Browser reicht die Adresse oben
+    except Exception:                      # noqa: BLE001
         pass
-    finally:
-        os.environ.clear()
-        os.environ.update(saved)
 
 
 def _warten_bis_er_lauscht(srv, thread, timeout: float = 30.0) -> bool:
@@ -78,7 +56,7 @@ def _warten_bis_er_lauscht(srv, thread, timeout: float = 30.0) -> bool:
 
 
 def _browser(port: int, grund: str, srv=None, thread=None) -> None:
-    """Ohne Fenster-Toolkit (Linux ohne GTK/Qt, pywebview nicht installiert): die Oberflaeche
+    """Ohne Fenster (Windows ohne WebView2, pywebview oder GTK/Qt fehlen): die Oberflaeche
     im Browser oeffnen und den Server am Leben halten, bis der Prozess beendet wird. Der
     Server laeuft schon im Hintergrund-Thread (``srv``, ``thread``). Beenden: Strg+C, oder der
     Knopf "Beenden" auf der Startseite (``server.quit_hook``)."""
@@ -132,6 +110,13 @@ def run(shoot: Path | None = None, port: int | None = None) -> None:
     except ImportError:
         return _browser(port, "pywebview ist nicht installiert (`pip install fotocull[desktop]`).", srv, thread)
 
+    if not plattform.webview2_installed():
+        # Ohne WebView2 nimmt pywebview still den Internet-Explorer-Motor (MSHTML), und die
+        # Oberflaeche liefe dort kaputt. Besser der Browser, mit einem Hinweis, was fehlt.
+        return _browser(port, "Die WebView2-Laufzeit von Microsoft fehlt (sie steckt in Windows 11 und im "
+                              "aktuellen Edge; https://developer.microsoft.com/microsoft-edge/webview2/).",
+                        srv, thread)
+
     holder: dict = {}
     window = webview.create_window(
         "fotocull", f"http://127.0.0.1:{port}/", width=1280, height=840,
@@ -139,6 +124,7 @@ def run(shoot: Path | None = None, port: int | None = None) -> None:
     )
     holder["window"] = window
     try:
-        webview.start()
+        # Windows: ausdruecklich WebView2 (Edge), nie der alte MSHTML-Ersatz.
+        webview.start(gui="edgechromium") if plattform.is_windows() else webview.start()
     except Exception as exc:               # noqa: BLE001 - z.B. weder GTK noch Qt unter Linux
         _browser(port, f"Das Fenster lässt sich nicht öffnen ({type(exc).__name__}: {exc}).", srv, thread)

@@ -31,6 +31,8 @@ from pydantic import BaseModel
 from . import (cluster, config, dng, db, export, index, installer, lock, measure, runtime,
                score, select, shortlist, technical, wertung)
 from .measure import weights
+from . import plattform
+from .pathutil import canonical, path_key, replace_file, same_path
 
 STATIC = Path(__file__).parent / "static"
 RECENT = db.STATE / "recent.json"
@@ -80,8 +82,13 @@ class State:
         self.install: Install | None = None      # die laufende oder letzte Installation
         self.lock = threading.Lock()
 
+    def find(self, path: "str | Path") -> Shoot | None:
+        """Das offene Shooting zu diesem Pfad (unter Windows ohne Beachtung der Schreibweise)."""
+        want = path_key(path)
+        return next((s for s in self.shoots.values() if path_key(s.path) == want), None)
+
     def open(self, path: Path) -> Shoot:
-        found = self.shoots.get(str(path))
+        found = self.find(path)
         if found is None:
             found = self.shoots[str(path)] = Shoot(path)
         return found
@@ -98,7 +105,7 @@ def current(shoot: str | None = Query(None)) -> Shoot:
     """Jede Anfrage nennt ihr Shooting. Ohne Angabe geht es nur, solange genau
     eines offen ist - das ist der Weg fuer CLI-Start und Tests."""
     if shoot:
-        found = state.shoots.get(str(Path(shoot).expanduser().resolve()))
+        found = state.find(shoot)
         if found is None:
             raise HTTPException(400, "Dieses Shooting ist nicht offen")
         return found
@@ -122,7 +129,7 @@ def restore(shoot: Path | None) -> None:
     """Das Shooting vom Aufruf steht vorn, danach die Tabs von zuletzt.
     Ordner auf einem nicht gemounteten Volume werden uebersprungen."""
     if shoot:
-        state.open(shoot.resolve()).con().close()
+        state.open(canonical(shoot)).con().close()
     for path in read_open():
         if Path(path).is_dir():
             state.open(Path(path))
@@ -194,7 +201,7 @@ def _write_json_atomic(path: Path, data: Any) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     try:
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
-        os.replace(tmp, path)
+        replace_file(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -217,7 +224,7 @@ def update_recent(change: Callable[[list[dict]], list[dict]]) -> list[dict]:
         alle = _parse_recent()
         if alle is None:
             with contextlib.suppress(OSError):
-                os.replace(RECENT, RECENT.with_name(RECENT.name + ".kaputt"))
+                replace_file(RECENT, RECENT.with_name(RECENT.name + ".kaputt"))
             alle = []
         entries = change(alle)
         _write_json_atomic(RECENT, entries)
@@ -230,8 +237,8 @@ def touch_recent(shoot: Path, name: str, count: int) -> None:
     def change(alle: list[dict]) -> list[dict]:
         # Was am Eintrag haengt, bleibt haengen: der gemerkte Weg (mode) geht sonst
         # beim naechsten Oeffnen verloren.
-        vorher = next((e for e in alle if e.get("path") == str(shoot)), {})
-        entries = [e for e in alle if e.get("path") != str(shoot)]
+        vorher = next((e for e in alle if e.get("path") and same_path(e["path"], shoot)), {})
+        entries = [e for e in alle if not (e.get("path") and same_path(e["path"], shoot))]
         entries.insert(0, {
             **{k: v for k, v in vorher.items() if k in ("mode", "archived")},
             "path": str(shoot), "name": name, "images": count,
@@ -494,11 +501,11 @@ def api_mode(body: ModeBody) -> dict:
 
 @app.post("/api/reveal")
 def api_reveal(body: OpenBody) -> dict:
-    """Ordner im Finder zeigen. Nur ein Ordner, der auch existiert."""
+    """Ordner im Finder (Windows: Explorer) zeigen. Nur ein Ordner, der auch existiert."""
     path = Path(body.path).expanduser()
     if not path.is_dir():
         raise HTTPException(400, "Ordner existiert nicht")
-    subprocess.run(["open", "-R", str(path)], check=False)
+    plattform.reveal(path)
     return {"ok": True}
 
 
@@ -509,7 +516,7 @@ def api_inspect(path: str) -> dict:
 
 @app.post("/api/shoot/open")
 def api_open(body: OpenBody) -> dict:
-    path = Path(body.path).expanduser().resolve()
+    path = canonical(body.path)
     found = inspect(path)
     if not found["ok"]:
         raise HTTPException(400, found["reason"])
@@ -524,7 +531,7 @@ def api_open(body: OpenBody) -> dict:
 @app.post("/api/shoot/close")
 def api_close(body: OpenBody) -> list[dict]:
     """Nur aus dem Fenster nehmen. Die Datenbank im Ordner bleibt, wie sie ist."""
-    shoot = state.shoots.get(str(Path(body.path).expanduser().resolve()))
+    shoot = state.find(body.path)
     if shoot is None:
         return api_shoots()
     running = state.job_of(shoot)
@@ -581,7 +588,7 @@ def api_adopt(body: AdoptBody, shoot: Shoot = Depends(current)) -> dict:
 @app.post("/api/shoot/merge")
 def api_merge(body: OpenBody, shoot: Shoot = Depends(current)) -> dict:
     """Ein Unter-Shooting in dieses hier uebernehmen, statt alles neu einzulesen."""
-    quelle = Path(body.path).expanduser().resolve()
+    quelle = canonical(body.path)
     laeuft = state.job_of(shoot)
     if laeuft:
         raise HTTPException(409, f"Erst {STUFEN.get(laeuft.stage, laeuft.stage)} abwarten")
@@ -611,7 +618,7 @@ def api_config(shoot: str | None = Query(None)) -> dict:
     Ohne ``shoot`` sind es die globalen: die Seite ist auch ohne offenes
     Shooting erreichbar, dann gibt es eben keine oertlichen Ausnahmen.
     """
-    offen = state.shoots.get(str(Path(shoot).expanduser().resolve())) if shoot else None
+    offen = state.find(shoot) if shoot else None
     cfg = offen.cfg if offen else config.load()
     lokal = (offen.path / "fotocull.toml") if offen else None
     gemessen = False
@@ -650,7 +657,7 @@ def api_config_put(body: ConfigBody, shoot: str | None = Query(None)) -> dict:
     if unbekannt:
         raise HTTPException(400, f"Unbekannte Schluessel: {', '.join(sorted(unbekannt))}")
     werte = {k: _wert(body.table, k, v) for k, v in body.values.items()}
-    offen = state.shoots.get(str(Path(shoot).expanduser().resolve())) if shoot else None
+    offen = state.find(shoot) if shoot else None
     if body.scope == "shoot" and offen is None:
         raise HTTPException(400, "Für ein Shooting speichern geht nur mit offenem Shooting")
     warnungen = schreibe_config(offen, body.table, werte, body.scope)

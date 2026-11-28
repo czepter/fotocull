@@ -7,6 +7,7 @@ import json
 import sys
 from pathlib import Path
 
+from . import plattform
 from . import cluster, config, db, export, index, lock, measure, runtime, score, select, server, technical
 
 
@@ -246,6 +247,7 @@ def cmd_status(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    plattform.utf8_console()               # Windows: Umlaute und Zeichen wie › in der Konsole
     parser = argparse.ArgumentParser(prog="fotocull", description=__doc__)
     parser.add_argument("--offline", action="store_true",
                         help="sperrt die Installation und die Downloads der Modelle; alles andere braucht kein Netz")

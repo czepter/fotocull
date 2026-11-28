@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import lock
+from .pathutil import FileBusy, replace_file
 
 NS = {
     "x": "adobe:ns:meta/",
@@ -169,11 +170,11 @@ def write_atomic(target: Path, content: str) -> None:
     schneidet die Datei erst ab und schreibt dann - dazwischen liest jemand eine leere."""
     tmp = target.with_name(f".{target.name}.fotocull-tmp")
     try:
-        tmp.write_text(content, encoding="utf-8")
+        tmp.write_text(content, encoding="utf-8", newline="\n")      # unter Windows kein CRLF
         if target.exists():
             with contextlib.suppress(OSError):
                 shutil.copymode(target, tmp)
-        os.replace(tmp, target)
+        replace_file(tmp, target)
     finally:
         with contextlib.suppress(OSError):
             tmp.unlink()
@@ -217,12 +218,16 @@ def _run(shoot: Path, con: sqlite3.Connection, dry_run: bool) -> Result:
             result.skipped.append((target.name, f"nicht lesbar: {exc}"))
             continue
 
+        if not dry_run:
+            try:
+                write_atomic(target, content)
+            except FileBusy as exc:             # Lightroom hat die Sidecar offen (Windows)
+                result.skipped.append((target.name, f"nicht geschrieben: {exc}"))
+                continue
         if existing is None:
             result.written.append(target.name)
         else:
             result.merged.append(target.name)
-        if not dry_run:
-            write_atomic(target, content)
     return result
 
 

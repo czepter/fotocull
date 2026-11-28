@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import __version__, db
+from .pathutil import replace_file
 
 # uv: fest eingetragene Fassung. Die Pruefsummen stammen von der Release-Seite
 # (die `.sha256`-Dateien der Assets, gegen die Digests der Release-API abgeglichen).
@@ -380,7 +381,7 @@ def _download(url: str, dest: Path, sha256: str, progress: Progress, cancel: thr
         if digest.hexdigest() != sha256:
             raise InstallError("Die Prüfsumme des heruntergeladenen uv stimmt nicht. "
                                "Nichts wurde installiert.")
-        os.replace(tmp, dest)
+        replace_file(tmp, dest)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -735,7 +736,7 @@ def build(progress: Progress, cancel: threading.Event, offline: bool = False,
         "torch_backend": installed if backend else "pypi", "torch_backend_note": backend_note,
         "uv": UV_VERSION, "built": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }, indent=1), "utf-8")
-    os.replace(tmp, marker_path())
+    replace_file(tmp, marker_path())
 
 
 def installed_backend(torch_version: str) -> str:

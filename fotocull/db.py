@@ -19,6 +19,8 @@ import sqlite3
 from pathlib import Path
 from typing import Callable
 
+from .pathutil import path_key
+
 STATE = Path.home() / ".fotocull"
 
 SCHEMA = """
@@ -167,8 +169,9 @@ CREATE INDEX IF NOT EXISTS cluster_member_image ON cluster_member(image_id);
 
 
 def shoot_id(shoot: Path) -> str:
-    """Hash des absoluten Shooting-Pfads, benennt das Zustandsverzeichnis."""
-    return hashlib.sha1(str(shoot.resolve()).encode("utf-8")).hexdigest()[:16]
+    """Hash des absoluten Shooting-Pfads, benennt das Zustandsverzeichnis (unter Windows ohne
+    Beachtung der Schreibweise: ``C:\\Fotos`` und ``c:\\fotos`` sind derselbe Ordner)."""
+    return hashlib.sha1(path_key(shoot).encode("utf-8")).hexdigest()[:16]
 
 
 def state_dir(shoot: Path) -> Path:

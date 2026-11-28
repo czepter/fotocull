@@ -29,6 +29,7 @@ from PIL import Image
 
 from . import dng, raw
 from .db import cache_dir
+from .pathutil import name_key
 
 
 @dataclass
@@ -40,13 +41,13 @@ class Note:
 
 def find_raws(shoot: Path, cfg: dict) -> list[Path]:
     """Alle Raws unterhalb des Shootings, ohne die Ordner, die nichts beitragen."""
-    skip = tuple(cfg["index"]["skip_folder_prefixes"])
+    skip = tuple(name_key(s) for s in cfg["index"]["skip_folder_prefixes"])
     out: list[Path] = []
     for path in sorted(shoot.rglob("*")):
         if path.is_dir() or path.suffix.upper() not in raw.RAW_SUFFIXES:
             continue
         rel = path.relative_to(shoot)
-        if any(part.startswith(skip) or part == ".fotocull" for part in rel.parts[:-1]):
+        if any(name_key(part).startswith(skip) or part == ".fotocull" for part in rel.parts[:-1]):
             continue
         out.append(path)
     return out
@@ -57,7 +58,7 @@ def phase_of(rel: Path, cfg: dict) -> str | None:
     if len(rel.parts) < 2:
         return None
     first = rel.parts[0]
-    if first in cfg["index"]["phaseless_folders"]:
+    if name_key(first) in {name_key(f) for f in cfg["index"]["phaseless_folders"]}:
         return None
     return first
 
@@ -124,7 +125,7 @@ def _index_one(shoot: Path, path: Path, cfg: dict, cache: Path, sidecar: Path | 
     rel = path.relative_to(shoot)
     px = int(cfg["index"]["preview_px"])
     row = {
-        "rel_path": str(rel), "filename": path.name, "phase": phase_of(rel, cfg),
+        "rel_path": rel.as_posix(), "filename": path.name, "phase": phase_of(rel, cfg),
         "captured_at": None, "camera_serial": raw.serial_from_filename(path.name),
         "preview_sha1": None, "width": None, "height": None, "orientation": None,
         "preview_source": None,
@@ -145,7 +146,7 @@ def _index_one(shoot: Path, path: Path, cfg: dict, cache: Path, sidecar: Path | 
                     pass
             _store(cache, row, out, w, h, "adobe-dng")
             return row, notes, "ok"
-        notes.append(Note(str(rel), f"DNG-Sidecar {got}"))
+        notes.append(Note(rel.as_posix(), f"DNG-Sidecar {got}"))
         status = "bad"
         if not fallback:
             return row, notes, status
@@ -154,16 +155,16 @@ def _index_one(shoot: Path, path: Path, cfg: dict, cache: Path, sidecar: Path | 
     try:
         info = raw.read(path)
     except (raw.NotARawError, OSError) as exc:
-        return row, notes + [Note(str(rel), f"nicht lesbar: {exc}")], status
+        return row, notes + [Note(rel.as_posix(), f"nicht lesbar: {exc}")], status
     row["captured_at"] = info.captured_at
     row["orientation"] = info.orientation
     row["camera_serial"] = info.camera_serial or row["camera_serial"]
     if info.preview is None:
-        return row, notes + [Note(str(rel), "nopreview")], status
+        return row, notes + [Note(rel.as_posix(), "nopreview")], status
     try:
         data, w, h = make_working_image(info.preview, info.orientation, px)
     except (OSError, ValueError, SyntaxError):
-        return row, notes + [Note(str(rel), "Preview nicht dekodierbar")], status
+        return row, notes + [Note(rel.as_posix(), "Preview nicht dekodierbar")], status
     _store(cache, row, data, w, h, "embedded")
     return row, notes, status
 
@@ -288,7 +289,7 @@ def run(
 
     todo: list[tuple[Path, str, os.stat_result | None]] = []
     for path in find_raws(shoot, cfg):
-        rel = str(path.relative_to(shoot))
+        rel = path.relative_to(shoot).as_posix()
         prev = known.get(rel)
         sha1 = prev["preview_sha1"] if prev else None
         st = _stat(path) if converter else None

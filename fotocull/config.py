@@ -8,6 +8,7 @@ und Lichtsituationen unterscheiden sich. Startwerte hier, ueberschreibbar in
 from __future__ import annotations
 
 import copy
+import json
 import os
 import tomllib
 from pathlib import Path
@@ -188,7 +189,18 @@ def read_table(path: Path, table: str) -> dict[str, Any]:
 
 
 def _render(value: Any) -> str:
-    return "true" if value is True else "false" if value is False else repr(value)
+    """Ein TOML-Wert. Strings als einfache Strings mit Escapes: ``repr`` lieferte ``'C:\\\\Programme'``
+    (ein woertlicher String, in dem die doppelten Backslashes doppelt bleiben) und zerstoerte jeden
+    Windows-Pfad beim Zurueckschreiben."""
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_render(v) for v in value) + "]"
+    return repr(value)
 
 
 def save(path: Path, table: str, values: dict[str, Any]) -> Path:

@@ -766,34 +766,19 @@ def test_warten_gibt_nach_der_zeitgrenze_auf():
     assert app_mod._warten_bis_er_lauscht(_Srv(nach=0), _Thread()) is True
 
 
-def test_der_browser_bekommt_die_bibliothekspfade_des_systems_zurueck():
-    env = {"LD_LIBRARY_PATH": "/bundle/_internal", "LD_LIBRARY_PATH_ORIG": "/usr/lib/x", "PATH": "/bin"}
-    assert app_mod._env_fuer_kinder(env, True)["LD_LIBRARY_PATH"] == "/usr/lib/x"
-    assert "LD_LIBRARY_PATH" not in app_mod._env_fuer_kinder(
-        {"LD_LIBRARY_PATH": "/bundle/_internal", "PATH": "/bin"}, True)      # war vorher leer
-    assert app_mod._env_fuer_kinder(env, False) == env                      # aus dem Quellbaum nichts aendern
-    assert env["LD_LIBRARY_PATH"] == "/bundle/_internal"                    # die Eingabe bleibt heil
-
-
-def test_browser_oeffnen_aendert_die_umgebung_nur_fuer_den_aufruf(monkeypatch):
+def test_browser_oeffnen_stuerzt_ohne_browser_nicht_ab(monkeypatch):
     import webbrowser
 
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setenv("LD_LIBRARY_PATH", "/bundle/_internal")
-    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/usr/lib/x")
     seen: list = []
-    monkeypatch.setattr(webbrowser, "open", lambda url: seen.append((url, os.environ.get("LD_LIBRARY_PATH"))))
+    monkeypatch.setattr(webbrowser, "open", lambda url: seen.append(url))
     app_mod._browser_oeffnen("http://127.0.0.1:1/")
-    assert seen == [("http://127.0.0.1:1/", "/usr/lib/x")]
-    assert os.environ["LD_LIBRARY_PATH"] == "/bundle/_internal"            # danach wie vorher
+    assert seen == ["http://127.0.0.1:1/"]
 
     def boom(url):
         raise RuntimeError("kein Browser")
 
     monkeypatch.setattr(webbrowser, "open", boom)
     app_mod._browser_oeffnen("http://127.0.0.1:1/")                         # kein Absturz
-    assert os.environ["LD_LIBRARY_PATH"] == "/bundle/_internal"
 
 
 def _freier_port() -> int:

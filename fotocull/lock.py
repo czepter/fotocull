@@ -26,12 +26,17 @@ from . import db
 if sys.platform == "win32":                          # pragma: no cover - nur Windows
     import msvcrt
 
+    # Unter Windows sperrt ``locking`` Bytes zwingend: wer anders als der Halter in den gesperrten
+    # Bereich liest, bekommt PermissionError. Darum liegt die Sperre weit hinter dem Dateiende
+    # (erlaubt) und die Prozessnummer vorn bleibt fuer die Fehlermeldung lesbar.
+    _LOCK_AT = 1 << 30
+
     def _try_lock(fd: int) -> None:
-        os.lseek(fd, 0, os.SEEK_SET)
+        os.lseek(fd, _LOCK_AT, os.SEEK_SET)
         msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
 
     def _unlock(fd: int) -> None:
-        os.lseek(fd, 0, os.SEEK_SET)
+        os.lseek(fd, _LOCK_AT, os.SEEK_SET)
         msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 else:
     import fcntl

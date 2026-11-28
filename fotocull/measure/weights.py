@@ -17,6 +17,7 @@ import urllib.request
 from pathlib import Path
 
 from .. import db
+from ..pathutil import replace_file
 
 ENV = "FOTOCULL_MODELS_DIR"
 TIMEOUT = 60
@@ -67,7 +68,7 @@ def download(url: str, dest: Path, sha256: str | None = None) -> Path:
                 time.sleep(2 ** attempt)
         if sha256 and sha256_of(Path(tmp)) != sha256:
             raise ValueError(f"{url}: Pruefsumme stimmt nicht - Datei verworfen")
-        os.replace(tmp, dest)
+        replace_file(tmp, dest)
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)

@@ -52,6 +52,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import db, runtime
+from .pathutil import replace_file
 
 DNG_VERSION = "1.6"         # -dng1.6: 8-bit lossy JPEG; ab 1.7 schreibt -lossy JPEG XL (siehe oben)
 MIN_SIDE = 1536             # so gross ist das Arbeitsbild; ein kleineres DNG waere nur Verlust
@@ -93,13 +94,24 @@ WINDOWS = r"C:\Program Files\Adobe\Adobe DNG Converter\Adobe DNG Converter.exe"
 DOWNLOAD_PAGE = "https://helpx.adobe.com/photoshop/using/adobe-dng-converter.html"
 
 
+def _windows_candidates() -> list[str]:
+    """Der uebliche Ort, auch wenn Windows nicht auf C: liegt oder der Converter als 32-Bit-Programm
+    unter ``Program Files (x86)`` steht."""
+    found = [WINDOWS]
+    for var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        base = os.environ.get(var)
+        if base:
+            found.append(str(Path(base) / "Adobe" / "Adobe DNG Converter" / "Adobe DNG Converter.exe"))
+    return list(dict.fromkeys(found))
+
+
 def converter_path(cfg: dict) -> Path | None:
     """Der Converter: ``dng.converter`` aus der Konfiguration, sonst der uebliche Ort
     des Systems. ``None``, wenn es keinen gibt (Linux ohne eingestellten Pfad)."""
     chosen = ((cfg.get("dng") or {}).get("converter") or "").strip()
     system = platform.system()
     for candidate in ([chosen] if chosen else []) + (
-            [MAC] if system == "Darwin" else [WINDOWS] if system == "Windows" else []):
+            [MAC] if system == "Darwin" else _windows_candidates() if system == "Windows" else []):
         path = Path(candidate).expanduser()
         if path.is_file() and os.access(path, os.X_OK):
             return path
@@ -139,6 +151,48 @@ def batches(items: list[tuple[str, Path]], size: int,
         out.append(batch)
         pending = rest
     return out
+
+
+# Windows: ist ein Aufruf mit mehreren Dateien durch, aber weniger DNGs da als verlangt, wartet
+# fotocull, bis sich zwei Sekunden-Zaehler lang nichts mehr tut (Anzahl und Groessen). Adobes
+# Anleitung sagt nichts dazu, ob der Prozess, den wir starten, bis zum Ende laeuft; ein Programm
+# ohne Konsole, das sich von seinem Starter loest, wuerde ``poll()`` zu frueh beenden.
+SETTLE_QUIET = 5.0
+SETTLE_COMPLETE = 1.0
+SETTLE_STEP = 0.25
+# NTSTATUS-Codes eines abgestuerzten Prozesses (0xC0000005 Zugriffsverletzung, ...): unter Windows
+# das, was unter POSIX ein negativer Exit-Code (Signal) ist.
+WIN_CRASH_MIN = 0xC0000000
+
+
+def _sizes(tmp: Path) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for f in tmp.glob("*.dng"):
+        try:
+            size = f.stat().st_size
+        except OSError:
+            continue
+        if size > 0:
+            out[f.name] = size
+    return out
+
+
+def settle(tmp: Path, expected: int, tick: Callable[[int], None] | None = None) -> None:
+    """Warten, bis die Ausgabe im Ordner ``tmp`` fertig aussieht: ``expected`` DNGs, deren Groesse
+    sich eine Sekunde nicht aendert, oder (fehlen welche, weil eine Datei nicht lesbar war) nichts
+    Neues mehr seit ``SETTLE_QUIET`` Sekunden. ``tick`` bekommt die Anzahl und darf abbrechen."""
+    last: dict[str, int] | None = None
+    since = time.monotonic()
+    while True:
+        files = _sizes(tmp)
+        if files != last:
+            last, since = files, time.monotonic()
+            if tick:
+                tick(len(files))
+        limit = SETTLE_COMPLETE if len(files) >= expected else SETTLE_QUIET
+        if time.monotonic() - since >= limit:
+            return
+        time.sleep(SETTLE_STEP)
 
 
 def _spawn(cmd: list[str]) -> subprocess.Popen:
@@ -192,6 +246,9 @@ def convert(shoot: Path, items: list[tuple[str, Path]], cfg: dict,
                     except BaseException:
                         runtime.kill_group(proc)
                         raise
+                    if runtime.is_windows():
+                        settle(tmp, len(batch), lambda n: progress(done + n, len(items), "DNG: warte auf den Converter")
+                               if progress else None)
                     outputs = [f for f in tmp.glob("*.dng") if f.stat().st_size > 0]
                     # Ein Abbruch des Converters ist kein Merkmal der Raws: er stuerzte ab (Signal),
                     # lieferte ueberhaupt nichts, oder die Platte ist voll. Das wird nicht je Datei
@@ -199,6 +256,8 @@ def convert(shoot: Path, items: list[tuple[str, Path]], cfg: dict,
                     abort = None
                     if proc.returncode is not None and proc.returncode < 0:
                         abort = f"Converter-Abbruch: Signal {-proc.returncode}"
+                    elif runtime.is_windows() and (proc.returncode or 0) >= WIN_CRASH_MIN:
+                        abort = f"Converter-Abbruch: Absturz (Code {proc.returncode:#x})"
                     elif not outputs and len(batch) > 1:
                         # Ein Aufruf mit mehreren Raws ohne jede Ausgabe: der Converter selbst ist
                         # gescheitert. Bei einem einzelnen Raw ist es die Datei (nicht lesbar).
@@ -212,7 +271,7 @@ def convert(shoot: Path, items: list[tuple[str, Path]], cfg: dict,
                                          if f.stem.lower() == path.stem.lower()), made)
                         if made.exists() and made.stat().st_size > 0:
                             final = sidecar_path(shoot, rel)
-                            os.replace(made, final)
+                            replace_file(made, final)
                             got[rel] = final
                         elif abort:
                             got[rel] = LaunchFailed(abort)

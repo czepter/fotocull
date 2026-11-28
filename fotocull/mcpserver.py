@@ -33,6 +33,8 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
 from . import __version__, config, db, dng, index, lock, measure, runtime, server, zeroshot
+from . import plattform
+from .pathutil import canonical
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
@@ -159,7 +161,7 @@ class _Job(server.Job):
 # ------------------------------------------------------------------ Hilfen der Werkzeuge
 
 def _path(value: str) -> Path:
-    return Path(value).expanduser().resolve()
+    return canonical(value)
 
 
 def _open(call: Call, args: dict, need_index: bool = True) -> server.Shoot:
@@ -913,11 +915,25 @@ def _install_signals(server: McpServer) -> None:
 
 def main(offline: bool = False, stdin: BinaryIO | None = None) -> int:
     """Protokoll auf dem echten stdout, alles andere auf stderr."""
-    out = os.fdopen(os.dup(1), "wb")
-    os.dup2(2, 1)                                             # fd 1: ab jetzt das Log
+    plattform.utf8_console()
+    # Windows: fd 0 und 1 stehen im Textmodus der C-Laufzeit (\n wird \r\n, Strg-Z ist Ende der
+    # Eingabe). Binaer, bevor wir sie verdoppeln, und die Verdoppelung noch einmal.
+    plattform.binary_fd(0)
+    plattform.binary_fd(1)
+    protocol_fd = os.dup(1)
+    plattform.binary_fd(protocol_fd)
+    out = os.fdopen(protocol_fd, "wb")
+    try:
+        os.dup2(2, 1)                                         # fd 1: ab jetzt das Log
+    except OSError:                                           # kein stderr (Client ohne Log-Kanal)
+        devnull_out = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull_out, 1)
+        os.close(devnull_out)
     sys.stdout = sys.stderr
     if stdin is None:
-        stdin = os.fdopen(os.dup(0), "rb")                    # nicht ueber sys.stdin: im Bundle kann es fehlen
+        stdin_fd = os.dup(0)
+        plattform.binary_fd(stdin_fd)
+        stdin = os.fdopen(stdin_fd, "rb")                     # nicht ueber sys.stdin: im Bundle kann es fehlen
         devnull = os.open(os.devnull, os.O_RDONLY)
         os.dup2(devnull, 0)                                   # Kindprozesse lesen nie unsere Eingabe
         os.close(devnull)
