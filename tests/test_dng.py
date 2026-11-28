@@ -488,16 +488,34 @@ def test_update_des_converters_wandelt_nichts_neu_versucht_aber_fehler_noch_einm
 
 def test_abbruch_des_converters_vermerkt_keinen_fehler_je_raw(tmp_path, cfg, fake, monkeypatch):
     root = make_shoot(tmp_path, n=3)
-    monkeypatch.setenv("FAKE_DNG_SKIP", "DSC00001,DSC00002")      # nichts erzeugt (ein Aufruf, drei Raws)
+    monkeypatch.setenv("FAKE_DNG_SKIP", "DSC00001,DSC00002")      # nichts erzeugt
+    items = [(str(p.relative_to(root)), p) for p in sorted(root.rglob("*.ARW"))]
+    batches = dng.batches(items, 3)
+    multi = {rel for b in batches if len(b) > 1 for rel, _ in b}
+    single = {rel for b in batches if len(b) == 1 for rel, _ in b}
+    assert multi and single
     con = db.connect(root)
     _total, notes = index.run(root, con, cfg)
-    assert con.execute("SELECT COUNT(*) FROM dng_state").fetchone()[0] == 0
-    assert 1 <= sum("Converter-Abbruch" in n.reason for n in notes) <= 2     # eine Anmerkung je Aufruf
-    assert {r[0] for r in con.execute("SELECT preview_source FROM image")} == {"embedded"}
-    # Beim naechsten Lauf wird es wieder versucht.
+    # Mehrere Raws ohne jede Ausgabe: Abbruch, nichts vermerkt. Ein einzelnes Raw: die Datei ist es.
+    failed = {r[0] for r in con.execute("SELECT rel_path FROM dng_state WHERE state = 'failed'")}
+    assert failed == single and not (failed & multi)
+    assert any("Converter-Abbruch" in n.reason for n in notes)
+    # Beim naechsten Lauf wird nur das Abgebrochene wieder versucht, das Vermerkte nicht.
+    n = len(fake.calls())
     monkeypatch.delenv("FAKE_DNG_SKIP")
-    assert index.run(root, con, cfg)[0] == 3
-    assert {r[0] for r in con.execute("SELECT preview_source FROM image")} == {"adobe-dng"}
+    assert index.run(root, con, cfg)[0] == len(multi)
+    assert {f for c in fake.calls()[n:] for f in c["files"]} <= {Path(r).name for r in multi}
+    con.close()
+
+
+def test_nicht_lesbares_einzelnes_raw_wird_nicht_bei_jedem_scan_neu_gelesen(tmp_path, cfg, fake, monkeypatch):
+    root = make_shoot(tmp_path, n=2)                  # zwei Raws gleichen Namens: zwei Aufrufe mit je einem
+    monkeypatch.setenv("FAKE_DNG_SKIP", "DSC00001")
+    con = db.connect(root)
+    index.run(root, con, cfg)
+    assert {r[0] for r in con.execute("SELECT state FROM dng_state")} == {"failed"}
+    n = len(fake.calls())
+    assert index.run(root, con, cfg)[0] == 0 and len(fake.calls()) == n
     con.close()
 
 

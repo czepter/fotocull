@@ -198,7 +198,9 @@ def convert(shoot: Path, items: list[tuple[str, Path]], cfg: dict,
                     abort = None
                     if proc.returncode is not None and proc.returncode < 0:
                         abort = f"Converter-Abbruch: Signal {-proc.returncode}"
-                    elif not outputs:
+                    elif not outputs and len(batch) > 1:
+                        # Ein Aufruf mit mehreren Raws ohne jede Ausgabe: der Converter selbst ist
+                        # gescheitert. Bei einem einzelnen Raw ist es die Datei (nicht lesbar).
                         abort = f"Converter-Abbruch: kein DNG erzeugt (Exit-Code {proc.returncode})"
                     elif shutil.disk_usage(root).free < MIN_FREE:
                         abort = "Converter-Abbruch: Platte fast voll"
