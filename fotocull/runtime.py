@@ -218,10 +218,24 @@ def overrides_path() -> Path:
     return _package_dir() / "measure" / f"overrides-lokal{_variant()}.txt"
 
 
+def _requirement_lines(path: Path) -> list[str]:
+    """Die Zeilen einer Requirements-Datei ohne Kommentare (auch am Zeilenende), Leerzeilen
+    und Leerraum an den Raendern: nur was uv auch liest."""
+    lines = []
+    for raw in path.read_text("utf-8").splitlines():
+        line = re.sub(r"(^|\s)#.*$", "", raw).strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
 def requirements_hash() -> str:
+    """Pruefsumme der Pins des gewaehlten Satzes (Requirements und Overrides). Ein geaenderter
+    Kommentar aendert sie nicht: sonst meldete jede Runtime "Aktualisierung noetig"."""
     digest = hashlib.sha256()
     for path in (requirements_path(), overrides_path()):
-        digest.update(path.read_bytes())
+        digest.update(f"[{path.name}]\n".encode())
+        digest.update("\n".join(_requirement_lines(path)).encode("utf-8") + b"\n")
     return digest.hexdigest()
 
 

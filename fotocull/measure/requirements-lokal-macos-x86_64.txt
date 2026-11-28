@@ -13,7 +13,7 @@
 # nimmt der Aufloeser die neuesten (llvmlite 0.50, numba 0.68, sentencepiece 0.2.3), die es
 # dort nur als Quelltext gibt; der Aufruf laeuft mit --no-build und wuerde sonst nichts finden.
 # Nicht moeglich: vlm_tags (Qwen3.5 braucht transformers>=5.2, also torch>=2.6).
-# Ein anderer Hash dieser Datei heisst in der App "Aktualisierung noetig".
+# Andere Pins (Kommentare zaehlen nicht) heissen in der App "Aktualisierung noetig".
 pillow==13.0.0
 numpy==1.26.4
 torch==2.2.2

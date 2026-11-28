@@ -204,12 +204,36 @@ def test_requirements_dateien_je_plattform(monkeypatch):
         assert runtime.requirements_hash() != intel_hash
 
 
-def test_der_hash_deckt_die_gewaehlte_datei_ab(monkeypatch):
+def test_der_hash_deckt_die_pins_der_gewaehlten_dateien_ab(monkeypatch, tmp_path):
     pretend(monkeypatch, "Darwin", "x86_64")
-    digest = hashlib.sha256()
-    for name in ("requirements-lokal-macos-x86_64.txt", "overrides-lokal-macos-x86_64.txt"):
-        digest.update((ROOT / "fotocull" / "measure" / name).read_bytes())
-    assert runtime.requirements_hash() == digest.hexdigest()
+    req, over = tmp_path / "requirements-x.txt", tmp_path / "overrides-x.txt"
+    monkeypatch.setattr(runtime, "requirements_path", lambda: req)
+    monkeypatch.setattr(runtime, "overrides_path", lambda: over)
+    req.write_text("# Kopf\npillow==13.0.0\ntorch==2.2.2\n", "utf-8")
+    over.write_text("transformers==4.57.6\n", "utf-8")
+    base = runtime.requirements_hash()
+    # nur Kommentare, Leerzeilen, Leerraum und Zeilenende: gleicher Hash
+    req.write_text("# ganz anderer Kopf\n\n  pillow==13.0.0   # Bild\r\n\ntorch==2.2.2\n# Ende\n", "utf-8")
+    over.write_text("\n# neu\ntransformers==4.57.6\n\n", "utf-8")
+    assert runtime.requirements_hash() == base
+    # ein Pin, ein Override oder eine Zeile mehr: anderer Hash
+    req.write_text("pillow==13.0.1\ntorch==2.2.2\n", "utf-8")
+    changed = runtime.requirements_hash()
+    assert changed != base
+    req.write_text("pillow==13.0.0\ntorch==2.2.2\n", "utf-8")
+    over.write_text("transformers==4.57.7\n", "utf-8")
+    assert runtime.requirements_hash() not in (base, changed)
+    # dieselben Zeilen in der anderen Datei sind etwas anderes
+    req.write_text("transformers==4.57.6\n", "utf-8")
+    over.write_text("pillow==13.0.0\ntorch==2.2.2\n", "utf-8")
+    assert runtime.requirements_hash() != base
+
+
+def test_der_hash_der_echten_dateien_aendert_sich_nicht_durch_kommentare():
+    """Die ausgelieferten Dateien: ein Kommentar mehr darf keine Aktualisierung ausloesen."""
+    lines = runtime._requirement_lines(ROOT / "fotocull/measure/requirements-lokal-macos-x86_64.txt")
+    assert lines and all(not ln.startswith("#") for ln in lines)
+    assert "torch==2.2.2" in lines and "sentencepiece==0.2.2" in lines
 
 
 def test_der_intel_satz_ist_gepinnt_und_hat_torch_2_2_mit_numpy_1():
