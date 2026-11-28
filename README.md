@@ -142,6 +142,27 @@ nie auf dem Raw. Ein Modell läuft nach dem anderen über alle Bilder und wird
 danach entladen; ein Abbruch wirft keinen Durchgang weg, ein zweiter Lauf misst
 nur, was fehlt.
 
+### Installieren aus der App
+
+Der Weg für alle, auch für das DMG: **Einstellungen › Lokale Modelle ›
+Installieren**. Ein Klick, ein Lizenzhinweis zum Bestätigen, dann läuft ein
+Fortschrittsbalken mit dem aktuellen Schritt („Laufzeit laden“, „Pakete
+installieren“, „Gewichte: aesthetic 340/870 MB“), den man abbrechen kann.
+
+- Hat die laufende App die Pakete schon (Start aus dem Quellbaum mit dem Extra
+  `lokal`), lädt der Knopf nur die fehlenden Gewichte.
+- Hat sie sie nicht (das DMG), baut sie eine eigene Laufzeit unter
+  `~/.fotocull/runtime/` (uv, ein eigenes Python 3.12, die festgelegten Pakete aus
+  `fotocull/measure/requirements-lokal.txt`) und lädt die Gewichte durch sie. Das
+  DMG selbst bleibt ohne torch. Gebraucht werden rund 3 GB für die Pakete plus
+  die Gewichte der gewählten Durchgänge; unter `--offline` geht es nicht.
+  „Entfernen“ löscht die Laufzeit, die Gewichte bleiben.
+- Ändern sich die festgelegten Versionen mit einer neuen fotocull-Fassung, zeigt
+  die Karte „Aktualisieren“; die alte Laufzeit rechnet bis dahin weiter.
+
+Gemessen wird dann in einem Unterprozess der Laufzeit; die Oberfläche merkt davon
+nichts. Der Weg über die Kommandozeile bleibt für Entwickler:
+
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e '.[api,faces,desktop,lokal]'
 fotocull models --download      # Gewichte vorab laden, rund 7,5 GB
@@ -150,7 +171,7 @@ fotocull bench "<shoot>"        # Millisekunden je Bild und Durchgang auf diesem
 ```
 
 Das Extra `lokal` zieht torch, transformers, pyiqa, insightface, onnxruntime und
-Zubehör. Ist es importierbar, läuft die Messung im Scan mit (`measure.enabled =
+Zubehör. Sind die Modelle da (Pakete oder Laufzeit), läuft die Messung im Scan mit (`measure.enabled =
 "auto"`). Fehlen Gewichte, wird der Durchgang mit einem Hinweis übersprungen;
 geladen wird nur ausdrücklich, mit `fotocull models --download` oder
 `fotocull measure --download`, nie still mitten im Scan.
@@ -230,10 +251,10 @@ Motiv für die Motivschärfe; wer es auf der CPU nicht abwarten will, lässt es 
 
 ### Das DMG
 
-Das DMG bleibt vorerst schlank und ohne torch (rund 1 GB mehr). Wer die lokalen
-Modelle will, startet aus dem Quellbaum. Ausbaupfad: die App legt beim ersten
-Start eine eigene Umgebung unter `~/.fotocull/venv` an und ruft die Messung
-darin als Unterprozess auf.
+Das DMG bleibt schlank und ohne torch (PyInstaller schließt es mit Absicht aus).
+Die Modelle kommen aus der App selbst, siehe „Installieren aus der App“. Die
+`.py`-Quellen von fotocull liegen als Daten im Bundle (`fotocull-src`), damit der
+Worker der Laufzeit sie findet.
 
 ## Oberfläche
 
