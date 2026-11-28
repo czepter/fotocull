@@ -30,7 +30,7 @@ def test_global_speichern_und_oertliche_ausnahme(shoot, tmp_path, monkeypatch):
 
     # Global: landet in der Nutzerdatei, nicht im Shooting-Ordner.
     antwort = client.put("/api/config", params=p, json={
-        "table": "shortlist", "values": {"max_picks": 2, "cli_model": "sonnet"},
+        "table": "shortlist", "values": {"max_picks": 2},
         "scope": "global"})
     assert antwort.status_code == 200, antwort.text
     assert antwort.json()["tables"]["shortlist"]["max_picks"] == 2
@@ -61,20 +61,23 @@ def test_werte_werden_begrenzt_und_unbekannte_abgewiesen(shoot, tmp_path, monkey
 
     # Ausserhalb der Grenze: nicht Fehler, sondern gekappt - der Wert soll gelten.
     nach = client.put("/api/config", params=p, json={
-        "table": "shortlist", "values": {"max_candidates": 999}}).json()
-    assert nach["tables"]["shortlist"]["max_candidates"] == 40
+        "table": "shortlist", "values": {"max_picks": 999}}).json()
+    assert nach["tables"]["shortlist"]["max_picks"] == 10
 
     assert client.put("/api/config", params=p, json={
         "table": "shortlist", "values": {"max_picks": "drei"}}).status_code == 400
     assert client.put("/api/config", params=p, json={
-        "table": "score", "values": {"backend": "hellsehen"}}).status_code == 400
+        "table": "shortlist", "values": {"gibtsnicht": 1}}).status_code == 400
+    # Aus der Zeit mit Claude: Tabelle und Schluessel gibt es nicht mehr.
     assert client.put("/api/config", params=p, json={
-        "table": "score", "values": {"gibtsnicht": 1}}).status_code == 400
+        "table": "score", "values": {"backend": "api"}}).status_code == 400
+    assert client.put("/api/config", params=p, json={
+        "table": "select", "values": {"model": "claude-opus-4-6"}}).status_code == 400
     assert client.put("/api/config", params=p, json={
         "table": "index", "values": {"threads": 1}}).status_code == 400
-    # Ein leerer Modellname wuerde beim naechsten Lauf erst im Backend auffallen.
+    # Ein leerer Pfad zum Converter ist erlaubt (= der uebliche Ort), ein leerer Text sonst nicht.
     assert client.put("/api/config", params=p, json={
-        "table": "score", "values": {"model": "  "}}).status_code == 400
+        "table": "dng", "values": {"converter": ""}, "scope": "shoot"}).status_code == 200
 
 
 def test_ohne_offenes_shooting_gibt_es_die_globalen_werte(tmp_path, monkeypatch):
@@ -82,8 +85,9 @@ def test_ohne_offenes_shooting_gibt_es_die_globalen_werte(tmp_path, monkeypatch)
     client = _client(tmp_path, monkeypatch)
     antwort = client.get("/api/config").json()
     assert antwort["shoot"] is None
-    assert antwort["tables"]["score"]["backend"] == "auto"
-    assert antwort["local"]["score"] == []
+    assert "score" not in antwort["tables"]
+    assert antwort["tables"]["shortlist"]["distinct_cosine"] == 0.97
+    assert antwort["local"]["shortlist"] == []
 
     assert client.put("/api/config", json={
         "table": "cluster", "values": {"max_hamming": 6}}).status_code == 200
@@ -91,3 +95,19 @@ def test_ohne_offenes_shooting_gibt_es_die_globalen_werte(tmp_path, monkeypatch)
     # "nur hier" ohne Shooting waere ein Schreiben ins Nichts.
     assert client.put("/api/config", json={
         "table": "cluster", "values": {"max_hamming": 6}, "scope": "shoot"}).status_code == 400
+
+
+def test_alte_toml_mit_claude_schluesseln_wird_ohne_fehler_geladen(tmp_path):
+    """Eine fotocull.toml aus der Zeit mit Claude: ihre toten Schluessel werden ignoriert."""
+    ordner = tmp_path / "s"
+    ordner.mkdir()
+    (ordner / "fotocull.toml").write_text(
+        '[score]\nbackend = "api-batch"\nmodel = "claude-haiku"\n'
+        '[shortlist]\nmax_picks = 2\nmodel = "x"\ncli_model = "haiku"\nmin_group = 3\n'
+        '[select]\nbackend = "claude-cli"\nrole_floor = 0.7\nwith_images = true\n')
+    cfg = config.load(ordner)
+    assert "score" not in cfg
+    assert cfg["shortlist"]["max_picks"] == 2 and "model" not in cfg["shortlist"]
+    assert "cli_model" not in cfg["shortlist"] and "min_group" not in cfg["shortlist"]
+    assert cfg["select"]["role_floor"] == 0.7
+    assert "backend" not in cfg["select"] and "with_images" not in cfg["select"]

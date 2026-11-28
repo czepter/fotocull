@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from fotocull import backends, cli, cluster, config, db, measure, score, select, server, shortlist, wertung
+from fotocull import cli, cluster, config, db, measure, score, select, server, shortlist, wertung
 from fotocull.measure import base, bench, device, embedding, faces
 from fotocull.measure.base import Pass
 
@@ -49,7 +49,7 @@ def test_cli_misst_und_bewertet_einen_alten_index(shoot, capsys):
     c.commit()
     c.close()
     # score und select oeffnen ebenfalls mit create=False und lesen measure.
-    cli.main(["score", str(shoot), "--backend", "lokal"])
+    cli.main(["score", str(shoot)])
     cli.main(["select", str(shoot), "--genre", "portrait"])      # scheitert fachlich, nicht an der Tabelle
     assert "no such table" not in capsys.readouterr().err
 
@@ -79,26 +79,24 @@ def test_tonal_allein_gilt_nicht_als_gemessen(con, shoot, monkeypatch):
     # Ohne Aesthetik gibt es keine Wertung, also keine Wahl nach Kontrast.
     s = wertung.scores(wertung.load_rows(con), "portrait", cfg_for(shoot, "portrait"))
     assert set(s.values()) == {None}
-    seen = []
-    monkeypatch.setattr(backends, "make", lambda cfg, stage, name, measured=False:
-                        (seen.append(measured), pytest.fail("stop"))[1])
-    with pytest.raises(BaseException):
-        score.run(shoot, con, cfg_for(shoot, "portrait"))
-    assert seen == [False]
+    # Ohne Vektoren bewertet die Stufe 3 nichts (und laedt kein Textmodell).
+    out = score.run(shoot, con, cfg_for(shoot, "portrait"))
+    assert out["scored"] == 0 and len(out["errors"]) == 3
+    assert con.execute("SELECT COUNT(*) FROM score").fetchone()[0] == 0
 
 
-def test_lokal_wird_ohne_modellmessung_nicht_angeboten(client, shoot):
+def test_wertung_ist_ohne_modellmessung_nicht_bereit(client, shoot):
     c = db.connect(shoot)
     _nur_tonal(c)
     c.close()
     info = client.get("/api/shoot").json()
-    assert "lokal" not in info["backends"] and "Lokale Modelle" in info["lokal_reason"]
+    assert info["scoring_ready"] is False and "Lokale Modelle" in info["lokal_reason"]
     c = db.connect(shoot)
     add_image(c, 10, aesthetic=5.0)
     c.commit()
     c.close()
     info = client.get("/api/shoot").json()
-    assert "lokal" in info["backends"] and info["lokal_reason"] is None
+    assert info["scoring_ready"] and info["lokal_reason"] is None
 
 
 # 3 ------------------------------- Landschaft: Wahl nach Wertung
@@ -154,36 +152,37 @@ def test_freigeben_wartet_auf_eine_laufende_rechnung():
 
 # 5 --------------------------------------- InsightFace auf der CPU
 
-def _fake_insightface(monkeypatch):
-    seen = {}
+def _fake_onnx(monkeypatch):
+    """Statt des echten ``_insightface`` (braucht cv2 und onnxruntime): Attrappen, die
+    festhalten, mit welchen Anbietern die Sitzungen gebaut werden."""
+    seen = {"providers": []}
 
-    class FA:
-        def __init__(self, **kw):
-            seen["init"] = kw
+    class Dummy:
+        def __init__(self, path, providers):
+            seen["providers"].append(list(providers))
 
-        def prepare(self, **kw):
-            seen["prepare"] = kw
-
-    app = types.ModuleType("insightface.app")
-    app.FaceAnalysis = FA
-    pkg = types.ModuleType("insightface")
-    pkg.app = app
-    monkeypatch.setitem(sys.modules, "insightface", pkg)
-    monkeypatch.setitem(sys.modules, "insightface.app", app)
+    mod = types.ModuleType("fotocull.measure._insightface")
+    mod.Scrfd = mod.Landmarks = mod.GenderAge = Dummy
+    monkeypatch.setitem(sys.modules, "fotocull.measure._insightface", mod)
     return seen
 
 
-def test_gesichter_nutzen_nie_coreml_und_laden_nur_detektor_und_landmarks(tmp_path, monkeypatch):
-    seen = _fake_insightface(monkeypatch)
+def test_gesichter_nutzen_nie_coreml_und_brauchen_das_paket_insightface_nicht(tmp_path, monkeypatch):
+    seen = _fake_onnx(monkeypatch)
+    ordner = tmp_path / "insightface" / "buffalo_l"
+    ordner.mkdir(parents=True)
+    for name in faces.FILES:
+        (ordner / name).write_bytes(b"x")
     mac = device.Device(torch="mps", onnx=("CoreMLExecutionProvider", "CPUExecutionProvider"))
     faces.Faces(tmp_path).load(mac)
-    assert seen["init"]["providers"] == ["CPUExecutionProvider"]
-    assert seen["init"]["allowed_modules"] == ["detection", "landmark_2d_106"]
-    assert seen["prepare"]["ctx_id"] == -1
+    assert seen["providers"] == [["CPUExecutionProvider"]] * 3
+    seen["providers"].clear()
     cuda = device.Device(torch="cuda", onnx=("CUDAExecutionProvider", "CPUExecutionProvider"))
     faces.Faces(tmp_path).load(cuda)
-    assert seen["init"]["providers"][0] == "CUDAExecutionProvider" and seen["prepare"]["ctx_id"] == 0
+    assert seen["providers"][0][0] == "CUDAExecutionProvider"
     assert "CoreMLExecutionProvider" not in device.ONNX_ORDER
+    assert not any("insightface" in m.split(".")[0] and m != "fotocull.measure._insightface"
+                   for m in sys.modules if m == "insightface")
 
 
 def test_models_sagt_ehrlich_dass_gesichter_auf_der_cpu_laufen(capsys):
@@ -361,27 +360,6 @@ def test_messen_job_gruppiert_neu_wenn_es_serien_gibt(previews, monkeypatch):
 
 
 # 9 ------------------- Backends nur fuer Stufen, die sie koennen
-
-def test_lokal_und_fastvlm_koennen_weder_vorauswahl_noch_auswahl(shoot):
-    cfg = cfg_for(shoot, "hochzeit")
-    for name in ("lokal", "fastvlm"):
-        for stage in ("shortlist", "select"):
-            with pytest.raises(backends.BackendError, match="kann diese Stufe"):
-                backends.make(cfg, stage, name)
-    assert isinstance(backends.make(cfg, "score", "lokal", True), backends.LokalBackend)
-
-
-def test_server_lehnt_ein_backend_fuer_die_falsche_stufe_ab(client, shoot):
-    P = {"shoot": str(shoot)}
-    r = client.put("/api/config", params=P, json={"table": "select", "values": {"backend": "lokal"}, "scope": "shoot"})
-    assert r.status_code == 400 and "kann die Stufe select nicht" in r.json()["detail"]
-    r = client.put("/api/config", params=P, json={"table": "shortlist", "values": {"backend": "fastvlm"}, "scope": "shoot"})
-    assert r.status_code == 400
-    r = client.put("/api/config", params=P, json={"table": "score", "values": {"backend": "lokal"}, "scope": "shoot"})
-    assert r.status_code == 200
-    sb = client.get("/api/config").json()["stage_backends"]
-    assert "lokal" in sb["score"] and "lokal" not in sb["select"] and "fastvlm" not in sb["shortlist"]
-
 
 # 10 --------------------------------------------- transformers
 

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
-from fotocull import backends, cluster, config, db, measure, score, select, server, shortlist, wertung
+from fotocull import cluster, config, db, measure, score, select, server, shortlist, wertung
 from fotocull.measure.base import Pass
 
 
@@ -221,43 +221,10 @@ def test_vorauswahl_portrait_waehlt_nach_wertung_ohne_modellaufruf(con, shoot, m
     add_image(con, 4, aesthetic=5.0, main_eyes_closed=0)
     one_series(con, [1, 2, 3, 4], picked=False)
     con.commit()
-    monkeypatch.setattr(backends, "make", lambda *a, **k: pytest.fail("kein Modellaufruf"))
     out = shortlist.run(shoot, con, cfg)
-    assert out["backend"] == "lokal"
     ranks = {r[0]: r[1] for r in con.execute(
         "SELECT image_id, pick_rank FROM cluster_member WHERE pick_rank IS NOT NULL")}
     assert ranks == {3: 1, 4: 2}
-
-
-def test_lokal_ist_kein_netz_und_wird_nie_fuer_hochzeiten_gewaehlt(shoot, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
-    cfg = cfg_for(shoot, "hochzeit")
-    cfg["offline"] = True
-    assert isinstance(backends.make(cfg, "score", "lokal", True), backends.LokalBackend)
-    cfg["offline"] = False
-    assert not isinstance(backends.make(cfg, "score", None, True), backends.LokalBackend)
-    for genre in ("portrait", "landschaft"):
-        cfg = cfg_for(shoot, genre)
-        assert isinstance(backends.make(cfg, "score", None, True), backends.LokalBackend)
-        # Ohne Messung gibt es nichts zu lesen: dann die uebliche Wahl.
-        assert not isinstance(backends.make(cfg, "score", None, False), backends.LokalBackend)
-    assert "lokal" in backends.available(True) and "lokal" not in backends.available(False)
-
-
-def test_score_lokal_schreibt_bewertungen_unter_offline(con, shoot):
-    cfg = cfg_for(shoot, "portrait")
-    cfg["offline"] = True
-    for i, c in ((1, 1.0), (2, 5.0)):
-        add_image(con, i, aesthetic=5.0, composition=c)
-        one_series(con, [i])
-    con.commit()
-    out = score.run(shoot, con, cfg, "lokal")
-    assert out["scored"] == 2 and out["backend"] == "lokal" and out["billed"] is False
-    rows = {r["image_id"]: dict(r) for r in con.execute("SELECT * FROM score")}
-    assert rows[1]["model"] == "measure"
-    assert rows[1]["emotion"] is None and rows[1]["moment"] is None
-    assert rows[1]["composition"] == 0 and rows[2]["composition"] == 10
-    assert score.run(shoot, con, cfg, "lokal")["pending"] == 0
 
 
 # ------------------------------------------------------------ Stufe 4
@@ -288,12 +255,11 @@ def test_mmr_nimmt_von_zwei_fast_gleichen_bildern_nur_eines():
 
 def test_portrait_highlights_per_mmr_ohne_sprachmodell(con, shoot, monkeypatch):
     cfg = cfg_for(shoot, "portrait")
-    monkeypatch.setattr(backends, "make", lambda *a, **k: pytest.fail("kein Sprachmodell"))
     a, b = unit(1, 0, 0), unit(0, 1, 0)
     _portrait(con, shoot, [(1, 9.0, a, 0, 1), (2, 8.9, a, 0, 2), (3, 6.0, b, 0, 3), (4, 1.0, b, 0, 4)])
     out = select.run(shoot, con, cfg, highlights=2, full=3)
     hl = {r[0] for r in con.execute("SELECT image_id FROM decision WHERE tier = 'highlight'")}
-    assert out["backend"] == "lokal" and len(hl) == 2
+    assert len(hl) == 2
     assert 1 in hl and 3 in hl and 2 not in hl            # Dublette von 1 fliegt raus
 
 
@@ -335,26 +301,6 @@ def test_hochzeit_nutzt_die_messung_als_vierten_summanden_und_faellt_ohne_sie_zu
     assert mit == pytest.approx(0.35 * 0.8 + 0.25 * 0.6 + 0.15 * 0.7 + 0.25 * 0.5)
 
 
-def test_hochzeit_highlights_gehen_weiter_an_das_modell(con, shoot, monkeypatch):
-    cfg = cfg_for(shoot, "hochzeit")
-    add_image(con, 1, aesthetic=5.0)
-    one_series(con, [1])
-    con.execute("INSERT INTO score (image_id, emotion, moment, composition, tags) VALUES (1, 9, 9, 9, '[]')")
-    con.commit()
-    gerufen = []
-
-    class Fake:
-        name = "fake"
-
-        def select(self, table, n, fixed, images):
-            gerufen.append(n)
-            return [{"id": "img-1"}], backends.RunStats(backend="fake", model="f")
-
-    monkeypatch.setattr(backends, "make", lambda *a, **k: Fake())
-    select.run(shoot, con, cfg, highlights=1, full=1)
-    assert gerufen == [1]
-
-
 # --------------------------------------- Menschen ueberleben 1b bis 4
 
 class _Messung(Pass):
@@ -392,7 +338,7 @@ def test_menschliche_entscheidung_ueberlebt_den_ganzen_lauf(previews, genre):
         measure.run(shoot, con, cfg, registry={"aesthetic": _Messung})
         cluster.run(con, cfg)
         shortlist.run(shoot, con, cfg)
-        score.run(shoot, con, cfg, "lokal")
+        score.run(shoot, con, cfg)
         select.run(shoot, con, cfg, highlights=2, full=3)
     d = {r["image_id"]: (r["tier"], r["source"]) for r in con.execute("SELECT * FROM decision")}
     assert d[ids[0]] == ("out", "human")
@@ -475,11 +421,13 @@ def test_augen_zu_filter_und_messwerte_im_detail(client, shoot):
     assert "measure_score" in detail
 
 
-def test_lokal_steht_in_der_auswahl_wenn_gemessen_wurde(client, shoot):
-    assert "lokal" not in client.get("/api/shoot").json()["backends"]
+def test_die_oberflaeche_erfaehrt_ob_die_wertung_rechnen_kann(client, shoot):
+    info = client.get("/api/shoot").json()
+    assert info["scoring_ready"] is False and "Lokale Modelle" in info["lokal_reason"]
     _embedded(shoot)
-    assert "lokal" in client.get("/api/shoot").json()["backends"]
-    assert "lokal" in client.get("/api/config").json()["backend_names"]
+    info = client.get("/api/shoot").json()
+    assert info["scoring_ready"] and info["lokal_reason"] is None
+    assert "score" not in client.get("/api/config").json()["tables"]
 
 
 # ------------------------------------------------------ Konfiguration

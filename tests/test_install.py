@@ -333,10 +333,10 @@ FAKE_SERVE = """
 import sys
 import numpy as np
 import fotocull.measure.embedding as e
-e.encode_text = lambda texts, models_dir=None, device=None, offline=False: np.stack(
-    [np.array([len(t), 1.0, 0.0]) for t in texts])
+e.encode_prompts = lambda texts, models_dir=None, offline=False: (np.stack(
+    [np.array([len(t), 1.0, 0.0]) for t in texts]), 10.0, -5.0)
 if "BOOM" in sys.argv:
-    e.encode_text = lambda *a, **k: (_ for _ in ()).throw(ValueError("kaputt"))
+    e.encode_prompts = lambda *a, **k: (_ for _ in ()).throw(ValueError("kaputt"))
 from fotocull.measure import worker
 raise SystemExit(worker.main(["w", "serve"]))
 """

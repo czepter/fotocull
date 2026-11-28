@@ -1,4 +1,4 @@
-"""Stufe 2.5 - Vorauswahl.
+"""Stufe 2.5 - Vorauswahl nach der Burst-Regel (lokal).
 
 Was hier schiefgeht, merkt niemand: eine Serie ohne Vorauswahl faellt still aus
 der Bewertung, und ein Modell, das sich einen Dateinamen ausdenkt, waehlt ein
@@ -7,9 +7,9 @@ Bild aus einer fremden Serie. Beides steht hier als Test.
 
 from __future__ import annotations
 
-import pytest
+import numpy as np
 
-from fotocull import backends, config, db, score, shortlist
+from fotocull import config, db, measure, score, shortlist
 
 
 def _shoot(tmp_path, monkeypatch):
@@ -34,21 +34,70 @@ def _serie(con, cid: int, bilder: list[tuple[int, float]]) -> None:
                     [(cid, b[0]) for b in bilder])
 
 
-class FakeBackend:
-    """Nimmt immer die zwei letzten Bilder der Serie - und meldet, was es sah."""
-
-    name, model = "fake", "fake-1"
-
-    def __init__(self) -> None:
-        self.gesehen: list[list[str]] = []
-
-    def pick(self, items, n):
-        self.gesehen.append([i.custom_id for i in items])
-        ids = [i.custom_id for i in items][-2:]
-        return ids, backends.RunStats(backend=self.name, model=self.model, input_tokens=10)
+def _messung(con, image_id, vec=None, **werte):
+    """Messwerte und, wenn angegeben, ein Bildvektor fuer ein Bild."""
+    spalten = ", ".join(werte)
+    con.execute(f"INSERT INTO measure (image_id, {spalten}, passes) VALUES (?, {', '.join('?' * len(werte))}, '{{}}')",
+                (image_id, *werte.values()))
+    if vec is not None:
+        con.execute("INSERT INTO embedding (image_id, model, vector) VALUES (?, ?, ?)",
+                    (image_id, measure.Embedding.model_id, np.asarray(vec, np.float16).tobytes()))
 
 
-def test_vorauswahl_setzt_raenge_und_bleibt_beim_zweiten_lauf_stehen(tmp_path, monkeypatch):
+def _einheit(*v):
+    a = np.asarray(v, dtype=np.float32)
+    return a / np.linalg.norm(a)
+
+
+def test_burst_regel_offene_augen_zuerst_dann_augenschaerfe_gesichtsqualitaet_aesthetik(tmp_path, monkeypatch):
+    shoot = _shoot(tmp_path, monkeypatch)
+    cfg = config.load()
+    cfg["shortlist"]["max_picks"] = 4
+    con = db.connect(shoot)
+    _serie(con, 1, [(1, 100.0), (2, 100.0), (3, 100.0), (4, 100.0)])
+    # 1: beste Werte, aber Augen zu. 2 und 3: gleiche Augenschaerfe, 3 hat die bessere
+    # Gesichtsqualitaet. 4: sonst gleich, aber die schaerferen Augen.
+    _messung(con, 1, main_eyes_closed=1, eye_sharpness=9.0, face_iqa=0.9, aesthetic=9.0)
+    _messung(con, 2, main_eyes_closed=0, eye_sharpness=2.0, face_iqa=0.4, aesthetic=5.0)
+    _messung(con, 3, main_eyes_closed=0, eye_sharpness=2.0, face_iqa=0.8, aesthetic=5.0)
+    _messung(con, 4, main_eyes_closed=0, eye_sharpness=3.0, face_iqa=0.1, aesthetic=1.0)
+    con.commit()
+    shortlist.run(shoot, con, cfg)
+    raenge = dict(con.execute("SELECT pick_rank, image_id FROM cluster_member WHERE pick_rank IS NOT NULL"))
+    assert [raenge[i] for i in (1, 2, 3, 4)] == [4, 3, 2, 1], "Augen zu kommt zuletzt"
+    con.close()
+
+
+def test_nur_bilder_die_sich_unterscheiden_kommen_weiter(tmp_path, monkeypatch):
+    shoot = _shoot(tmp_path, monkeypatch)
+    cfg = config.load()                               # max_picks 3, distinct_cosine 0,97
+    con = db.connect(shoot)
+    _serie(con, 1, [(1, 100.0), (2, 100.0), (3, 100.0), (4, 100.0)])
+    a, b = _einheit(1, 0, 0), _einheit(0, 1, 0)
+    # 1 und 2 sind dasselbe Bild (Kosinus ~1), 3 etwas anderes, 4 wieder dasselbe wie 1.
+    for i, (vec, aesth) in enumerate([(a, 9.0), (_einheit(1, 0.01, 0), 8.0), (b, 7.0), (a, 6.0)], start=1):
+        _messung(con, i, vec=vec, main_eyes_closed=0, eye_sharpness=5.0, face_iqa=0.5, aesthetic=aesth)
+    con.commit()
+    ergebnis = shortlist.run(shoot, con, cfg)
+    gewaehlt = {r[0] for r in con.execute("SELECT image_id FROM cluster_member WHERE pick_rank IS NOT NULL")}
+    assert gewaehlt == {1, 3}, "ein Bild je Motiv, obwohl bis zu drei erlaubt waeren"
+    assert ergebnis["picked"] == 2
+    con.close()
+
+
+def test_ohne_vektoren_zaehlt_die_reihenfolge_allein(tmp_path, monkeypatch):
+    shoot = _shoot(tmp_path, monkeypatch)
+    cfg = config.load()
+    con = db.connect(shoot)
+    _serie(con, 1, [(1, 100.0), (2, 200.0), (3, 300.0), (4, 400.0)])
+    con.commit()
+    shortlist.run(shoot, con, cfg)
+    assert con.execute("SELECT COUNT(*) FROM cluster_member WHERE pick_rank IS NOT NULL").fetchone()[0] == 3
+    assert con.execute("SELECT image_id FROM cluster_member WHERE pick_rank = 1").fetchone()[0] == 4
+    con.close()
+
+
+def test_vorauswahl_ist_idempotent_und_steht_ohne_kosten_im_protokoll(tmp_path, monkeypatch):
     shoot = _shoot(tmp_path, monkeypatch)
     cfg = config.load()
     con = db.connect(shoot)
@@ -56,23 +105,10 @@ def test_vorauswahl_setzt_raenge_und_bleibt_beim_zweiten_lauf_stehen(tmp_path, m
     _serie(con, 2, [(4, 50.0)])                      # Einzelbild: kein Vergleich noetig
     con.commit()
 
-    fake = FakeBackend()
-    monkeypatch.setattr(backends, "make", lambda *a, **k: fake)
-    ergebnis = shortlist.run(shoot, con, cfg)
-
-    assert ergebnis["groups"] == 1, "die Serie mit einem Bild geht nicht ans Modell"
-    assert ergebnis["picked"] == 2
-    assert fake.gesehen == [["img-1", "img-2", "img-3"]]
-    raenge = dict(con.execute(
-        "SELECT image_id, pick_rank FROM cluster_member WHERE cluster_id = 1").fetchall())
-    assert raenge == {1: None, 2: 1, 3: 2}
-
-    # Der Lauf steht in der Kostenliste, mit seiner Stufe.
-    assert con.execute("SELECT stage, items FROM run").fetchone()[:] == ("shortlist", 1)
-
-    # Zweiter Lauf: nichts mehr offen, kein Aufruf.
-    assert shortlist.run(shoot, con, cfg)["groups"] == 0
-    assert len(fake.gesehen) == 1
+    assert shortlist.run(shoot, con, cfg)["groups"] == 1
+    zeile = con.execute("SELECT stage, items, backend, cost_usd, input_tokens FROM run").fetchone()
+    assert tuple(zeile) == ("shortlist", 1, "lokal", 0, 0)
+    assert shortlist.run(shoot, con, cfg)["groups"] == 0          # nichts mehr offen
     con.close()
 
 
@@ -86,111 +122,6 @@ def test_stufe_3_bewertet_die_vorauswahl_und_ohne_sie_den_repraesentanten(tmp_pa
 
     # Ohne Vorauswahl: genau die Repraesentanten, wie vor dieser Stufe.
     assert sorted(r["id"] for r in score.pending(con)) == [1, 4]
-
-    monkeypatch.setattr(backends, "make", lambda *a, **k: FakeBackend())
     shortlist.run(shoot, con, cfg)
-    # Serie 1 und 2 haben jetzt je zwei Bilder in der Vorauswahl.
-    assert sorted(r["id"] for r in score.pending(con)) == [2, 3, 4, 5]
+    assert sorted(r["id"] for r in score.pending(con)) == [1, 2, 3, 4, 5]
     con.close()
-
-
-def test_grosse_serie_wird_technisch_beschnitten(tmp_path, monkeypatch):
-    """40 Bilder aus einer Sekunde kosten sonst 40 Bilder im Aufruf."""
-    shoot = _shoot(tmp_path, monkeypatch)
-    cfg = config.load()
-    cfg["shortlist"]["max_candidates"] = 4
-    con = db.connect(shoot)
-    _serie(con, 1, [(i, float(i * 10)) for i in range(1, 13)])
-    con.commit()
-
-    fake = FakeBackend()
-    monkeypatch.setattr(backends, "make", lambda *a, **k: fake)
-    shortlist.run(shoot, con, cfg)
-
-    gesehen = fake.gesehen[0]
-    assert len(gesehen) == 4
-    assert set(gesehen) == {"img-9", "img-10", "img-11", "img-12"}, "die vier schaerfsten"
-    # Und zwar in der Reihenfolge der Aufnahme: die Serie soll so vor dem Modell
-    # liegen, wie sie entstanden ist. Die Sekunde ist hier id % 10.
-    assert gesehen == ["img-10", "img-11", "img-12", "img-9"]
-    con.close()
-
-
-def test_serie_faellt_bei_einem_fehler_auf_die_technik_zurueck(tmp_path, monkeypatch):
-    shoot = _shoot(tmp_path, monkeypatch)
-    cfg = config.load()
-    con = db.connect(shoot)
-    _serie(con, 1, [(1, 100.0), (2, 900.0), (3, 300.0)])
-    con.commit()
-
-    class Kaputt:
-        name, model = "kaputt", "-"
-
-        def pick(self, items, n):
-            raise backends.BackendError("keine Antwort")
-
-    monkeypatch.setattr(backends, "make", lambda *a, **k: Kaputt())
-    ergebnis = shortlist.run(shoot, con, cfg)
-
-    assert len(ergebnis["errors"]) == 1
-    # Nicht leer geblieben: das technisch beste Bild bekommt Rang 1.
-    assert con.execute(
-        "SELECT image_id FROM cluster_member WHERE pick_rank = 1").fetchone()[0] == 2
-    assert "technisch entschieden" in con.execute("SELECT note FROM run").fetchone()[0]
-    con.close()
-
-
-def test_erfundene_dateinamen_werden_verworfen():
-    """Ein Modell, das ein Bild nennt, das nicht in der Serie ist, waehlt nichts."""
-    gueltig = {"img-1", "img-2"}
-    assert backends._picks('{"picks": ["img-2", "img-7"]}', gueltig) == ["img-2"]
-    with pytest.raises(backends.BackendError):
-        backends._picks('{"picks": ["img-99"]}', gueltig)
-    with pytest.raises(backends.BackendError):
-        backends._picks("kein JSON", gueltig)
-
-
-def test_kleine_serien_kosten_keinen_aufruf(tmp_path, monkeypatch):
-    """min_group ist die Schraube fuer die Kosten: darunter rechnet die Technik."""
-    shoot = _shoot(tmp_path, monkeypatch)
-    cfg = config.load()
-    cfg["shortlist"]["min_group"] = 3
-    con = db.connect(shoot)
-    _serie(con, 1, [(1, 100.0), (2, 900.0)])                        # zu klein
-    _serie(con, 2, [(3, 100.0), (4, 200.0), (5, 300.0)])            # gross genug
-    con.commit()
-
-    fake = FakeBackend()
-    monkeypatch.setattr(backends, "make", lambda *a, **k: fake)
-    ergebnis = shortlist.run(shoot, con, cfg)
-
-    assert [g[0] for g in fake.gesehen] == ["img-3"], "nur die grosse Serie ging ans Modell"
-    assert ergebnis["computed"] == 1 and ergebnis["groups"] == 1
-    # Die kleine Serie ist trotzdem entschieden - sonst bliebe sie ewig offen.
-    assert con.execute(
-        "SELECT image_id FROM cluster_member WHERE cluster_id = 1 AND pick_rank = 1"
-    ).fetchone()[0] == 2
-    assert shortlist.groups(con, cfg) == []
-    con.close()
-
-
-def test_uebersicht_zeigt_was_der_lauf_kosten_wuerde(tmp_path, monkeypatch):
-    """Die Zahl in der Übersicht ist die, die den Preis treibt: Bilder, nicht Serien."""
-    from fotocull import server
-
-    shoot = _shoot(tmp_path, monkeypatch)
-    con = db.connect(shoot)
-    _serie(con, 1, [(1, 100.0), (2, 200.0)])                         # 2 Bilder
-    _serie(con, 2, [(i, float(i)) for i in range(3, 15)])            # 12, gedeckelt auf 8
-    con.commit()
-    con.close()
-
-    server.state.shoots.clear()
-    offen = server.state.open(shoot)
-    offen.cfg["shortlist"].update({"max_candidates": 8, "min_group": 2})
-    assert server.api_shoot(offen)["counts"]["to_compare"] == 10
-
-    # Grössere Mindestserie: die Zweier-Serie faellt raus.
-    offen.cfg["shortlist"]["min_group"] = 3
-    assert server.api_shoot(offen)["counts"]["to_compare"] == 8
-    server.state.shoots.clear()

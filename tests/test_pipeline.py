@@ -20,14 +20,17 @@ def test_scan_index_technik_serien(shoot: Path, monkeypatch, tmp_path):
 
     total, notes = index.run(shoot, con, cfg)
     assert total == 6, "sechs ARW, der `Neuer Ordner` bleibt draussen"
-    assert notes == []
+    # Ohne Adobe DNG Converter (hier nie da) sagt der Index es einmal, laeuft aber weiter.
+    assert [n.reason[:34] for n in notes] == ["Adobe DNG Converter nicht gefunden"]
 
     rows = {r["filename"]: dict(r) for r in con.execute("SELECT * FROM image")}
     assert len(rows) == 6
     assert rows["ILCE-7M4_06644679_DSC04070.ARW"]["phase"] == "01 Trauung"
     assert rows["ILCE-7M4_06644679_DSC04070.ARW"]["captured_at"] == "2026-07-12T14:22:07"
     assert rows["ILCE-7M3_04918822_DSC02311.ARW"]["camera_serial"] == "04918822"
-    assert all(r["width"] == 1616 and r["height"] == 1080 for r in rows.values())
+    # Das Arbeitsbild hat die lange Kante preview_px (1536), das Seitenverhaeltnis bleibt.
+    assert all(r["width"] == 1536 and abs(r["height"] - 1026) <= 1 for r in rows.values())
+    assert all(r["preview_source"] == "embedded" and r["orientation"] == 1 for r in rows.values())
 
     measured, tnotes = technical.run(shoot, con, cfg)
     assert measured == 6 and tnotes == []

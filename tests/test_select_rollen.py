@@ -100,7 +100,7 @@ def test_rolle_und_rang_landen_in_der_datenbank():
     Rang der Vollauswahl - der Export liest genau diese Reihenfolge."""
     import sqlite3
 
-    from fotocull import backends, db, score
+    from fotocull import db, score
 
     con = sqlite3.connect(":memory:")
     con.row_factory = sqlite3.Row
@@ -109,10 +109,8 @@ def test_rolle_und_rang_landen_in_der_datenbank():
         con.execute("INSERT INTO image (id, rel_path, filename) VALUES (?, ?, ?)",
                     (image_id, f"{image_id}.ARW", f"{image_id}.ARW"))
 
-    reply = backends.Reply(custom_id="img-1", data=backends.normalise(
-        {"emotion": 0, "moment": 2, "composition": 8,
-         "role": "establisher", "tags": ["venue"]}))
-    assert score.store(con, reply, "test")
+    score.store(con, 1, {"emotion": 0, "moment": 2, "composition": 8,
+                         "role": "establisher", "tags": ["venue"]}, "test")
     assert con.execute("SELECT role FROM score WHERE image_id = 1").fetchone()[0] \
         == "establisher"
 
