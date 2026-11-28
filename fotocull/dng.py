@@ -142,8 +142,9 @@ def batches(items: list[tuple[str, Path]], size: int,
 
 
 def _spawn(cmd: list[str]) -> subprocess.Popen:
-    return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, **runtime.group_kwargs())
+    return runtime.track(subprocess.Popen(
+        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, **runtime.group_kwargs()))
 
 
 def convert(shoot: Path, items: list[tuple[str, Path]], cfg: dict,

@@ -343,6 +343,42 @@ def group_kwargs() -> dict:
     return {"start_new_session": True}
 
 
+# Alles, was fotocull in einer eigenen Prozessgruppe gestartet hat (DNG Converter, Worker der
+# Laufzeit, uv). Wird der Prozess beendet (SIGTERM des MCP-Servers), raeumt ``kill_all`` sie ab:
+# sie haengen sonst als Waisen unter init weiter.
+_children: set[subprocess.Popen] = set()
+_children_lock = threading.Lock()
+
+
+def _finished(proc) -> bool:
+    try:
+        return proc.poll() is not None
+    except Exception:                                  # noqa: BLE001 - kein echter Prozess (Test)
+        return False
+
+
+def track(proc: subprocess.Popen) -> subprocess.Popen:
+    """Einen mit ``group_kwargs`` gestarteten Prozess fuer ``kill_all`` merken."""
+    with _children_lock:
+        for old in [p for p in _children if _finished(p)]:
+            _children.discard(old)
+        _children.add(proc)
+    return proc
+
+
+def kill_all(wait: float = 3.0) -> int:
+    """Alle gemerkten Prozessgruppen beenden. Gibt zurueck, wie viele noch liefen."""
+    with _children_lock:
+        alive = [p for p in _children if not _finished(p)]
+        _children.clear()
+    threads = [threading.Thread(target=kill_group, args=(p, wait), daemon=True) for p in alive]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(wait + 5)
+    return len(alive)
+
+
 def _taskkill(proc: subprocess.Popen) -> None:
     """Windows: den Prozessbaum hart beenden. ``terminate`` traefe nur den einen Prozess."""
     try:
@@ -386,9 +422,9 @@ def _run(cmd: list[str], env: dict, progress: Progress, cancel: threading.Event,
          step: str = "runtime") -> str:
     """Ein Kommando laufen lassen, seine Ausgabe in Fortschritt uebersetzen.
     Gibt die Ausgabe zurueck. Abbruch beendet den ganzen Prozessbaum."""
-    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, encoding="utf-8", errors="replace", bufsize=1,
-                            **group_kwargs())
+    proc = track(subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, encoding="utf-8", errors="replace", bufsize=1,
+                                  **group_kwargs()))
     lines: list[str] = []
     current = {"label": label}
 

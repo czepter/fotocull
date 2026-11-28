@@ -25,11 +25,11 @@ def _spawn(cmd: str) -> subprocess.Popen:
     py = runtime.venv_python()
     if not py.exists():
         raise RemoteError("Die Laufzeit für die lokalen Modelle ist nicht installiert.")
-    return subprocess.Popen(
+    return runtime.track(subprocess.Popen(
         [str(py), "-m", "fotocull.measure.worker", cmd],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         encoding="utf-8", errors="replace", bufsize=1, env=runtime.worker_env(),
-        **runtime.group_kwargs())
+        **runtime.group_kwargs()))
 
 
 def _pump(stream, q: queue.Queue, tail: list[str] | None = None) -> None:

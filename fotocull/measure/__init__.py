@@ -150,6 +150,14 @@ def busy() -> bool:
     return _RUN.locked() or lock.is_held(lock.models_path())
 
 
+def release_text() -> None:
+    """Das Textmodell (SigLIP der Suche und der Zero-Shot-Prompts) in diesem Prozess freigeben,
+    im Prozess und im Worker der Laufzeit. Ein langlebiger Prozess (MCP-Server) haelt es sonst
+    neben einer Messung in einem anderen Prozess."""
+    embedding.release()
+    remote.stop_text()
+
+
 def ready(cfg: dict, genre: str | None = None) -> bool:
     """Sind die Modelle fuer diese Arbeitsweise einsatzbereit: Pakete oder Laufzeit
     da, und die Gewichte aller Durchgaenge mit Gewichten geladen?"""
