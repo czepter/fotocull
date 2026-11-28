@@ -65,7 +65,9 @@ def passes_for(genre: str | None, cfg: dict | None = None) -> list[str]:
     chosen = ((cfg or {}).get("measure") or {}).get("passes") or []
     names = [n for n in chosen if n in REGISTRY] if chosen else list(
         GENRE_PASSES.get((genre or DEFAULT_GENRE).lower(), GENRE_PASSES[DEFAULT_GENRE]))
-    if ((cfg or {}).get("measure") or {}).get("vlm_tags") and "vlm_tags" not in names:
+    # Nur fuer die Hochzeit: der Prompt kennt Brautpaar, Ringe und Torte, nichts sonst.
+    if (((cfg or {}).get("measure") or {}).get("vlm_tags") and "vlm_tags" not in names
+            and (genre or DEFAULT_GENRE).lower() == "hochzeit"):
         names.append("vlm_tags")             # der optionale Durchgang, mit der Installation eingeschaltet
     return [n for n in REGISTRY if n in names]
 

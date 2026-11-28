@@ -25,7 +25,7 @@ def test_gueltige_antwort():
 def test_unbekanntes_faellt_weg_und_wird_nicht_zurechtgebogen():
     out = vlm_tags.parse_answer(
         '{"tags": ["Kiss", "kisss", "wedding", "kiss", "ring", "cake", "hug"], '
-        '"role": "closeup", "minors": "yes"}')
+        '"role": "bracket", "minors": "yes"}')
     # Gross/klein gilt, ein Tippfehler nicht; keine Dubletten; hoechstens drei.
     assert json.loads(out["vlm_tags"]) == ["kiss", "ring", "cake"]
     assert out["vlm_role"] is None and out["vlm_minors"] is None
@@ -42,9 +42,10 @@ def test_prosa_code_zaun_und_denkblock():
     assert vlm_tags.parse_answer('["kiss"]')["vlm_tags"] is None
 
 
-def test_alle_vier_rollen_sind_erlaubt():
-    for role in ("establisher", "anchor", "detail", "bracket"):
+def test_drei_rollen_sind_erlaubt_bracket_ist_keine_antwort():
+    for role in ("establisher", "anchor", "detail"):
         assert vlm_tags.parse_answer(f'{{"role": "{role}"}}')["vlm_role"] == role
+    assert vlm_tags.parse_answer('{"role": "bracket"}')["vlm_role"] is None
 
 
 # ------------------------------------------------------------ aus als Vorgabe
@@ -56,6 +57,9 @@ def test_der_durchgang_gehoert_zu_keiner_arbeitsweise_und_ist_optional():
     assert measure.REGISTRY["vlm_tags"].optional is True
     cfg["measure"]["vlm_tags"] = True
     assert measure.passes_for("hochzeit", cfg)[-1] == "vlm_tags"
+    # Der Prompt ist fuer Hochzeiten geschrieben: andere Arbeitsweisen lassen ihn aus.
+    assert "vlm_tags" not in measure.passes_for("landschaft", cfg)
+    assert "vlm_tags" not in measure.passes_for("portrait", cfg)
 
 
 def test_installation_nimmt_ihn_nur_auf_ausdruecklichen_wunsch():
@@ -142,3 +146,15 @@ def test_neue_vlm_antwort_macht_die_bewertung_veraltet(con, shoot):
     assert mit != vorher
     vlm_zeile(con, 1, ["cake"], "detail", 1)
     assert score.bases(con)[1] != mit
+
+
+def test_bracket_bleibt_entscheidung_der_regel(con, shoot, monkeypatch):
+    cfg = cfg_for(shoot, "hochzeit")
+    lege(con, 1, bild("tag:cake"), faces=0, face_ratio=0.0, aesthetic=5.0)
+    lege(con, 2, bild("tag:cake"), faces=0, face_ratio=0.0, aesthetic=5.0)
+    vlm_zeile(con, 1, ["cake"], "anchor", 0)       # das Modell sagt anchor, die Regel bracket
+    vlm_zeile(con, 2, ["cake"], "detail", 0)
+    con.commit()
+    monkeypatch.setattr(zeroshot, "brackets", lambda *a, **k: {1})
+    out = zeroshot.analyse(con, cfg, prompt_set())
+    assert out[1]["role"] == "bracket" and out[2]["role"] == "detail"

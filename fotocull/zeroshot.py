@@ -212,7 +212,8 @@ def analyse(con: sqlite3.Connection, cfg: dict, ps: dict) -> dict[int, dict]:
             # nicht beantwortet hat, bleibt beim Zero-Shot. Minderjaehrige: ODER, im Zweifel wahr.
             if v["tags"] is not None:
                 tags = v["tags"]
-            if v["role"] is not None:
+            # Die Klammer bleibt Entscheidung der Regel; ein 'bracket' aus dem Modell gilt nie.
+            if v["role"] in ("establisher", "anchor", "detail") and role != "bracket":
                 role = v["role"]
             minors = minors or v["minors"] is True
         out[i] = {
