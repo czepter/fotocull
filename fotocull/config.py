@@ -30,6 +30,11 @@ DEFAULTS: dict[str, Any] = {
     "cluster": {
         "max_seconds": 3.0,
         "max_hamming": 8,
+        # Zweite Regel, nur mit Embeddings (Stufe 1b): gleiche Szene, wenn die
+        # Aufnahmen unter scene_seconds auseinander liegen UND die Kosinus-
+        # Aehnlichkeit min_cosine erreicht. Faengt, was pHash nicht sieht.
+        "scene_seconds": 20.0,
+        "min_cosine": 0.93,
         "weight_face_quality": 0.5,
         "weight_sharpness": 0.3,
         "weight_face_count": 0.2,
@@ -76,15 +81,47 @@ DEFAULTS: dict[str, Any] = {
         # fotografiert wurde - eine deko-lastige Phase bekommt viele Details,
         # eine karge Verortung ein oder zwei Establisher.
         "role_floor": 0.5,
+        # Highlights ohne Sprachmodell (Portrait, Landschaft): Relevanz gegen
+        # Vielfalt. 1,0 waeren die zehn besten, 0,0 nur das Verschiedenste.
+        "mmr_lambda": 0.7,
     },
     # Stufe 1b - Messung mit lokalen Modellen (Paket-Extra `lokal`).
     "measure": {
-        "enabled": False,            # im Scan mitlaufen lassen; ohne Pakete wird es uebersprungen
+        # "auto": mitlaufen, sobald das Extra `lokal` importierbar ist. true/false erzwingt.
+        # Fehlen die Gewichte, wird der Durchgang uebersprungen - geladen wird nur
+        # ausdruecklich (`fotocull models --download`), nie still mitten im Scan.
+        "enabled": "auto",
+        # Eingabegroesse von BiRefNet. Auf der CPU kostet 1024 px rund 15 s je Bild;
+        # 512 ist der Ausweg dort. Teil der Modellkennung: eine Aenderung misst neu.
+        "saliency_px": 1024,
         "passes": [],                # leer = die Durchgaenge der Arbeitsweise
         "models_dir": "",            # leer = ~/.fotocull/models
         # Bilder je Buendel. Saliency nimmt ~2,4 GB Aktivierungen je Bild.
         "batch": {"faces": 1, "face_iqa": 1, "saliency": 2, "aesthetic": 4,
                   "quality": 1, "composition": 8, "embedding": 8, "tonal": 16},
+    },
+    # Arbeitsweise des Shootings (Design 2026-11-28, Abschnitt 5). Pro Shooting in
+    # <shoot>/fotocull.toml; die Oberflaeche fragt beim ersten Oeffnen.
+    "shoot": {"genre": "hochzeit"},
+    # Gewichte je Arbeitsweise. Jede Messgroesse wird vorher im Shooting auf 0..1
+    # gerankt; fehlt eine, faellt ihr Gewicht weg und die uebrigen zaehlen auf 1.
+    "genre": {
+        "hochzeit": {
+            # Stufe 4: emotion/moment/composition kommen von Claude (0..10),
+            # `messung` aus den Teilgewichten darunter.
+            "weights": {"emotion": 0.35, "moment": 0.25, "composition": 0.15, "messung": 0.25},
+            "messung": {"aesthetic": 0.30, "eye_sharpness": 0.25, "face_iqa": 0.20,
+                        "subject_sharpness": 0.15, "quality": 0.10},
+        },
+        "portrait": {
+            "weights": {"aesthetic": 0.35, "eye_sharpness": 0.18, "face_iqa": 0.16,
+                        "composition": 0.14, "quality": 0.09, "contrast": 0.04,
+                        "exposure_ok": 0.04},
+        },
+        "landschaft": {
+            "weights": {"aesthetic": 0.55, "dynamic_range": 0.14, "composition": 0.12,
+                        "quality": 0.10, "subject_sharpness": 0.06, "contrast": 0.03},
+        },
     },
     "ui": {"port": 8420},
     "offline": False,

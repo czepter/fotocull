@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS measure (
   faces             INTEGER,   -- Anzahl, InsightFace. 0 ist ein Messwert, kein Fehlen
   face_ratio        REAL,      -- Flaeche des groessten Gesichts / Bildflaeche
   eyes_closed       INTEGER,   -- Gesichter mit geschlossenen Augen (EAR)
+  main_eyes_closed  INTEGER,   -- 1: beim groessten Gesicht sind die Augen zu
   eye_sharpness     REAL,      -- Laplacian auf den Augen des groessten Gesichts
   -- face_iqa
   face_iqa          REAL,      -- 0..1
@@ -121,7 +122,10 @@ CREATE TABLE IF NOT EXISTS measure (
   dynamic_range     REAL,      -- 0..1
   contrast          REAL,      -- 0..1
   -- welcher Durchgang gelaufen ist: JSON-Objekt Name -> Modellkennung
-  passes            TEXT
+  passes            TEXT,
+  -- Wertung der Arbeitsweise (wertung.py), 0..1, im Shooting gerankt
+  score             REAL,
+  score_genre       TEXT
 );
 
 CREATE TABLE IF NOT EXISTS embedding (
@@ -423,6 +427,11 @@ def _migrate(con: sqlite3.Connection) -> None:
         # Leer heisst: fuer diese Serie hat die Vorauswahl nie gelaufen. Die
         # naechsten Stufen nehmen dann den Repraesentanten, wie vorher.
         con.execute("ALTER TABLE cluster_member ADD COLUMN pick_rank INTEGER")
+    have = {r["name"] for r in con.execute("PRAGMA table_info(measure)")}
+    for col, typ in (("main_eyes_closed", "INTEGER"), ("score", "REAL"), ("score_genre", "TEXT")):
+        if have and col not in have:
+            # Indizes aus der ersten Fassung der Messung: leer, bis Stufe 1b neu laeuft.
+            con.execute(f"ALTER TABLE measure ADD COLUMN {col} {typ}")
     have = {r["name"] for r in con.execute("PRAGMA table_info(score)")}
     if have and "role" not in have:
         # Bleibt leer, bis das Shooting neu bewertet wird - Stufe 4 liest ein
