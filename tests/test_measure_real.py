@@ -13,7 +13,8 @@ pytestmark = pytest.mark.skipif(os.environ.get("FOTOCULL_REAL_MODELS") != "1",
 
 # Messgroesse -> (Untergrenze, Obergrenze) laut Tabelle in Abschnitt 4
 RANGES = {
-    "faces": (0, 50), "face_ratio": (0, 1), "eyes_closed": (0, 50),
+    "faces": (0, 50), "face_ratio": (0, 1), "eyes_closed": (0, 50), "main_eyes_closed": (0, 1),
+    "score": (0, 1),
     "face_iqa": (0, 1), "subject_ratio": (0, 1), "aesthetic": (1, 10),
     "quality": (1, 5), "composition": (1, 5), "dynamic_range": (0, 1), "contrast": (0, 1),
 }
@@ -28,7 +29,7 @@ def test_zwei_bilder_durch_jeden_durchgang(previews):
     cfg["measure"]["passes"] = list(measure.REGISTRY)
     cfg["measure"]["batch"]["saliency"] = 1
 
-    gemessen, notes = measure.run(shoot, con, cfg)
+    gemessen, notes = measure.run(shoot, con, cfg, allow_download=True)
 
     ausgefallen = [n for n in notes if "übersprungen" in n]
     assert not ausgefallen, ausgefallen            # alle Pakete und Gewichte da

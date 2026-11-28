@@ -50,7 +50,7 @@ def cfg(previews):
 def faces_fake(**kw):
     # Das erste Bild hat kein Gesicht, die anderen eines.
     return fake("faces", ("faces", "face_ratio", "eyes_closed", "eye_sharpness"),
-                lambda p: ({"faces": 0, "face_ratio": 0.0, "eyes_closed": 0, "eye_sharpness": None}
+                lambda p: ({"faces": 0, "face_ratio": 0.0, "eyes_closed": 0, "main_eyes_closed": 0, "eye_sharpness": None}
                            if p.stem == first_sha[0] else
                            {"faces": 1, "face_ratio": 0.1, "eyes_closed": 0, "eye_sharpness": 3.0}),
                 **kw)
@@ -191,7 +191,7 @@ def test_offline_laedt_keine_gewichte_nach(previews, cfg):
     a = fake("aesthetic", ("aesthetic",), lambda p: {"aesthetic": 5.0})
     a.cached = lambda self: False
     gemessen, notes = measure.run(shoot, con, cfg, registry=registry(a))
-    assert gemessen == 0 and "offline" in notes[0]
+    assert gemessen == 0 and "models --download" in notes[0]
 
 
 def test_ladefehler_ist_eine_anmerkung_kein_absturz(previews, cfg):
@@ -454,6 +454,7 @@ def test_scan_job_ohne_aktivierung_misst_nicht(previews, monkeypatch):
     monkeypatch.setattr(measure, "REGISTRY", registry(a))
     s = server.Shoot(shoot)
     s.cfg["technical"]["faces"] = False
+    s.cfg["measure"]["enabled"] = False
     job = server.Job(id=1, stage="scan")
     server._run_job(job, s, {})
     assert a.calls == [] and job.result["modelled"] == 0
