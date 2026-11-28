@@ -12,7 +12,13 @@ $Here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Root = Split-Path -Parent $Here
 $Py = if ($env:PYTHON) { $env:PYTHON } else { Join-Path $Root ".venv\Scripts\python.exe" }
 
-$Version = & $Py -c "import sys; sys.path.insert(0, r'$Root'); import fotocull; print(fotocull.__version__)"
+# Der Pfad geht als Argument hinein, nicht in den Python-Text: ein Apostroph im Pfad bricht ihn nicht.
+$Version = & $Py -c "import sys; sys.path.insert(0, sys.argv[1]); import fotocull; print(fotocull.__version__)" $Root |
+    Select-Object -Last 1
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($Version)) {
+    throw "Die Version von fotocull laesst sich nicht lesen (Python: $Py)."
+}
+$Version = "$Version".Trim()
 $Zip = Join-Path $Here "dist\fotocull-$Version-windows-x64.zip"
 
 $Html = Get-Item (Join-Path $Root "fotocull\static\index.html")

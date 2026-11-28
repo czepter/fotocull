@@ -35,19 +35,20 @@ jobs:
             arch: x64
             extras: "desktop"
           - name: Linux x64
-            runner: ubuntu-24.04
+            runner: ubuntu-22.04      # glibc 2.35: das Bundle laeuft ab Ubuntu 22.04 / Debian 12
             os: linux
             arch: x64
             extras: ""                # ohne pywebview: die App oeffnet den Browser
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-          architecture: ${{ matrix.os == 'windows' && 'x64' || (matrix.arch == 'x86_64' && 'x64' || 'arm64') }}
+          # arm64 nur fuer den Apple-Silicon-Lauf; x86_64 (Intel-Mac) und x64 (Windows, Linux) sind x64.
+          architecture: ${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -90,7 +91,7 @@ jobs:
         run: PYTHON="$(which python)" packaging/build-linux.sh
 
       - name: Artefakt
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fotocull-${{ matrix.os }}-${{ matrix.arch }}
           path: |

@@ -17,7 +17,12 @@ if [ "$ARCH" != "x86_64" ]; then
   echo "!!  Nur Linux x86_64 ist vorgesehen (hier: $ARCH)." >&2
   exit 1
 fi
-VERSION="$("$PY" -c 'import sys; sys.path.insert(0,"'"$ROOT"'"); import fotocull; print(fotocull.__version__)')"
+# Der Pfad geht als Argument hinein, nicht in den Python-Text: ein Anfuehrungszeichen im Pfad bricht ihn nicht.
+VERSION="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import fotocull; print(fotocull.__version__)' "$ROOT" | tail -n 1)"
+if [ -z "$VERSION" ]; then
+  echo "!!  Die Version von fotocull laesst sich nicht lesen ($PY)." >&2
+  exit 1
+fi
 OUT="$HERE/dist/fotocull-$VERSION-linux-$ARCH.tar.gz"
 
 if [ "$ROOT/fotocull/static/index.html" -nt "$ROOT/fotocull/static/app.css" ]; then

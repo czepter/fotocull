@@ -26,7 +26,12 @@ if [ "$PYARCH" != "$ARCH" ]; then
   echo "    Architektur nehmen (PYTHON=...), fuer x86_64 auf Apple Silicon mit \`arch -x86_64\`." >&2
   exit 1
 fi
-VERSION="$("$PY" -c 'import sys; sys.path.insert(0,"'"$ROOT"'"); import fotocull; print(fotocull.__version__)')"
+# Der Pfad geht als Argument hinein, nicht in den Python-Text: ein Anfuehrungszeichen im Pfad bricht ihn nicht.
+VERSION="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import fotocull; print(fotocull.__version__)' "$ROOT" | tail -n 1)"
+if [ -z "$VERSION" ]; then
+  echo "!!  Die Version von fotocull laesst sich nicht lesen ($PY)." >&2
+  exit 1
+fi
 DMG="$HERE/dist/fotocull-$VERSION-macos-$ARCH.dmg"
 STAGE="$HERE/dist/dmg"
 
