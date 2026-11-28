@@ -60,12 +60,14 @@ const VERDIKT = {ok:'in Ordnung', soft:'unscharf', dark:'zu dunkel', eyes:'Augen
 // auf jeder zweiten Kachel traegt nichts bei.
 const ROLLE = {establisher:'Establisher', anchor:'Anker', detail:'Detail',
                bracket:'Klammer'};
-const STUFE = {scan:'Einlesen', cluster:'Serien', shortlist:'Vorauswahl',
+const STUFE = {scan:'Einlesen', measure:'Messen', cluster:'Serien', shortlist:'Vorauswahl',
                score:'Bewerten', collect:'Einsammeln',
                select:'Auswählen', export:'Exportieren',
                quick:'Schnellauswahl'};
 const BEWERTER = {'api-batch':'Cloud, gesammelt', api:'Cloud, sofort',
-                  'claude-cli':'Claude-Abo', fastvlm:'auf diesem Mac'};
+                  'claude-cli':'Claude-Abo', fastvlm:'auf diesem Mac',
+                  lokal:'Lokale Messung'};
+const ARBEITSWEISE = {hochzeit:'Hochzeit', portrait:'Portrait', landschaft:'Landschaft'};
 
 const S = { shoot:null, view:'open', tab:'aktiv', images:[], cursor:0, marked:new Set(), filters:{},
             undo:[], job:null, jobSource:null,
@@ -608,12 +610,25 @@ async function renderOverview() {
         c.clusters ? ` · ${c.clusters} Serien` : ''}${
         S.shoot.phases.length > 1 ? ` · ${S.shoot.phases.length} Unterordner` : ''}</div>
     </div>
+    ${arbeitsweiseHtml()}
     ${stage('scan', 'Einlesen',
         c.images ? [c.images < c.on_disk ? `${c.images} von ${c.on_disk} eingelesen` : `${c.images} eingelesen`,
                     c.technical < c.images ? `${c.technical} auf Schärfe geprüft` : null,
                     c.clusters ? `${c.clusters} Serien` : null].filter(Boolean).join(' · ')
                  : `${c.on_disk} Raw warten`,
         '<button class="btn" id="jScan">Einlesen</button>')}
+    ${stage('measure', 'Messen',
+        c.measured ? `${c.measured} von ${c.images} gemessen${c.embedded ? ` · ${c.embedded} Vektoren` : ''}${
+                       c.eyes_closed ? ` · ${c.eyes_closed} mit geschlossenen Augen` : ''}`
+                   : `Lokale Modelle: ${S.shoot.measure.passes.map(n => esc(n)).join(', ')}`,
+        S.shoot.measure.missing.length
+          ? `<div class="muted max-w-[320px]">Pakete fehlen (${esc(S.shoot.measure.missing.join(', '))}).
+               Mit <span class="font-mono">pip install -e '.[lokal]'</span> nachrüsten.</div>`
+          : `<div class="flex items-center gap-2.5">
+               <label class="flex items-center gap-1.5 text-[13px] whitespace-nowrap cursor-pointer"
+                      title="Ohne Haken wird ein Durchgang übersprungen, dessen Gewichte fehlen. Mit Haken lädt er sie (mehrere GB).">
+                 <input type="checkbox" id="mDownload">fehlende Gewichte laden</label>
+               <button class="btn" id="jMeasure" ${c.images ? '' : 'disabled'}>Messen</button></div>`)}
     ${stage('cluster', 'Serien enger oder weiter fassen',
         `Zwei Bilder kommen zusammen, wenn sie höchstens ${cl.max_seconds} s auseinander liegen und sich stark ähneln. Kleinere Werte = mehr Serien = mehr Einzelbilder.<br>
          ${lokal ? 'Gilt nur für diesen Ordner.' : 'Gilt für alle Shootings.'}`,
@@ -652,7 +667,9 @@ async function renderOverview() {
       <div class="min-w-0">
         <div class="text-[13px] font-semibold">Wer rechnet</div>
         <div class="text-[13px] text-dim mt-0.5">${backendRows.length
-          ? `Vorauswahl und Bewerten: ${esc(BEWERTER[S.shoot.backend_choice] || 'automatisch gewählt')}`
+          ? `Vorauswahl und Bewerten: ${esc(BEWERTER[S.shoot.backend_choice] ||
+              (S.shoot.genre !== 'hochzeit' && S.shoot.backends.lokal
+                ? 'Lokale Messung, automatisch gewählt' : 'automatisch gewählt'))}`
           : 'Kein Bewerter gefunden. Claude auf diesem Rechner anmelden oder einen API-Schlüssel hinterlegen.'}</div>
       </div>
       <button class="btn shrink-0" id="btnSettings2">Einstellungen</button>
@@ -666,7 +683,7 @@ async function renderOverview() {
     `${STUFE[r.stage] || r.stage} · ${BEWERTER[r.backend] || r.backend || '–'} · ${r.state} · ` +
     `${r.done} von ${r.items} · ` +
     (r.backend === 'claude-cli' ? 'keine Rechnung, über das Abo'
-     : r.backend === 'fastvlm' ? 'keine Rechnung, lokal gerechnet'
+     : ['fastvlm', 'lokal'].includes(r.backend) ? 'keine Rechnung, lokal gerechnet'
      : `${(r.cost_usd||0).toFixed(3)} $`)
   ).join('<br>');
 
@@ -689,6 +706,12 @@ async function renderOverview() {
       .catch(e => toast(e.message)));
   $('#jShortlist').onclick = () => startJob('shortlist', {});
   $('#jScan').onclick = () => startJob('scan', {});
+  if ($('#jMeasure')) $('#jMeasure').onclick = () =>
+    startJob('measure', {download: $('#mDownload').checked});
+  $('#main').querySelectorAll('[data-genre]').forEach(el => el.onclick = () =>
+    api('/api/shoot/genre', {method:'POST', body: JSON.stringify({genre: el.dataset.genre})})
+      .then(() => renderOverview())
+      .catch(e => toast(e.message)));
   $('#jCluster').onclick = () => startJob('cluster',
       {max_seconds: +$('#nSec').value, max_hamming: +$('#nHam').value,
        scope: $('#cLocal').checked ? 'shoot' : 'global'});
@@ -698,6 +721,24 @@ async function renderOverview() {
       {highlights:+$('#nHigh').value, full:+$('#nFull').value});
   $('#jGrid').onclick = () => setView('grid');
   $('#jExport').onclick = () => setView('export');
+}
+
+// Die Arbeitsweise entscheidet, welche Modelle messen und wie gewertet wird.
+// Solange der Ordner keine hat, steht die Frage ganz oben.
+function arbeitsweiseHtml() {
+  const g = S.shoot.genre, offen = !S.shoot.genre_set;
+  const chips = Object.entries(ARBEITSWEISE).map(([k, l]) =>
+    `<div class="chip-btn ${g === k && !offen ? 'chip-on' : ''}" data-genre="${k}">${l}</div>`).join('');
+  return `<div class="card p-4 flex items-center justify-between gap-4 ${offen ? 'border-hl' : ''}">
+    <div class="min-w-0">
+      <div class="text-[15px] font-medium">${offen ? 'Was für ein Shooting ist das?' : 'Arbeitsweise'}</div>
+      <div class="text-[13px] text-dim">${offen
+        ? 'Hochzeit fragt Claude nach Gefühl und Moment. Portrait und Landschaft werten lokal, ohne Netz.'
+        : {hochzeit:'Claude bewertet, die Messung zählt mit.',
+           portrait:'Wertung aus Augen, Gesicht und Ästhetik, ohne Netz.',
+           landschaft:'Wertung aus Licht, Aufbau und Ästhetik, ohne Netz.'}[g]}</div>
+    </div>
+    <div class="flex items-center gap-2">${chips}</div></div>`;
 }
 
 // ------------------------------------------------------- 2b Schnellauswahl
@@ -944,7 +985,10 @@ function gruende(errors) {
 // Der Server antwortet mit seinen eigenen Schluesseln. Hier wird daraus ein Satz.
 function ergebnisSatz(stufe, r) {
   if (stufe === 'scan')
-    return `${r.indexed} eingelesen · ${r.clusters} Serien`;
+    return `${r.indexed} eingelesen · ${r.clusters} Serien` +
+      (r.modelled ? ` · ${r.modelled} Messungen` : '');
+  if (stufe === 'measure')
+    return `${r.modelled} Messungen`;
   if (stufe === 'cluster')
     return `${r.clusters} Serien aus ${r.images} Bildern`;
   if (stufe === 'score')
@@ -1015,8 +1059,20 @@ function paintJob() {
 
 // ---------------------------------------------------------------- 3 Raster
 async function loadImages() {
+  // Suche und Ähnliche kommen aus den Vektoren und ersetzen die Liste; schlägt
+  // das fehl (keine Vektoren, Modell fehlt), steht der Grund im Toast.
+  try {
+    if (S.filters.q)
+      S.images = await api('/api/search?' + new URLSearchParams({q: S.filters.q}));
+    else if (S.filters.similar)
+      S.images = await api(`/api/images/${S.filters.similar}/similar`);
+    if (S.filters.q || S.filters.similar) {
+      if (S.cursor >= S.images.length) S.cursor = 0;
+      return;
+    }
+  } catch (e) { toast(e.message); S.filters.q = S.filters.similar = ''; }
   const q = new URLSearchParams();
-  for (const [k,v] of Object.entries(S.filters)) if (v) q.set(k, v);
+  for (const [k,v] of Object.entries(S.filters)) if (v && !['q', 'similar'].includes(k)) q.set(k, v);
   S.images = await api('/api/images?' + q.toString());
   if (S.cursor >= S.images.length) S.cursor = 0;
 }
@@ -1024,7 +1080,9 @@ async function loadImages() {
 // Die Gesamtnote ist gewichtet: Emotion zaehlt am meisten, Moment und
 // Bildaufbau je etwas weniger. Ohne Bewertung gibt es keine Note.
 const noteVon = img => img.emotion != null
-  ? 0.4*img.emotion + 0.3*img.moment + 0.3*img.composition : null;
+  ? 0.4*img.emotion + 0.3*img.moment + 0.3*img.composition
+  // Portrait und Landschaft: die Wertung der Messung, im Shooting gerankt (0..1).
+  : img.measure_score != null ? 10*img.measure_score : null;
 
 function tileHtml(img, i) {
   const marks = [img.tier ? `tile-${img.tier}` : '',
@@ -1047,7 +1105,8 @@ function tileHtml(img, i) {
       ${img.source === 'human' ? '<div class="w-2 h-2 rounded-full bg-ink ring-2 ring-[rgba(12,10,9,0.75)]"></div>' : ''}
     </div>
     <div class="tile-bar"><span class="truncate">${esc(img.filename.slice(-14))}</span>
-      <span class="${note == null ? 'text-faint' : ''}">${note != null ? note.toFixed(1) : '–'}</span></div>
+      <span class="${note == null ? 'text-faint' : ''}">${img.similarity != null
+        ? Math.round(100*img.similarity) + ' %' : note != null ? note.toFixed(1) : '–'}</span></div>
   </div>`;
 }
 
@@ -1082,6 +1141,7 @@ async function renderGrid() {
   // Leer heisst nicht leer: meist filtert nur ein Chip alles weg. Die Ansicht
   // muss stehen bleiben, sonst gibt es keinen Weg zurueck ausser neu laden.
   const gefiltert = Object.entries(S.filters).some(([k,v]) => v && k !== 'sort');
+  // Die Anzeige haelt `filter()` fuer Chips; 'q' und 'similar' ersetzen die Liste.
   const groups = {};
   S.images.forEach((img, i) => ((groups[img.phase || 'Hauptordner'] ||= []).push(i)));
   const filter = (f, v, label) =>
@@ -1092,12 +1152,17 @@ async function renderGrid() {
     <div class="flex flex-wrap items-center gap-2 mb-4">
       ${filter('tier','highlight','Highlights')}${filter('tier','full','Vollauswahl')}
       ${filter('tier','out','aussortiert')}${filter('seen','false','noch nicht gesichtet')}
-      ${['ok','soft','dark','eyes','noface'].map(v => filter('verdict', v, VERDIKT[v])).join('')}
+      ${['ok','soft','dark','noface'].map(v => filter('verdict', v, VERDIKT[v])).join('')}
+      ${filter('eyes_closed', 'true', 'Augen zu')}
+      ${S.filters.similar ? filter('similar', S.filters.similar, 'Ähnliche · zum Beenden klicken') : ''}
+      ${S.filters.q ? filter('q', S.filters.q, `Suche: ${esc(S.filters.q)} · zum Beenden klicken`) : ''}
+      <input type="search" id="suche" class="field w-56 ml-auto" placeholder="Suchen: Ringtausch, Kuss …"
+             title="Textsuche über die Bildvektoren (Stufe 1b, Durchgang embedding)">
     </div>
     <div class="flex flex-wrap items-center gap-2 mb-4">
       ${Object.entries(ROLLE).map(([v,l]) => filter('role', v, l)).join('')}
       <div class="w-px h-4 bg-line mx-1"></div>
-      ${filter('sort','sequence','Reportage-Folge')}
+      ${filter('sort','sequence','Reportage-Folge')}${filter('sort','measure','Wertung der Messung')}
     </div>
     ${S.images.length ? Object.entries(groups).map(([phase, idx]) => `
       <div class="flex items-center gap-3 mt-4 mb-2.5">
@@ -1115,6 +1180,11 @@ async function renderGrid() {
     S.filters[el.dataset.f] = S.filters[el.dataset.f] === el.dataset.v ? '' : el.dataset.v;
     renderGrid();
   });
+  $('#suche').onkeydown = e => {
+    if (e.key !== 'Enter' || !e.target.value.trim()) return;
+    S.filters = {q: e.target.value.trim()};      // Suche und andere Filter schließen sich aus
+    renderGrid();
+  };
   $('#main').querySelectorAll('[data-i]').forEach(el => el.onclick = ev => {
     S.cursor = +el.dataset.i;
     if (ev.metaKey || ev.shiftKey) {
@@ -1189,16 +1259,41 @@ async function renderSingle() {
         ${kv('Gesichter', full.face_count ?? '–')}
         ${kv('Augen', mess(full.labels.eyes, full.face_quality, 2))}
       </div>
+      ${messungHtml(full, kv)}
       <div class="flex flex-wrap gap-1.5">${(full.tags||[]).map(t=>`<div class="chip">${esc(t)}</div>`).join('')}</div>
       <div class="muted">${full.siblings.length > 1
         ? `${full.siblings.length-1} weitere aus dieser Serie. <kbd class="kbd">v</kbd> vergleicht.`
         : 'Einzelbild, keine Serie'}</div>
+      ${S.shoot.counts.embedded ? '<div><button class="btn" id="bAehnlich">Ähnliche</button></div>' : ''}
     </div></div>`;
   keysFooter();
+  if ($('#bAehnlich')) $('#bAehnlich').onclick = () => {
+    S.filters = {similar: String(img.id)}; setView('grid');
+  };
   $('#strip').querySelectorAll('[data-i]').forEach(el => el.onclick = () => {
     S.cursor = +el.dataset.i; renderSingle();
   });
   $(`#strip [data-i="${S.cursor}"]`)?.scrollIntoView({block:'nearest', inline:'center'});
+}
+
+// Messwerte der lokalen Modelle. Das Wort zuerst, die Rohzahl im Tooltip, wie bei
+// der Technik. Leer, solange Stufe 1b nicht gelaufen ist.
+function messungHtml(full, kv) {
+  if (full.measure_score == null && full.aesthetic == null && full.faces == null) return '';
+  const zahl = (v, st = 1) => v == null ? '–' : v.toFixed(st);
+  const augen = full.faces == null ? '–'
+    : !full.faces ? 'kein Gesicht'
+    : `<span title="Augenschärfe ${zahl(full.eye_sharpness, 2)}">${
+        full.main_eyes_closed ? 'zu' : full.eyes_closed ? `${full.eyes_closed} von ${full.faces} zu` : 'offen'}</span>`;
+  return `<div class="flex flex-col gap-2 pt-3 border-t border-line">
+    ${kv('Wertung', full.measure_score == null ? '–'
+        : `<span title="Rang im Shooting, 0 bis 100">${Math.round(100*full.measure_score)}</span>`)}
+    ${kv('Ästhetik', full.aesthetic == null ? '–' : `${zahl(full.aesthetic)} von 10`)}
+    ${kv('Augen', augen)}
+    ${kv('Motivschärfe', full.subject_sharpness == null ? '–'
+        : `<span title="Laplacian-Varianz im Motiv">${Math.round(full.subject_sharpness)}</span>`)}
+    ${kv('Qualität', full.quality == null ? '–' : `${zahl(full.quality)} von 5`)}
+  </div>`;
 }
 
 // ---------------------------------------------------------------- 5 Vergleich
