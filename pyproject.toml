@@ -41,4 +41,4 @@ build-backend = "setuptools.build_meta"
 include = ["fotocull*"]
 
 [tool.setuptools.package-data]
-fotocull = ["static/*"]
+fotocull = ["static/*", "measure/*.txt"]
