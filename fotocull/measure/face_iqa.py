@@ -9,6 +9,7 @@ class FaceIQA(PyIQAPass):
     licence = "nur nicht-kommerziell (TOPIQ-Gewichte)"
     source = "pyiqa topiq_nr-face (ResNet50, mit Gesichtsdetektor von facexlib)"
     size = "rund 200 MB"
+    size_mb = 300
     pyiqa_id = "topiq_nr-face"
     weight_files = (("torch/pyiqa", "topiq_nr_cgfiqa*.pth"), ("torch/pyiqa", "detection_Resnet50_Final.pth"),
                    ("torch/pyiqa", "parsing_parsenet.pth"))

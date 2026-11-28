@@ -8,6 +8,7 @@ class Aesthetic(PyIQAPass):
     licence = "nur nicht-kommerziell (TOPIQ-Gewichte)"
     source = "pyiqa topiq_iaa (CFANet mit Swin-Backbone, auf AVA trainiert)"
     size = "rund 870 MB"
+    size_mb = 870
     pyiqa_id = "topiq_iaa"
     weight_files = (("torch/pyiqa", "cfanet_iaa_ava*.pth"),
                    ("torch/checkpoints", "swin_base_patch4_window12_384*.pth"))

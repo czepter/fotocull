@@ -90,6 +90,13 @@ def encode_text(texts: list[str], models_dir: Path | None = None,
 
 
 def _encode_text(texts, models_dir, device, offline) -> np.ndarray:
+    from . import mode, remote
+
+    if device is None and mode() == "runtime":
+        # Die App hat keine Pakete: ein langlebiger Worker haelt SigLIP geladen.
+        return np.asarray(remote.encode_text(
+            [t.lower() for t in texts], models_dir or weights.models_dir(), offline),
+            dtype=np.float32)
     device = device or pick()
     model, processor = _acquire(device, models_dir or weights.models_dir(), offline)
     import torch
@@ -110,6 +117,7 @@ class Embedding(Pass):
     model_id = "siglip2-so400m-patch16-naflex"
     source = f"Hugging Face {MODEL}"
     size = "rund 4,5 GB"
+    size_mb = 4500
     columns = ()                      # der Vektor geht in die Tabelle embedding
     packages = (("transformers", "transformers"), ("torch", "torch"))
     batch = 8

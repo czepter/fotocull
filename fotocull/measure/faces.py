@@ -76,6 +76,7 @@ class Faces(Pass):
     model_id = "insightface-buffalo_l-2"      # -2: main_eyes_closed kam dazu
     source = "InsightFace buffalo_l (Detektor + 106 Landmarks), läuft auf CPU (CUDA wo da)"
     size = "rund 280 MB"
+    size_mb = 280
     columns = ("faces", "face_ratio", "eyes_closed", "main_eyes_closed", "eye_sharpness")
     packages = (("insightface", "insightface"), ("onnxruntime", "onnxruntime"),
                 ("cv2", "opencv-python-headless"))

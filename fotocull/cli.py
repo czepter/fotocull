@@ -71,6 +71,8 @@ def cmd_models(args) -> int:
             print(f"  Anmerkung: {note}", file=sys.stderr)
     dev = measure.device.pick()
     print(f"Rechenwerk: {dev.name}" + (f" ({dev.note})" if dev.note else ""))
+    print(f"Modus:      {measure.mode()} (inprocess = Pakete hier, runtime = eigene "
+          f"Laufzeit unter ~/.fotocull/runtime, missing = nichts installiert)")
     print(f"Gewichte:   {measure.weights.models_dir(cfg)}")
     print("Gesichter (InsightFace) rechnen auf der CPU, auch auf dem Mac; "
           "die torch-Durchgänge auf dem Rechenwerk oben.\n")
@@ -81,7 +83,8 @@ def cmd_models(args) -> int:
         print(f"{'':12s} {row['source']}" + (f", {row['size']}" if row["size"] else ""))
         print(f"{'':12s} Lizenz der Gewichte: {row['licence']}")
     if any(r["missing"] for r in measure.info(cfg)):
-        print(f"\nFehlende Pakete: {measure.INSTALL_HINT}")
+        print("\nFehlende Pakete: pip install -e '.[lokal]' (oder in der App unter "
+              "Einstellungen › Lokale Modelle installieren)")
     if not args.download and not all(r["cached"] for r in measure.info(cfg)):
         print("Gewichte vorab laden: fotocull models --download")
     return 0

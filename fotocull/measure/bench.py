@@ -40,7 +40,14 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, n: int = 12,
     Messlauf: Gigabyte zieht man nicht nebenbei."""
     from . import exclusive
 
+    from . import mode, remote, _remote_cfg
+
     with exclusive():
+        if registry is None and device is None and mode() == "runtime":
+            ev = (lambda e: progress(e["label"]) if progress and e.get("event") == "step" else None)
+            return remote.run_worker("bench", {
+                "shoot": str(shoot), "cfg": _remote_cfg(cfg), "n": n, "names": names,
+                "allow_download": allow_download}, ev)
         return _bench(shoot, con, cfg, n, names, progress, registry, device, allow_download)
 
 

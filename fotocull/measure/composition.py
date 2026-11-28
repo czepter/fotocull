@@ -33,6 +33,7 @@ class Composition(Pass):
     model_id = "samp-net@224"
     source = "Facet-Release model-weights-v1 (samp_net.pth, u2netp.pth)"
     size = "rund 190 MB"
+    size_mb = 190
     columns = ("composition",)
     packages = (("torch", "torch"), ("torchvision", "torchvision"))
     batch = 8

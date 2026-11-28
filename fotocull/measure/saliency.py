@@ -29,6 +29,7 @@ class Saliency(Pass):
 
     source = f"Hugging Face {MODEL} (Quellcode des Modells wird mitgeladen)"
     size = "rund 900 MB; auf der CPU rund 15 s je Bild bei 1024 px, 512 ist der Ausweg"
+    size_mb = 900
     columns = ("subject_sharpness", "subject_ratio")
     packages = (("transformers", "transformers"), ("torch", "torch"),
                 ("torchvision", "torchvision"), ("cv2", "opencv-python-headless"),

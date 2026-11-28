@@ -28,6 +28,7 @@ class Pass:
     model_id: str = ""               # steht in measure.passes; neues Modell = neu messen
     source: str = ""                 # woher die Gewichte kommen, fuer `fotocull models`
     size: str = ""
+    size_mb: int = 0                 # grobe Groesse der Gewichte, fuer Platzpruefung und Fortschritt
     columns: tuple[str, ...] = ()
     # (Importname, pip-Name). find_spec laedt das Paket nicht.
     packages: tuple[tuple[str, str], ...] = ()

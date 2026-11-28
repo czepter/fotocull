@@ -45,7 +45,7 @@ def model_measured(con: sqlite3.Connection) -> bool:
 
 
 LOKAL_REASON = ("Die Modelle haben noch nichts gemessen (nur Dynamik und Kontrast). "
-                "Erst Gewichte laden (`fotocull models --download`) und messen.")
+                "Erst die lokalen Modelle installieren (Einstellungen › Lokale Modelle) und messen.")
 
 
 def lokal_reason(con: sqlite3.Connection) -> str | None:

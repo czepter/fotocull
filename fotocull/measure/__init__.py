@@ -11,6 +11,9 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import json
+import os
+import platform
+import shutil
 import sqlite3
 import threading
 from pathlib import Path
@@ -18,9 +21,10 @@ from typing import Callable
 
 import numpy as np
 
+from .. import runtime
 from ..db import cache_dir
 from . import device as device_mod
-from . import embedding, weights
+from . import embedding, remote, weights
 from .aesthetic import Aesthetic
 from .base import Pass
 from .composition import Composition
@@ -45,7 +49,9 @@ GENRE_PASSES: dict[str, tuple[str, ...]] = {
     "landschaft": ("tonal", "saliency", "aesthetic", "quality", "composition", "embedding"),
 }
 DEFAULT_GENRE = "hochzeit"
-INSTALL_HINT = "pip install -e '.[lokal]'"
+# Was die Oberflaeche sagt, wenn etwas fehlt; die Kommandozeile darf den Befehl nennen.
+INSTALL_HINT = "In den Einstellungen unter „Lokale Modelle“ installieren"
+CLI_HINT = "fotocull models --download"
 
 
 def passes_for(genre: str | None, cfg: dict | None = None) -> list[str]:
@@ -65,14 +71,54 @@ def genre_of(cfg: dict) -> str:
     return (cfg.get("shoot") or {}).get("genre") or DEFAULT_GENRE
 
 
+CORE_MODULES = ("torch", "pyiqa", "transformers")
+
+
+def mode() -> str:
+    """Wo die Messung rechnet, an genau einer Stelle entschieden:
+
+    - ``inprocess``: dieser Prozess kann die Pakete des Extras `lokal` importieren
+      (Quellbaum), oder er *ist* der Worker;
+    - ``runtime``: er kann es nicht, aber die eigene Laufzeit unter
+      ``~/.fotocull/runtime`` steht (das DMG nach der Installation); gerechnet wird
+      in einem Unterprozess;
+    - ``missing``: weder noch.
+    """
+    if os.environ.get("FOTOCULL_WORKER") == "1":
+        return "inprocess"
+    if all(importlib.util.find_spec(m) is not None for m in CORE_MODULES):
+        return "inprocess"
+    return "runtime" if runtime.usable() else "missing"
+
+
 def is_enabled(cfg: dict) -> bool:
-    """``measure.enabled``: true/false gilt, "auto" heisst: laeuft mit, sobald das
-    Extra `lokal` importierbar ist. Ohne die Pakete bleibt der Scan, wie er war."""
+    """``measure.enabled``: true/false gilt, "auto" heisst: laeuft mit, sobald die
+    Modelle da sind (Pakete oder Laufzeit). Sonst bleibt der Scan, wie er war."""
     value = (cfg.get("measure") or {}).get("enabled", "auto")
     if value in (True, False):
         return bool(value)
-    return all(importlib.util.find_spec(m) is not None
-               for m in ("torch", "pyiqa", "transformers"))
+    return mode() != "missing"
+
+
+def absent_packages(p: Pass) -> list[str]:
+    """Fehlende Pakete eines Durchgangs. In der Laufzeit entscheidet der Worker;
+    der Elternprozess hat die Pakete bewusst nicht."""
+    return [] if mode() == "runtime" else p.missing()
+
+
+def device_words(cfg: dict | None = None) -> str:
+    """Das Rechenwerk in Worten fuer die Oberflaeche."""
+    if mode() == "inprocess":
+        wo = {"mps": "dem Apple-Grafikprozessor (Metal)", "cuda": "der NVIDIA-Grafikkarte",
+              "cpu": "dem Prozessor"}[device_mod.pick().torch]
+    elif platform.system() == "Darwin" and platform.machine() == "arm64":
+        wo = "dem Apple-Grafikprozessor (Metal)"
+    elif platform.system() == "Linux" and shutil.which("nvidia-smi"):
+        wo = "der NVIDIA-Grafikkarte"
+    else:
+        wo = "dem Prozessor"
+    rest = "" if wo == "dem Prozessor" else " Die Gesichter rechnen immer auf dem Prozessor."
+    return f"Die Modelle rechnen auf {wo}.{rest}"
 
 
 class Busy(RuntimeError):
@@ -86,10 +132,25 @@ class Busy(RuntimeError):
 _RUN = threading.Lock()
 
 
+def busy() -> bool:
+    """Laeuft gerade eine Messung oder Installation in diesem Prozess?"""
+    return _RUN.locked()
+
+
+def ready(cfg: dict, genre: str | None = None) -> bool:
+    """Sind die Modelle fuer diese Arbeitsweise einsatzbereit: Pakete oder Laufzeit
+    da, und die Gewichte aller Durchgaenge mit Gewichten geladen?"""
+    if mode() == "missing":
+        return False
+    models = weights.models_dir(cfg)
+    return all(_make(REGISTRY[n], models, cfg).cached()
+               for n in passes_for(genre or genre_of(cfg), cfg) if REGISTRY[n].size_mb)
+
+
 @contextlib.contextmanager
 def exclusive():
     if not _RUN.acquire(blocking=False):
-        raise Busy("Es läuft schon eine Messung (in einem anderen Shooting). "
+        raise Busy("Es läuft schon eine Messung oder Installation der Modelle. "
                    "Erst warten, bis sie fertig ist.")
     try:
         yield
@@ -169,7 +230,31 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict,
         allow_download: bool = False) -> tuple[int, list[str]]:
     """Siehe ``_run``. Hoechstens ein Lauf zugleich im Prozess (``Busy``)."""
     with exclusive():
+        if registry is None and device is None and mode() == "runtime":
+            return _run_remote(shoot, con, cfg, progress, genre, allow_download)
         return _run(shoot, con, cfg, progress, genre, registry, device, allow_download)
+
+
+def _remote_cfg(cfg: dict) -> dict:
+    """Die Konfiguration fuer den Worker, mit dem Gewichteordner des Elternprozesses."""
+    out = json.loads(json.dumps(cfg, default=str))
+    out.setdefault("measure", {})["models_dir"] = str(weights.models_dir(cfg))
+    return out
+
+
+def _run_remote(shoot, con, cfg, progress, genre, allow_download):
+    """Die Messung im Unterprozess der Laufzeit. Der Worker schreibt in dieselbe
+    SQLite-Datei; hier wird vorher festgeschrieben und danach nichts angefasst."""
+    con.commit()
+    remote.stop_text()               # ein Modell zugleich: SigLIP gehoert jetzt dem Worker
+
+    def on_event(ev: dict) -> None:
+        if ev.get("event") == "progress" and progress:
+            progress(ev["done"], ev["total"], ev["current"])
+
+    out = remote.run_worker("run", {"shoot": str(shoot), "cfg": _remote_cfg(cfg), "genre": genre,
+                                    "allow_download": allow_download}, on_event)
+    return out["measured"], out["notes"]
 
 
 def _run(shoot: Path, con: sqlite3.Connection, cfg: dict,
@@ -206,12 +291,12 @@ def _run(shoot: Path, con: sqlite3.Connection, cfg: dict,
             continue
         absent = p.missing()
         if absent:
-            notes.append(f"{name} übersprungen: Paket {', '.join(absent)} fehlt "
-                         f"({INSTALL_HINT})")
+            notes.append(f"{name} übersprungen: Paket {', '.join(absent)} fehlt. "
+                         f"{INSTALL_HINT}.")
             continue
         if not p.cached() and (cfg.get("offline") or not allow_download):
-            notes.append(f"{name} übersprungen: Gewichte fehlen, "
-                         f"`fotocull models --download` lädt sie")
+            notes.append(f"{name} übersprungen: Gewichte fehlen. {INSTALL_HINT} "
+                         f"(Kommandozeile: {CLI_HINT}).")
             continue
         plan.append((p, todo))
 
@@ -301,7 +386,7 @@ def package_status(cfg: dict, genre: str | None = None) -> tuple[list[str], dict
     models = weights.models_dir(cfg)
     runnable, skipped = [], {}
     for name in passes_for(genre or genre_of(cfg), cfg):
-        absent = _make(REGISTRY[name], models, cfg).missing()
+        absent = absent_packages(_make(REGISTRY[name], models, cfg))
         if absent:
             skipped[name] = absent
         else:
@@ -317,28 +402,44 @@ def info(cfg: dict | None = None,
     for name, cls in (REGISTRY if registry is None else registry).items():
         p = _make(cls, models, cfg or {})
         out.append({"name": name, "licence": p.licence, "model": p.model_id,
-                    "source": p.source, "size": p.size, "missing": p.missing(),
-                    "cached": p.cached()})
+                    "source": p.source, "size": p.size, "size_mb": p.size_mb,
+                    "missing": absent_packages(p), "cached": p.cached()})
     return out
 
 
 def download(cfg: dict | None = None,
              registry: dict[str, type[Pass]] | None = None,
-             progress: Callable[[str], None] | None = None) -> list[str]:
-    """Gewichte aller Durchgaenge vorab holen. Gibt Anmerkungen zurueck."""
+             progress: Callable[[str], None] | None = None,
+             passes: list[str] | None = None,
+             cancel: "threading.Event | None" = None) -> list[str]:
+    """Gewichte vorab holen (alle oder ``passes``). Gibt Anmerkungen zurueck."""
     with exclusive():
-        return _download(cfg, registry, progress)
+        return download_locked(cfg, registry, progress, passes, cancel)
 
 
-def _download(cfg, registry, progress) -> list[str]:
+def download_locked(cfg, registry=None, progress=None, passes=None, cancel=None) -> list[str]:
+    """Wie ``download``, fuer Aufrufer, die ``exclusive()`` schon halten (die Installation)."""
+    cfg = cfg or {}
+    if registry is None and mode() == "runtime":
+        def on_event(ev):
+            if ev.get("event") == "step" and progress:
+                progress(ev["label"])
+
+        out = remote.run_worker("download", {"cfg": _remote_cfg(cfg), "passes": passes},
+                                on_event, cancel)
+        return out["notes"]
     models = weights.models_dir(cfg)
     notes: list[str] = []
     dev = None
     for name, cls in (REGISTRY if registry is None else registry).items():
-        p = _make(cls, models, cfg or {})
+        if passes is not None and name not in passes:
+            continue
+        if cancel is not None and cancel.is_set():
+            raise runtime.Cancelled()
+        p = _make(cls, models, cfg)
         absent = p.missing()
         if absent:
-            notes.append(f"{name} übersprungen: Paket {', '.join(absent)} fehlt ({INSTALL_HINT})")
+            notes.append(f"{name} übersprungen: Paket {', '.join(absent)} fehlt. {INSTALL_HINT}.")
             continue
         if p.cached():
             continue

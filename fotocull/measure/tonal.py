@@ -14,6 +14,7 @@ class Tonal(Pass):
     name = "tonal"
     licence = "keine Gewichte"
     model_id = "numpy-1"
+    size_mb = 0
     source = "numpy auf dem Preview"
     columns = ("dynamic_range", "contrast")
     batch = 16

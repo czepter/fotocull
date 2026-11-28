@@ -8,6 +8,7 @@ class Quality(PyIQAPass):
     licence = "nur nicht-kommerziell (LIQE-Gewichte)"
     source = "pyiqa liqe (CLIP-basiert)"
     size = "rund 700 MB"
+    size_mb = 700
     pyiqa_id = "liqe"
     weight_files = (("torch/pyiqa", "liqe_koniq.pt"), ("torch/pyiqa", "liqe_text_feat.pt"),
                    ("torch/clip", "ViT-B-32.pt"))
