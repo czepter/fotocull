@@ -3,6 +3,7 @@ uv-Download mit Pruefsumme, Modus, Worker-Protokoll, Abbruch, Markierung, API.""
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -83,10 +84,20 @@ def test_uv_mit_richtiger_pruefsumme_wird_entpackt(rt, monkeypatch):
     assert seen == [f"https://github.com/astral-sh/uv/releases/download/{runtime.UV_VERSION}/uv-{target}.tar.gz"]
 
 
-def test_uv_aus_dem_path_wird_ohne_download_genommen(rt, monkeypatch):
+def test_ein_uv_aus_dem_path_zaehlt_nicht(rt, monkeypatch):
+    """Eine andere Fassung kann die Aufloesung (--torch-backend) aendern: es gilt nur das gepinnte."""
     monkeypatch.setattr(runtime.shutil, "which", lambda name: "/usr/bin/uv")
-    monkeypatch.setattr(runtime.urllib.request, "urlopen", lambda *a, **k: pytest.fail("kein Download"))
-    assert runtime.ensure_uv(lambda e: None, threading.Event()) == pathlib.Path("/usr/bin/uv")
+    assert runtime.find_uv() is None
+    target = "x86_64-unknown-linux-gnu"
+    data = _uv_archive(target)
+    monkeypatch.setattr(runtime, "uv_target", lambda: target)
+    monkeypatch.setitem(runtime.UV_SHA256, target, hashlib.sha256(data).hexdigest())
+    seen = []
+    monkeypatch.setattr(runtime.urllib.request, "urlopen", lambda req, timeout=0: (
+        seen.append(req.full_url), _Resp(data))[1])
+    uv = runtime.ensure_uv(lambda e: None, threading.Event())
+    assert uv == rt / "bin" / "uv" and len(seen) == 1                # geladen, nicht /usr/bin/uv
+    assert runtime.ensure_uv(lambda e: None, threading.Event()) == uv and len(seen) == 1   # danach das eigene
 
 
 def test_unbekannte_plattform_bekommt_kein_ungeprueftes_binary(rt, monkeypatch):

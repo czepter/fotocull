@@ -72,6 +72,8 @@ IMPORT_CHECK = ("torch", "torchvision", "transformers", "pyiqa", "onnxruntime", 
 class InstallError(RuntimeError):
     """Etwas ist schiefgegangen; der Text ist fuer die Oberflaeche gedacht."""
 
+    tail = ""                # bei einem fehlgeschlagenen Kommando: das Ende seiner Ausgabe
+
 
 class Cancelled(Exception):
     """Die Installation wurde abgebrochen."""
@@ -270,7 +272,9 @@ def state() -> dict:
                 "fotocull": marker.get("fotocull"), "built": marker.get("built"),
                 "uv": marker.get("uv"), "torch": marker.get("torch"),
                 # None bei einer Laufzeit aus der Zeit vor dieser Angabe
-                "torch_backend": marker.get("torch_backend")}
+                "torch_backend": marker.get("torch_backend"),
+                # Warum es nicht CUDA ist, wenn die Erkennung scheiterte; sonst ""
+                "torch_backend_note": marker.get("torch_backend_note") or ""}
     d = runtime_dir()
     return {"state": "incomplete" if d.exists() and any(d.iterdir()) else "none"}
 
@@ -398,15 +402,14 @@ def uv_exe_name() -> str:
 
 
 def find_uv() -> Path | None:
+    """Das eigene, geprueft entpackte uv unter ``runtime/bin``. Ein uv aus dem PATH zaehlt nicht:
+    eine andere Fassung kann die Aufloesung (``--torch-backend``) aendern oder gar nicht kennen."""
     own = runtime_dir() / "bin" / uv_exe_name()
-    if own.is_file():
-        return own
-    found = shutil.which("uv")
-    return Path(found) if found else None
+    return own if own.is_file() else None
 
 
 def ensure_uv(progress: Progress, cancel: threading.Event) -> Path:
-    """uv aus dem PATH, sonst die fest eingetragene Fassung, geprueft und entpackt."""
+    """Das fest eingetragene uv: vorhanden oder geladen, gegen die Pruefsumme geprueft, entpackt."""
     uv = find_uv()
     if uv:
         return uv
@@ -414,7 +417,7 @@ def ensure_uv(progress: Progress, cancel: threading.Event) -> Path:
     if target is None or target not in UV_SHA256:
         raise InstallError(
             f"Für {platform.system()} {platform.machine()} gibt es kein geprüftes uv. "
-            "Installiere uv selbst (https://docs.astral.sh/uv/) und versuche es noch einmal.")
+            "Die lokalen Modelle lassen sich auf diesem System nicht installieren.")
     ext = "zip" if "windows" in target else "tar.gz"
     archive = runtime_dir() / "download" / f"uv-{target}.{ext}"
     _download(UV_URL.format(v=UV_VERSION, target=target, ext=ext), archive, UV_SHA256[target],
@@ -528,9 +531,11 @@ def kill_group(proc: subprocess.Popen, wait: float = 5.0) -> None:
 
 def _run(cmd: list[str], env: dict, progress: Progress, cancel: threading.Event,
          label: str, watch: Path | None = None, expect_mb: float = 0.0,
-         step: str = "runtime") -> str:
+         step: str = "runtime", timeout: float | None = None) -> str:
     """Ein Kommando laufen lassen, seine Ausgabe in Fortschritt uebersetzen.
-    Gibt die Ausgabe zurueck. Abbruch beendet den ganzen Prozessbaum."""
+    Gibt die Ausgabe zurueck. Abbruch beendet den ganzen Prozessbaum. Ein Fehler
+    (``InstallError``) traegt das Ende der Ausgabe in ``.tail``; ``timeout`` (Sekunden) beendet
+    ein Kommando, das nicht fertig wird."""
     proc = track(subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   text=True, encoding="utf-8", errors="replace", bufsize=1,
                                   **group_kwargs()))
@@ -550,11 +555,18 @@ def _run(cmd: list[str], env: dict, progress: Progress, cancel: threading.Event,
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
     base = dir_mb(watch) if watch else 0.0
+    started = time.monotonic()
     try:
         while proc.poll() is None:
             if cancel.is_set():
                 kill_group(proc)
                 raise Cancelled()
+            if timeout is not None and time.monotonic() - started > timeout:
+                kill_group(proc)
+                reader.join(5)
+                err = InstallError(f"{label} hat nach {timeout:.0f} Sekunden nicht geantwortet.")
+                err.tail = "\n".join(lines[-12:])
+                raise err
             done = (dir_mb(watch) - base) if watch else 0.0
             progress({"step": step, "label": current["label"], "done": max(0.0, done),
                       "total": expect_mb or None, "unit": "MB" if watch else None})
@@ -566,7 +578,9 @@ def _run(cmd: list[str], env: dict, progress: Progress, cancel: threading.Event,
     out = "\n".join(lines)
     if proc.returncode != 0:
         tail = "\n".join(lines[-12:])
-        raise InstallError(f"{label} ist fehlgeschlagen (Code {proc.returncode}):\n{tail}")
+        err = InstallError(f"{label} ist fehlgeschlagen (Code {proc.returncode}):\n{tail}")
+        err.tail = tail
+        raise err
     return out
 
 
@@ -603,34 +617,58 @@ def forced_backend() -> str | None:
     return raw
 
 
-def torch_backend(uv: Path, py: Path, env: dict) -> str | None:
-    """Welche torch-Fassung gehoert auf diesen Rechner? ``None`` auf dem Mac (das PyPI-Rad,
-    Metal inklusive; Intel-Mac siehe requirements-lokal-macos-x86_64.txt). Sonst ``cpu`` oder
-    ``cu<NNN>``.
+CUDA_CHECK_LABEL = "CUDA prüfen"
+CUDA_CHECK_FAILED = "CUDA-Erkennung fehlgeschlagen, läuft auf dem Prozessor"
+
+
+def torch_backend(uv: Path, py: Path, env: dict, progress: Progress | None = None,
+                  cancel: threading.Event | None = None) -> tuple[str | None, str]:
+    """Welche torch-Fassung gehoert auf diesen Rechner? Gibt ``(backend, hinweis)`` zurueck.
+    ``backend`` ist ``None`` auf dem Mac (das PyPI-Rad, Metal inklusive; Intel-Mac siehe
+    requirements-lokal-macos-x86_64.txt), sonst ein Wert aus ``TORCH_BACKENDS``. ``hinweis`` ist
+    leer oder ein deutscher Satz, wenn die Erkennung scheiterte oder etwas Ungeprueftes fand:
+    dann steht ``cpu`` da und der Text gehoert in die Markierung und die Oberflaeche.
 
     uv waehlt selbst anhand von Treiber und Karte (``--torch-backend auto``: CUDA-Treiber
     ueber nvidia-smi bzw. /proc, mit dem hoechsten Index, der die gepinnte torch-Fassung
     fuehrt). Wir lassen es nur aufloesen (``uv pip compile --no-deps``, ohne etwas zu
     installieren), lesen die lokale Version (``torch==2.15.0+cu132``) und geben sie
-    ausdruecklich an jeden Aufruf weiter: so kann der zweite Aufruf torch nicht gegen die
-    PyPI-Fassung tauschen. FOTOCULL_TORCH_BACKEND erzwingt einen Wert."""
+    ausdruecklich an jeden Aufruf weiter. Das laeuft wie jeder andere Schritt ueber ``_run``:
+    mit Fortschritt, abbrechbar, mit Zeitgrenze. FOTOCULL_TORCH_BACKEND erzwingt einen Wert."""
     if platform.system() == "Darwin":
-        return None
+        return None, ""
     forced = forced_backend()
     if forced:
-        return forced
-    pins = "\n".join(_pins(("torch", "torchvision")))
+        return forced, ""
+    progress = progress or (lambda event: None)
+    cancel = cancel or threading.Event()
+    progress({"step": "runtime", "label": CUDA_CHECK_LABEL, "done": 0, "total": None})
+    pins = runtime_dir() / "torch-pins.txt"
+    pins.parent.mkdir(parents=True, exist_ok=True)
+    pins.write_text("\n".join(_pins(("torch", "torchvision"))) + "\n", "utf-8")
     try:
-        res = subprocess.run(
-            [str(uv), "pip", "compile", "-", "--no-deps", "--python", str(py),
-             "--torch-backend", "auto", "--color", "never", "-q"],
-            input=pins, env=env, capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=120,
-            **({"creationflags": _NO_WINDOW} if is_windows() else {}))
-    except (OSError, subprocess.SubprocessError):
-        return "cpu"
-    found = re.search(r"^torch==[^+\s]+\+(\w+)\s*$", res.stdout, re.M) if res.returncode == 0 else None
-    return accept_backend(found.group(1) if found else None)
+        out = _run([str(uv), "pip", "compile", str(pins), "--no-deps", "--no-build", "--python", str(py),
+                    "--torch-backend", "auto", "--color", "never", "-q"],
+                   env, progress, cancel, CUDA_CHECK_LABEL, timeout=120)
+    except InstallError as exc:
+        return "cpu", _detect_note(exc.tail or str(exc))
+    except OSError as exc:                                  # uv laesst sich nicht starten
+        return "cpu", _detect_note(f"{type(exc).__name__}: {exc}")
+    finally:
+        pins.unlink(missing_ok=True)
+    found = re.search(r"^torch==[^+\s]+\+(\S+)\s*$", out, re.M)
+    if not found:
+        return "cpu", _detect_note("uv nannte keine torch-Fassung:\n" + "\n".join(out.splitlines()[-6:]))
+    seen = found.group(1)
+    backend = accept_backend(seen)
+    if backend != seen:
+        return backend, (f"uv wählte {seen}; dafür gibt es keine geprüften Pakete "
+                         f"(möglich: {', '.join(TORCH_BACKENDS)}). Es läuft auf dem Prozessor.")
+    return backend, ""
+
+
+def _detect_note(tail: str) -> str:
+    return f"{CUDA_CHECK_FAILED}.\n{tail.strip()}".strip()
 
 
 def check_disk(weights_mb: float, packages_mb: float = PACKAGES_MB) -> None:
@@ -666,7 +704,7 @@ def build(progress: Progress, cancel: threading.Event, offline: bool = False,
     if not py.exists():
         _run([str(uv), "venv", str(root / "venv"), "--python", PYTHON, "--color", "never"],
              env, progress, cancel, "Laufzeit laden: Python", watch=root, expect_mb=60)
-    backend = torch_backend(uv, py, env)
+    backend, backend_note = torch_backend(uv, py, env, progress, cancel)
     # Jeder Aufruf, der torch oder torchvision beruehren kann, bekommt dasselbe --torch-backend.
     # --no-build: nur fertige Raeder. Fehlt fuer die neueste Fassung eines Pakets ein Rad
     # (macOS x86_64: llvmlite, numba, sentencepiece), weicht der Aufloeser auf eine aeltere
@@ -674,6 +712,8 @@ def build(progress: Progress, cancel: threading.Event, offline: bool = False,
     base = [str(uv), "pip", "install", "--no-build", "--python", str(py), "--color", "never",
             *(["--torch-backend", backend] if backend else [])]
     label = {"cpu": " (Prozessor)", None: ""}.get(backend, f" (NVIDIA CUDA, {backend})")
+    if backend_note.startswith(CUDA_CHECK_FAILED):
+        label = f" ({CUDA_CHECK_FAILED})"
     _run([*base, "-r", str(requirements_path()), "--override", str(overrides_path())],
          env, progress, cancel, f"Pakete installieren{label}", watch=root,
          expect_mb=PACKAGES_MB, step="packages")
@@ -694,7 +734,7 @@ def build(progress: Progress, cancel: threading.Event, offline: bool = False,
     tmp.write_text(json.dumps({
         "fotocull": __version__, "requirements_sha256": requirements_hash(),
         "python": check.stdout.split()[-2], "torch": check.stdout.split()[-1],
-        "torch_backend": backend or "pypi", "uv": UV_VERSION,
+        "torch_backend": backend or "pypi", "torch_backend_note": backend_note, "uv": UV_VERSION,
         "built": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }, indent=1), "utf-8")
     os.replace(tmp, marker_path())

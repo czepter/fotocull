@@ -613,10 +613,12 @@ function modelleKarteHtml(m) {
     ${m.runtime.torch_backend ? `<div class="muted">Pakete: torch ${esc(m.runtime.torch || '')} ${
       m.runtime.torch_backend === 'cpu' ? '(Prozessor)'
       : m.runtime.torch_backend.startsWith('cu') ? `(NVIDIA CUDA, ${esc(m.runtime.torch_backend)})` : ''}</div>` : ''}
+    ${m.runtime.torch_backend_note ? `<div class="muted" title="${esc(m.runtime.torch_backend_note)}"><b>${esc(m.runtime.torch_backend_note.split('\n')[0])}</b>${
+      m.runtime.torch_backend_note.includes('\n') ? ' Die Meldung von uv steht im Tooltip und in ready.json.' : ''}</div>` : ''}
     <div class="muted">Insgesamt ${gb(m.total_mb)} Gewichte${rt === 'none' && m.mode === 'missing'
       ? ` und rund ${gb(m.plan.runtime_mb)} Pakete in <span class="path">~/.fotocull/runtime</span>` : ''}.
       Frei: ${gb(m.free_mb)}.${m.offline ? ' Offline: Die Installation braucht das Netz.' : ''}${
-      !m.uv_ok ? ' Für diese Plattform gibt es kein geprüftes uv; installiere uv selbst.' : ''}</div>
+      !m.uv_ok ? ' Für diese Plattform gibt es kein geprüftes uv; die lokalen Modelle lassen sich hier nicht installieren.' : ''}</div>
   </div>`;
 }
 

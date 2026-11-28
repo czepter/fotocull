@@ -7,11 +7,13 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import platform
 import subprocess
 import sys
 import threading
+import time
 import zipfile
 
 import pytest
@@ -273,61 +275,126 @@ def test_die_liste_der_backends_ist_klein_und_nennt_cpu_zuerst():
     assert runtime.TORCH_BACKENDS == ("cpu", "cu132")
 
 
-def _compile_gibt(monkeypatch, stdout: str, code: int = 0, seen: list | None = None):
-    def fake_run(cmd, **kw):
+def _uv_ruft(monkeypatch, stdout: str = "", exc: BaseException | None = None, seen: list | None = None):
+    """Ersetzt ``runtime._run`` (der Weg jedes uv-Aufrufs): die Aufloesung liefert ``stdout``
+    oder wirft ``exc``; alles andere gelingt still. ``seen`` sammelt (cmd, label, Rest)."""
+    def fake(cmd, env, progress, cancel, label, **kw):
         if seen is not None:
-            seen.append((cmd, kw))
-        return subprocess.CompletedProcess(cmd, code, stdout, "")
+            seen.append((cmd, label, kw))
+        if cmd[1:3] == ["pip", "compile"]:
+            if exc is not None:
+                raise exc
+            return stdout
+        return ""
 
-    monkeypatch.setattr(runtime.subprocess, "run", fake_run)
+    monkeypatch.setattr(runtime, "_run", fake)
+
+
+def _scheitert(tail: str) -> runtime.InstallError:
+    err = runtime.InstallError(f"CUDA prüfen ist fehlgeschlagen (Code 2):\n{tail}")
+    err.tail = tail
+    return err
+
+
+def _backend(monkeypatch, **kw):
+    pretend(monkeypatch, "Linux", "x86_64")
+    monkeypatch.delenv(runtime.TORCH_BACKEND_ENV, raising=False)
+    return runtime.torch_backend(pathlib.Path("uv"), pathlib.Path("py"), {}, **kw)
 
 
 @pytest.mark.parametrize("ausgabe,erwartet", [
     ("torch==2.15.0+cu132\ntorchvision==0.29.2+cu132\n", "cu132"),
     ("torch==2.15.0+cpu\n", "cpu"),
-    ("torch==2.15.0+rocm7.0\n", "cpu"),          # ROCm: keine gemessene Fassung
-    ("torch==2.15.0+xpu\n", "cpu"),
-    ("torch==2.15.0\n", "cpu"),                   # kein lokaler Zusatz: nicht raten
 ])
 def test_das_backend_kommt_aus_der_aufloesung_von_uv(monkeypatch, ausgabe, erwartet):
-    pretend(monkeypatch, "Linux", "x86_64")
-    monkeypatch.delenv(runtime.TORCH_BACKEND_ENV, raising=False)
     seen: list = []
-    _compile_gibt(monkeypatch, ausgabe, seen=seen)
-    got = runtime.torch_backend(pathlib.Path("uv"), pathlib.Path("py"), {})
-    assert got == erwartet
-    cmd, kw = seen[0]
-    assert cmd[:3] == ["uv", "pip", "compile"] and "--no-deps" in cmd
+    _uv_ruft(monkeypatch, ausgabe, seen=seen)
+    assert _backend(monkeypatch) == (erwartet, "")
+    cmd, label, kw = seen[0]
+    assert cmd[:3] == ["uv", "pip", "compile"] and "--no-deps" in cmd and "--no-build" in cmd
     assert cmd[cmd.index("--torch-backend") + 1] == "auto"
-    assert "torch==2.15.0" in kw["input"] and "torchvision==0.29.2" in kw["input"]
+    assert kw["timeout"] == 120 and label == "CUDA prüfen"
+    pins = pathlib.Path(cmd[3]).name
+    assert pins == "torch-pins.txt" and not (runtime.runtime_dir() / pins).exists()   # aufgeraeumt
 
 
-def test_scheitert_die_aufloesung_gibt_es_cpu(monkeypatch):
-    pretend(monkeypatch, "Windows", "AMD64")
-    monkeypatch.delenv(runtime.TORCH_BACKEND_ENV, raising=False)
-    _compile_gibt(monkeypatch, "", code=2)
-    assert runtime.torch_backend(pathlib.Path("uv"), pathlib.Path("py"), {}) == "cpu"
+def test_die_pins_der_aufloesung_sind_torch_und_torchvision(monkeypatch):
+    got = {}
 
-    def boom(*a, **k):
-        raise FileNotFoundError("uv")
+    def fake(cmd, env, progress, cancel, label, **kw):
+        got["pins"] = pathlib.Path(cmd[3]).read_text("utf-8")
+        return "torch==2.15.0+cpu\n"
 
-    monkeypatch.setattr(runtime.subprocess, "run", boom)
-    assert runtime.torch_backend(pathlib.Path("uv"), pathlib.Path("py"), {}) == "cpu"
+    monkeypatch.setattr(runtime, "_run", fake)
+    _backend(monkeypatch)
+    assert got["pins"].split() == ["torch==2.15.0", "torchvision==0.29.2"]
+
+
+@pytest.mark.parametrize("seen", ["rocm7.0", "xpu", "cu134", "cu128"])
+def test_ein_ungeprueftes_ergebnis_von_uv_wird_cpu_mit_hinweis(monkeypatch, seen):
+    _uv_ruft(monkeypatch, f"torch==2.15.0+{seen}\n")
+    backend, note = _backend(monkeypatch)
+    assert backend == "cpu" and f"uv wählte {seen}" in note and "Prozessor" in note
+
+
+def test_scheitert_die_aufloesung_steht_es_im_hinweis_samt_ausgabe_von_uv(monkeypatch):
+    _uv_ruft(monkeypatch, exc=_scheitert("error: No solution found\nnvidia-smi: Treiber/Bibliothek"))
+    backend, note = _backend(monkeypatch)
+    assert backend == "cpu"
+    assert note.startswith("CUDA-Erkennung fehlgeschlagen, läuft auf dem Prozessor")
+    assert "No solution found" in note and "nvidia-smi" in note        # das Ende der Ausgabe
+
+    _uv_ruft(monkeypatch, exc=FileNotFoundError("uv"))                  # uv startet gar nicht
+    backend, note = _backend(monkeypatch)
+    assert backend == "cpu" and "CUDA-Erkennung fehlgeschlagen" in note and "FileNotFoundError" in note
+
+    _uv_ruft(monkeypatch, "etwas ganz anderes\n")                        # keine torch-Zeile
+    backend, note = _backend(monkeypatch)
+    assert backend == "cpu" and "CUDA-Erkennung fehlgeschlagen" in note
+
+
+def test_die_erkennung_meldet_fortschritt_und_ist_abbrechbar(monkeypatch):
+    events: list = []
+    _uv_ruft(monkeypatch, "torch==2.15.0+cpu\n")
+    _backend(monkeypatch, progress=events.append)
+    assert events and events[0]["label"] == "CUDA prüfen"
+    _uv_ruft(monkeypatch, exc=runtime.Cancelled())
+    with pytest.raises(runtime.Cancelled):                              # kein "cpu" nach dem Abbruch
+        _backend(monkeypatch, cancel=threading.Event())
+
+
+def test_run_beendet_ein_haengendes_kommando_nach_der_zeitgrenze():
+    hang = [sys.executable, "-c", "import time; time.sleep(60)"]
+    t0 = time.monotonic()
+    with pytest.raises(runtime.InstallError, match="nicht geantwortet") as exc:
+        runtime._run(hang, dict(os.environ), lambda e: None, threading.Event(), "CUDA prüfen", timeout=1)
+    assert time.monotonic() - t0 < 20 and exc.value.tail == ""
+
+
+def test_run_bricht_ab_und_gibt_das_ende_der_ausgabe_mit(monkeypatch):
+    cancel = threading.Event()
+    hang = [sys.executable, "-c", "import time; time.sleep(60)"]
+    with pytest.raises(runtime.Cancelled):
+        runtime._run(hang, dict(os.environ), lambda e: cancel.set(), cancel, "CUDA prüfen", timeout=30)
+    fail = [sys.executable, "-c", "import sys; print('boese'); sys.exit(3)"]
+    with pytest.raises(runtime.InstallError, match="Code 3") as exc:
+        runtime._run(fail, dict(os.environ), lambda e: None, threading.Event(), "CUDA prüfen")
+    assert "boese" in exc.value.tail
 
 
 def test_auf_dem_mac_gibt_es_kein_backend_und_keinen_aufruf(monkeypatch):
-    monkeypatch.setattr(runtime.subprocess, "run", lambda *a, **k: pytest.fail("kein uv-Aufruf"))
+    monkeypatch.setattr(runtime, "_run", lambda *a, **k: pytest.fail("kein uv-Aufruf"))
     for machine in ("arm64", "x86_64"):
         pretend(monkeypatch, "Darwin", machine)
-        assert runtime.torch_backend(pathlib.Path("uv"), pathlib.Path("py"), {}) is None
+        assert runtime.torch_backend(pathlib.Path("uv"), pathlib.Path("py"), {}) == (None, "")
 
 
 def test_umgebungsvariable_erzwingt_das_backend(monkeypatch):
     pretend(monkeypatch, "Linux", "x86_64")
-    monkeypatch.setattr(runtime.subprocess, "run", lambda *a, **k: pytest.fail("erzwungen: keine Aufloesung"))
+    monkeypatch.setattr(runtime, "_run", lambda *a, **k: pytest.fail("erzwungen: keine Aufloesung"))
     for wert, erwartet in (("cu132", "cu132"), (" CPU ", "cpu")):
         monkeypatch.setenv(runtime.TORCH_BACKEND_ENV, wert)
-        assert runtime.torch_backend(pathlib.Path("uv"), pathlib.Path("py"), {}) == erwartet
+        assert runtime.torch_backend(pathlib.Path("uv"), pathlib.Path("py"), {}) == (erwartet, "")
 
 
 @pytest.mark.parametrize("wert", ["cu128", "cu134", "cu999", "rocm6.4", "xpu", "auto"])
@@ -348,7 +415,16 @@ def test_ein_ungueltiges_erzwungenes_backend_scheitert_vor_dem_download(rt, monk
     assert not runtime.marker_path().exists()
 
 
-def _build(rt, monkeypatch, system, machine, compile_out, py_out="3.12.3\n2.15.0+cu132\n"):
+class _Cmds(list):
+    """Die Kommandozeilen von ``runtime._run`` und, parallel, ihre Fortschrittstexte."""
+
+    def __init__(self):
+        super().__init__()
+        self.labels: list[str] = []
+
+
+def _build(rt, monkeypatch, system, machine, compile_out, py_out="3.12.3\n2.15.0+cu132\n",
+           compile_exc=None):
     """runtime.build mit falschem uv: nur die Kommandozeilen sind von Interesse."""
     pretend(monkeypatch, system, machine)
     monkeypatch.delenv(runtime.TORCH_BACKEND_ENV, raising=False)
@@ -357,15 +433,20 @@ def _build(rt, monkeypatch, system, machine, compile_out, py_out="3.12.3\n2.15.0
     py = runtime.venv_python()
     py.parent.mkdir(parents=True)
     py.write_text("")
-    cmds: list[list[str]] = []
-    monkeypatch.setattr(runtime, "_run", lambda cmd, *a, **k: cmds.append(cmd) or "")
+    cmds = _Cmds()
 
-    def fake_run(cmd, **kw):
+    def fake_run(cmd, env, progress, cancel, label, **kw):
+        cmds.append(cmd)
+        cmds.labels.append(label)
         if cmd[1:3] == ["pip", "compile"]:
-            return subprocess.CompletedProcess(cmd, 0, compile_out, "")
-        return subprocess.CompletedProcess(cmd, 0, py_out, "")      # der Importtest
+            if compile_exc is not None:
+                raise compile_exc
+            return compile_out
+        return ""
 
-    monkeypatch.setattr(runtime.subprocess, "run", fake_run)
+    monkeypatch.setattr(runtime, "_run", fake_run)
+    monkeypatch.setattr(runtime.subprocess, "run",              # der Importtest
+                        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, py_out, ""))
     runtime.build(lambda e: None, threading.Event())
     return cmds
 
@@ -388,6 +469,29 @@ def test_ohne_gpu_wird_cpu_gebaut_auch_unter_windows(rt, monkeypatch):
     for cmd in (c for c in cmds if c[1:3] == ["pip", "install"]):
         assert cmd[cmd.index("--torch-backend") + 1] == "cpu"
     assert json.loads(runtime.marker_path().read_text())["torch_backend"] == "cpu"
+
+
+def test_scheitert_die_cuda_erkennung_steht_es_in_markierung_zustand_und_oberflaeche(rt, monkeypatch):
+    cmds = _build(rt, monkeypatch, "Linux", "x86_64", "", "3.12.3\n2.15.0+cpu\n",
+                  compile_exc=_scheitert("error: nvidia-smi hat sich aufgehaengt"))
+    installs = [c for c in cmds if c[1:3] == ["pip", "install"]]
+    assert installs and all(c[c.index("--torch-backend") + 1] == "cpu" for c in installs)
+    assert any("CUDA-Erkennung fehlgeschlagen, läuft auf dem Prozessor" in lb for lb in cmds.labels)
+    marker = json.loads(runtime.marker_path().read_text())
+    assert marker["torch_backend"] == "cpu"
+    assert marker["torch_backend_note"].startswith("CUDA-Erkennung fehlgeschlagen, läuft auf dem Prozessor")
+    assert "nvidia-smi hat sich aufgehaengt" in marker["torch_backend_note"]     # die Ausgabe von uv
+    assert runtime.state()["torch_backend_note"] == marker["torch_backend_note"]
+    models = TestClient(server.app).get("/api/models").json()
+    assert "CUDA-Erkennung fehlgeschlagen" in models["runtime"]["torch_backend_note"]
+    index = (ROOT / "fotocull/static/index.html").read_text("utf-8")
+    assert "m.runtime.torch_backend_note" in index                          # die Karte zeigt ihn
+
+
+def test_ohne_probleme_ist_der_hinweis_leer(rt, monkeypatch):
+    _build(rt, monkeypatch, "Linux", "x86_64", "torch==2.15.0+cpu\n", "3.12.3\n2.15.0+cpu\n")
+    assert json.loads(runtime.marker_path().read_text())["torch_backend_note"] == ""
+    assert runtime.state()["torch_backend_note"] == ""
 
 
 def test_mac_bekommt_kein_torch_backend(rt, monkeypatch):
