@@ -1,9 +1,9 @@
-"""Gesichter, geschlossene Augen, Augenschaerfe: InsightFace buffalo_l.
+"""Gesichter, Alter, geschlossene Augen, Augenschaerfe: InsightFace buffalo_l, ohne das Paket.
 
-Landmarks, Augen-Seitenverhaeltnis (EAR) und Augen-ROI sind aus Facets
-``analyzers/face.py`` uebernommen (MIT, Copyright (c) 2026 Nicolas Coevoet,
-https://github.com/ncoevoet/facet). Weggelassen: Embeddings fuer Personen
-(Design 2026-08-30, Nicht-Ziele), Thumbnails, Blendshapes, Laecheln.
+Augen-Seitenverhaeltnis (EAR) und Augen-ROI sind aus Facets ``analyzers/face.py``
+uebernommen (MIT, Copyright (c) 2026 Nicolas Coevoet, https://github.com/ncoevoet/facet).
+Detektor, Landmarks und Alter laufen ueber ``_insightface.py``. Weggelassen:
+Embeddings fuer Personen (keine Identifikation), Thumbnails, Blendshapes, Laecheln.
 """
 
 from __future__ import annotations
@@ -23,6 +23,13 @@ RIGHT_EYE = (89, 93, 91, 92, 95, 94)
 EAR_CLOSED_BELOW = 0.21          # Facets "ausgewogen"; 0,16 waere streng, 0,25 empfindlich
 MIN_CONFIDENCE = 0.7
 MIN_FACE_PX = 30
+
+URL = "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip"
+# Die Pruefsumme der Release-Datei buffalo_l.zip (288 621 354 Bytes), berechnet aus der
+# frisch von URL geladenen Datei und gegen eine zuvor von insightface geholte
+# verglichen: beide gleich.
+SHA256 = "80ffe37d8a5940d59a7384c201a2a38d4741f2f3c51eef46ebb28218a7b0ca2f"
+FILES = ("det_10g.onnx", "2d106det.onnx", "genderage.onnx")
 
 
 def _ear(lm: np.ndarray, idx: tuple[int, ...]) -> float:
@@ -73,45 +80,79 @@ def eye_sharpness(gray: np.ndarray, lm: np.ndarray) -> float | None:
 class Faces(Pass):
     name = "faces"
     licence = "nur nicht-kommerziell (InsightFace-Gewichte)"
-    model_id = "insightface-buffalo_l-2"      # -2: main_eyes_closed kam dazu
-    source = "InsightFace buffalo_l (Detektor + 106 Landmarks), läuft auf CPU (CUDA wo da)"
-    size = "rund 280 MB"
-    size_mb = 280
-    columns = ("faces", "face_ratio", "eyes_closed", "main_eyes_closed", "eye_sharpness")
-    packages = (("insightface", "insightface"), ("onnxruntime", "onnxruntime"),
-                ("cv2", "opencv-python-headless"))
-    batch = 1                        # InsightFace nimmt ein Bild je Aufruf
+    model_id = "buffalo_l-onnx-3"             # -3: ohne das Paket insightface, mit Alter
+    source = "InsightFace buffalo_l: SCRFD, 106 Landmarks, Alter (ONNX Runtime, CPU)"
+    size = "rund 290 MB"
+    size_mb = 290
+    columns = ("faces", "face_ratio", "eyes_closed", "main_eyes_closed", "eye_sharpness",
+               "min_age")
+    packages = (("onnxruntime", "onnxruntime"), ("cv2", "opencv-python-headless"))
+    batch = 1                        # ein Bild je Aufruf
 
     def __init__(self, models_dir: Path | None = None, options: dict | None = None):
         super().__init__(models_dir, options)
-        self.app = None
+        self.det = self.lmk = self.age = None
 
     @property
-    def root(self) -> Path:
-        return self.models_dir / "insightface"
+    def folder(self) -> Path:
+        # Frueher legte das Paket insightface sie unter insightface/models/buffalo_l ab;
+        # wer die Dateien dort hat, braucht sie nicht noch einmal.
+        for sub in (("insightface", "buffalo_l"), ("insightface", "models", "buffalo_l")):
+            d = self.models_dir.joinpath(*sub)
+            if all((d / f).is_file() for f in FILES):
+                return d
+        return self.models_dir / "insightface" / "buffalo_l"
 
     def cached(self) -> bool:
-        folder = self.root / "models" / "buffalo_l"
-        return all((folder / f).is_file() for f in ("det_10g.onnx", "2d106det.onnx"))
+        return all((self.folder / f).is_file() for f in FILES)
+
+    def _fetch(self) -> None:
+        """buffalo_l.zip laden (feste SHA-256), die drei benoetigten Dateien auspacken,
+        das Archiv wieder loeschen."""
+        import zipfile
+
+        from . import weights
+
+        dest = self.models_dir / "insightface" / "buffalo_l"
+        zpath = self.models_dir / "insightface" / "buffalo_l.zip"
+        weights.download(URL, zpath, SHA256)
+        try:
+            with zipfile.ZipFile(zpath) as z:
+                for name in FILES:
+                    dest.mkdir(parents=True, exist_ok=True)
+                    (dest / name).write_bytes(z.read(name))
+        finally:
+            zpath.unlink(missing_ok=True)
 
     def load(self, device: Device) -> None:
-        from insightface.app import FaceAnalysis
+        from ._insightface import GenderAge, Landmarks, Scrfd     # braucht cv2
 
-        self.root.mkdir(parents=True, exist_ok=True)
-        # Wie Facet: CUDA, wenn da, sonst CPU. CoreML kommt nicht in Frage -
-        # InsightFace zwingt seine Sitzungen mit ctx_id=-1 ohnehin auf die CPU,
-        # und CoreML-Sitzungen fuer den dynamischen Detektor zu bauen ist
-        # verschwendet und riskant. Auf dem Mac laufen die Gesichter also auf der
-        # CPU; das ist schnell genug (siehe `fotocull bench`).
+        if not self.cached():
+            self._fetch()
+        # CUDA, wenn da, sonst CPU. CoreML kommt nicht in Frage: Sitzungen fuer den
+        # dynamischen Detektor damit zu bauen ist verschwendet und riskant.
         cuda = "CUDAExecutionProvider" in device.onnx
         providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if cuda \
             else ["CPUExecutionProvider"]
-        # Nur Detektor und Landmarks: fotocull erkennt keine Personen, und die
-        # uebrigen Modelle von buffalo_l kosten Zeit und Speicher.
-        self.app = FaceAnalysis(name="buffalo_l", root=str(self.root),
-                                allowed_modules=["detection", "landmark_2d_106"],
-                                providers=providers)
-        self.app.prepare(ctx_id=0 if cuda else -1, det_size=(640, 640))
+        d = self.folder
+        self.det = Scrfd(d / "det_10g.onnx", providers)
+        self.lmk = Landmarks(d / "2d106det.onnx", providers)
+        self.age = GenderAge(d / "genderage.onnx", providers)
+
+    def faces_in(self, bgr: np.ndarray) -> list[dict]:
+        """Erkannte Gesichter (Wert >= 0,7, Kante >= 30 px), groesstes zuerst, mit
+        Landmarks und Alter."""
+        out = []
+        for x1, y1, x2, y2, score in self.det.detect(bgr):
+            if float(score) < MIN_CONFIDENCE or min(x2 - x1, y2 - y1) < MIN_FACE_PX:
+                continue
+            bbox = [x1, y1, x2, y2]
+            out.append({"bbox": bbox, "score": float(score),
+                        "area": max(0.0, x2 - x1) * max(0.0, y2 - y1),
+                        "landmarks": self.lmk.get(bgr, bbox),
+                        "age": self.age.get(bgr, bbox)[1]})
+        out.sort(key=lambda f: -f["area"])
+        return out
 
     def run(self, images: list[Path]) -> list[dict | None]:
         import cv2
@@ -121,33 +162,24 @@ class Faces(Pass):
             rgb = np.asarray(open_rgb(path))
             bgr = np.ascontiguousarray(rgb[:, :, ::-1])
             h, w = bgr.shape[:2]
-            found = []
-            for face in self.app.get(bgr):
-                x1, y1, x2, y2 = face.bbox.astype(int)
-                if float(face.det_score) < MIN_CONFIDENCE or min(x2 - x1, y2 - y1) < MIN_FACE_PX:
-                    continue
-                found.append((max(0, x2 - x1) * max(0, y2 - y1), face))
+            found = self.faces_in(bgr)
             if not found:
                 out.append({"faces": 0, "face_ratio": 0.0, "eyes_closed": 0,
-                            "main_eyes_closed": 0, "eye_sharpness": None})
+                            "main_eyes_closed": 0, "eye_sharpness": None, "min_age": None})
                 continue
-            found.sort(key=lambda t: -t[0])
-            main = found[0][1]
-            lm = getattr(main, "landmark_2d_106", None)
+            main = found[0]
             gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
             out.append({
                 "faces": len(found),
-                "face_ratio": min(1.0, found[0][0] / float(w * h)),
-                "eyes_closed": sum(
-                    1 for _a, f in found
-                    if getattr(f, "landmark_2d_106", None) is not None
-                    and eyes_closed(f.landmark_2d_106)),
-                # Das groesste Gesicht entscheidet beim Portrait; ohne Landmarks
-                # gilt es als offen, nicht als zu.
-                "main_eyes_closed": int(lm is not None and eyes_closed(lm)),
-                "eye_sharpness": eye_sharpness(gray, lm) if lm is not None else None,
+                "face_ratio": min(1.0, main["area"] / float(w * h)),
+                "eyes_closed": sum(1 for f in found if eyes_closed(f["landmarks"])),
+                # Das groesste Gesicht entscheidet beim Portrait.
+                "main_eyes_closed": int(eyes_closed(main["landmarks"])),
+                "eye_sharpness": eye_sharpness(gray, main["landmarks"]),
+                # Das juengste Gesicht entscheidet ueber Minderjaehrige.
+                "min_age": min(f["age"] for f in found),
             })
         return out
 
     def unload(self) -> None:
-        self.app = None
+        self.det = self.lmk = self.age = None
