@@ -1,0 +1,84 @@
+"""Die gemeinsame Schnittstelle der Durchgaenge (Design lokale Modelle, Stufe 1b)."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from . import weights
+from ..technical import laplacian_variance  # noqa: F401 - die Durchgaenge messen wie Stufe 1
+from .device import Device
+
+
+class Pass:
+    """Ein Durchgang: ein Modell, ein paar Spalten in ``measure``.
+
+    ``run`` bekommt Preview-Pfade und liefert je Pfad ein Dict mit Spalten aus
+    ``columns`` (``None`` fuer ein Bild, das nicht ging). Ein Durchgang ohne
+    Treffer ist trotzdem ein Messwert: ``faces = 0`` ist keine Luecke.
+    """
+
+    name: str = ""
+    licence: str = ""
+    model_id: str = ""               # steht in measure.passes; neues Modell = neu messen
+    source: str = ""                 # woher die Gewichte kommen, fuer `fotocull models`
+    size: str = ""
+    columns: tuple[str, ...] = ()
+    # (Importname, pip-Name). find_spec laedt das Paket nicht.
+    packages: tuple[tuple[str, str], ...] = ()
+    batch: int = 4
+
+    def __init__(self, models_dir: Path | None = None):
+        self.models_dir = models_dir or weights.models_dir()
+
+    def missing(self) -> list[str]:
+        out = []
+        for module, pip_name in self.packages:
+            try:
+                found = importlib.util.find_spec(module) is not None
+            except (ImportError, ValueError):
+                found = False
+            if not found:
+                out.append(pip_name)
+        return out
+
+    def cached(self) -> bool:
+        """Liegen die Gewichte schon da? Ohne Netz und ohne das Modell zu laden."""
+        return True
+
+    def load(self, device: Device) -> None:
+        raise NotImplementedError
+
+    def run(self, images: list[Path]) -> list[dict | None]:
+        raise NotImplementedError
+
+    def unload(self) -> None:
+        pass
+
+    def fetch(self, device: Device) -> None:
+        """Gewichte vorab holen: laden und gleich wieder freigeben."""
+        self.load(device)
+        self.unload()
+
+
+def open_rgb(path: Path) -> Image.Image:
+    image = Image.open(path)
+    image.load()
+    return image.convert("RGB")
+
+
+def set_torch_dirs(models_dir: Path) -> None:
+    """Hugging Face und torch.hub unter ``models_dir`` ablegen, nicht in ``~/.cache``.
+    Der Nutzer behaelt mit einem eigenen ``HF_HOME`` das letzte Wort."""
+    import os
+
+    os.environ.setdefault("HF_HOME", str(models_dir / "huggingface"))
+    try:
+        import torch.hub
+
+        torch.hub.set_dir(str(models_dir / "torch"))
+    except ImportError:
+        pass
