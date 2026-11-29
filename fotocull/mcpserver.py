@@ -356,7 +356,7 @@ def t_select(call: Call, args: dict) -> dict:
 
 
 def _filters(args: dict) -> dict:
-    return {k: args.get(k) for k in ("phase", "tier", "tag", "verdict", "seen", "role", "eyes_closed")} | {
+    return {k: args.get(k) for k in ("phase", "tier", "tag", "verdict", "seen", "role", "eyes_closed", "scored")} | {
         "sort": args.get("sort") or "time"}
 
 
@@ -465,6 +465,7 @@ IMAGE_ID = _i("ID des Bildes (aus list_images).", minimum=1)
 GENRES = sorted(measure.GENRE_PASSES)
 GENRE = _s("Arbeitsweise des Shootings; wird im Ordner festgehalten.", enum=GENRES)
 TIERS = ("highlight", "full", "out")
+TIER_FILTER = (*TIERS, "none")
 LIMIT = {"limit": _i("Höchstens so viele Bilder (Vorgabe 50, höchstens 500).", minimum=1, maximum=500),
          "offset": _i("So viele Bilder überspringen.", minimum=0)}
 
@@ -506,12 +507,14 @@ def _tools() -> list[Tool]:
              ("shoot",), t_select, idempotent=True),
         Tool("list_images", "Bilder des Shootings, wie die Kacheln der Oberfläche, mit Filtern und Sortierung.",
              {"shoot": SHOOT, "phase": _s("Phase (Unterordner), zum Beispiel \"01 Trauung\"."),
-              "tier": _s("Entscheidung.", enum=list(TIERS)),
+              "tier": _s("Entscheidung; \"none\" heißt nicht gewählt (weder Highlight noch Vollauswahl).",
+                          enum=list(TIER_FILTER)),
               "tag": _s("Tag der Bewertung, zum Beispiel \"ring\"."),
               "verdict": _s("Ampel der technischen Prüfung, zum Beispiel \"eyes\"."),
               "seen": _b("Nur gesehene (true) oder ungesehene (false) Bilder."),
               "role": _s("Rolle im Ablauf der Reportage.", enum=["anchor", "establisher", "detail", "bracket"]),
               "eyes_closed": _b("Nur Bilder mit geschlossenen Augen."),
+              "scored": _b("Nur bewertete (true) oder noch nicht bewertete (false) Bilder."),
               "sort": _s("Sortierung: time, score, measure oder sequence.",
                          enum=["time", "score", "measure", "sequence"]), **LIMIT},
              ("shoot",), t_list_images, read_only=True),

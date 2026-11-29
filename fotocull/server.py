@@ -789,13 +789,19 @@ def _tiles(con: sqlite3.Connection, ids: list[int], similarity: dict[int, float]
 
 def image_filter(phase: str | None = None, tier: str | None = None, tag: str | None = None,
                  verdict: str | None = None, seen: bool | None = None, role: str | None = None,
-                 eyes_closed: bool | None = None, sort: str = "time") -> tuple[str, list, str]:
+                 eyes_closed: bool | None = None, scored: bool | None = None,
+                 sort: str = "time") -> tuple[str, list, str]:
     """WHERE, Argumente und ORDER BY der Bilderliste. Gemeinsam fuer die Oberflaeche
     und den MCP-Server."""
     where, args = ["1=1"], []
     if phase:
         where.append("IFNULL(i.phase,'Hauptordner') = ?"); args.append(phase)
-    if tier:
+    if tier == "none":
+        # 'none' ist keine Stufe, sondern: nicht gewaehlt. Weder Highlight noch
+        # Vollauswahl; ob die Auswahl 'out' geschrieben hat oder noch gar nicht
+        # lief, ist fuer den Leser dasselbe (wie 'bewertet, nicht gewaehlt').
+        where.append("IFNULL(d.tier,'out') = 'out'")
+    elif tier:
         where.append("d.tier = ?"); args.append(tier)
     if verdict:
         where.append("t.verdict = ?"); args.append(verdict)
@@ -811,6 +817,9 @@ def image_filter(phase: str | None = None, tier: str | None = None, tag: str | N
     if eyes_closed:
         # Augen zu: die Ampel der Stufe 1/1b, oder die Messung selbst.
         where.append("(t.verdict = 'eyes' OR me.main_eyes_closed = 1)")
+    if scored is not None:
+        # Bewertet heisst: Stufe 3 hat eine Zeile fuer das Bild geschrieben.
+        where.append("s.image_id IS NOT NULL" if scored else "s.image_id IS NULL")
     if seen is not None:
         where.append("i.seen_at IS NOT NULL" if seen else "i.seen_at IS NULL")
     # 'sequence' ist die Reportage-Reihenfolge aus Stufe 4: Establisher
@@ -856,7 +865,7 @@ def count_images(con: sqlite3.Connection, **filters) -> int:
 def api_images(
     phase: str | None = None, tier: str | None = None, tag: str | None = None,
     verdict: str | None = None, seen: bool | None = None, role: str | None = None,
-    eyes_closed: bool | None = None,
+    eyes_closed: bool | None = None, scored: bool | None = None,
     sort: str = "time", limit: int = 2000, offset: int = 0,
     shoot: Shoot = Depends(current),
 ) -> list[dict]:
@@ -865,7 +874,7 @@ def api_images(
     con = shoot.con()
     try:
         return list_images(con, limit, offset, phase=phase, tier=tier, tag=tag, verdict=verdict,
-                           seen=seen, role=role, eyes_closed=eyes_closed, sort=sort)
+                           seen=seen, role=role, eyes_closed=eyes_closed, scored=scored, sort=sort)
     finally:
         con.close()
 

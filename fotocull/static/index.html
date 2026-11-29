@@ -1346,6 +1346,16 @@ function tileHtml(img, i) {
   </div>`;
 }
 
+// Klick auf einen Eintrag der Legende: setzt seine Filter oder nimmt sie wieder
+// weg, wenn sie schon stehen. Aus einer anderen Ansicht fuehrt er ins Raster.
+function legendeKlick(el) {
+  const f = JSON.parse(el.dataset.legende);
+  const an = Object.entries(f).every(([k, v]) => S.filters[k] === v);
+  if (an) for (const k of Object.keys(f)) S.filters[k] = '';
+  else Object.assign(S.filters, f);
+  S.view === 'grid' ? renderGrid() : setView('grid');
+}
+
 // Ein Streifen statt vier Zahlen: die Breite jedes Stuecks ist sein Anteil an
 // allen Serien. Was noch aussteht, bleibt als leerer Rest stehen.
 function fortschrittHtml() {
@@ -1353,8 +1363,16 @@ function fortschrittHtml() {
   const gesamt = c.clusters || c.images || 1;
   const rest = Math.max(0, c.scored - c.highlight - c.full);
   const seg = (n, cls) => n ? `<div class="${cls}" style="width:${100*n/gesamt}%"></div>` : '';
-  const punkt = (cls, text) => `<span class="flex items-center gap-1.5">
+  // Ein Eintrag der Legende ist eine Abkuerzung zum Filter: `f` sind die
+  // Filter, die er setzt. Aktiv ist er, wenn genau diese Filter stehen.
+  const punkt = (cls, text, f) => {
+    if (!f) return `<span class="flex items-center gap-1.5">
       <span class="w-2 h-2 rounded-full ${cls}"></span>${text}</span>`;
+    const an = Object.entries(f).every(([k, v]) => S.filters[k] === v);
+    return `<button type="button" class="flex items-center gap-1.5 cursor-pointer hover:text-ink ${an ? 'text-ink underline' : ''}"
+      data-legende='${JSON.stringify(f)}' aria-pressed="${an}">
+      <span class="w-2 h-2 rounded-full ${cls}"></span>${text}</button>`;
+  };
   return `<div class="card p-4 mb-4 flex flex-col gap-2.5">
     <div class="flex items-center justify-between gap-4">
       <div class="text-[13px]">${c.scored} von ${gesamt} Serien bewertet</div>
@@ -1363,9 +1381,9 @@ function fortschrittHtml() {
     <div class="flex h-1 rounded-sm overflow-hidden bg-surf2">
       ${seg(c.highlight, 'bg-hl')}${seg(c.full, 'bg-full')}${seg(rest, 'bg-dim')}</div>
     <div class="flex flex-wrap gap-4 muted">
-      ${punkt('bg-hl', `${c.highlight} Highlights`)}
-      ${punkt('bg-full', `${c.full} Vollauswahl`)}
-      ${punkt('bg-dim', `${rest} bewertet, nicht gewählt`)}
+      ${punkt('bg-hl', `${c.highlight} Highlights`, {tier: 'highlight'})}
+      ${punkt('bg-full', `${c.full} Vollauswahl`, {tier: 'full'})}
+      ${punkt('bg-dim', `${rest} bewertet, nicht gewählt`, {tier: 'none', scored: 'true'})}
       ${punkt('bg-surf2', `${Math.max(0, gesamt - c.scored)} warten`)}
     </div>
     <div id="jobbox"></div>
@@ -1386,7 +1404,7 @@ async function renderGrid() {
   $('#main').innerHTML = `<div class="p-6">
     ${fortschrittHtml()}
     <div class="flex flex-wrap items-center gap-2 mb-4">
-      ${filter('tier','highlight','Highlights')}${filter('tier','full','Vollauswahl')}
+      ${filter('tier','highlight','Highlights')}${filter('tier','full','Vollauswahl')}${filter('scored','true','bewertet')}
       ${filter('tier','out','aussortiert')}${filter('seen','false','noch nicht gesichtet')}
       ${['ok','soft','dark','noface'].map(v => filter('verdict', v, VERDIKT[v])).join('')}
       ${filter('eyes_closed', 'true', 'Augen zu')}
@@ -1412,6 +1430,7 @@ async function renderGrid() {
   </div>`;
   keysFooter();
   paintJob();
+  $('#main').querySelectorAll('[data-legende]').forEach(el => el.onclick = () => legendeKlick(el));
   $('#main').querySelectorAll('[data-f]').forEach(el => el.onclick = () => {
     S.filters[el.dataset.f] = S.filters[el.dataset.f] === el.dataset.v ? '' : el.dataset.v;
     renderGrid();
