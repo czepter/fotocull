@@ -105,7 +105,10 @@ def pick_representative(members: list[dict], cfg: dict) -> int:
                 return max(clean, key=lambda m: (m["dynamic_range"], m.get("score") or 0.0))["id"]
             return min(ranged, key=lambda m: (m.get("clipping") or 0.0, -m["dynamic_range"]))["id"]
     if any(m.get("score") is not None for m in members):
-        return max(members, key=lambda m: (m.get("score") if m.get("score") is not None else -1.0))["id"]
+        # Ein Bild mit unscharfem Motiv (Fokus daneben) ist nur Vertreter, wenn die Serie kein
+        # anderes hat: die Auswahl nimmt es nie von selbst, die Serie stuende sonst ohne Vertreter da.
+        return max(members, key=lambda m: (not m.get("focus_miss"),
+                                           m.get("score") if m.get("score") is not None else -1.0))["id"]
 
     c = cfg["cluster"]
     max_sharp = max((m["sharpness"] or 0.0 for m in members)) or 1.0
@@ -129,7 +132,7 @@ def run(con: sqlite3.Connection, cfg: dict) -> tuple[int, int]:
         dict(r)
         for r in con.execute(
             """SELECT i.id, i.captured_at, t.phash, t.sharpness, t.face_quality, t.face_count,
-                      t.clipping, m.score, m.dynamic_range
+                      t.clipping, m.score, m.dynamic_range, m.focus_miss
                FROM image i LEFT JOIN technical t ON t.image_id = i.id
                LEFT JOIN measure m ON m.image_id = i.id"""
         )

@@ -58,12 +58,20 @@ def shows_minors(row: dict, cfg: dict | None = None) -> bool:
     return not minors_known(row)
 
 
+def focus_missed(row: dict) -> bool:
+    """Motiv unscharf (Fokus daneben): die eine Stelle, an der die Auswahl das fragt. Das Urteil
+    steht in ``measure.focus_miss`` (``wertung.apply_focus``); ein Bild ohne Urteil (NULL, nicht
+    beurteilbar) bleibt in der Wahl."""
+    return bool(row.get("focus_miss"))
+
+
 def candidates(con: sqlite3.Connection) -> list[dict]:
     rows = con.execute(
         f"""SELECT i.id, i.filename, i.phase, i.captured_at, i.preview_sha1,
                   s.emotion, s.moment, s.composition, s.role, s.tags, s.minors,
                   t.sharpness, t.face_quality, t.verdict,
                   me.score AS measure_score, me.main_eyes_closed, me.min_age, me.faces,
+                  me.focus_miss, me.focus_signal,
                   (SELECT cluster_id FROM cluster_member WHERE image_id = i.id) AS cluster_id,
                   d.tier AS human_tier, d.source AS decision_source, d.rank AS human_rank
            FROM ({PICKED}) k
@@ -500,7 +508,11 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, highlights: int, full: 
     # Ausgeschlossene Bilder fallen nur aus der Wahl, nicht aus dem Shooting:
     # sie bleiben in ``rows`` und bekommen unten die Stufe 'out'. In der
     # Durchsicht sind sie damit weiter sichtbar, im Export nicht.
-    pool = [r for r in rows if not (exclude_minors and shows_minors(r, cfg))]
+    # Motiv unscharf (Fokus daneben) kommt nie von selbst in die Auswahl, auch als einziges Bild
+    # ohne Serie nicht. Eine Entscheidung von Hand geht vor: ``write_decisions`` fasst sie nicht an,
+    # und ``human_highlights`` zaehlt sie unabhaengig vom Pool.
+    pool = [r for r in rows if not (exclude_minors and shows_minors(r, cfg))
+            and not focus_missed(r)]
     never_highlight: set[int] = set()
     if genre == "portrait":
         # Harte Regel: Augen zu beim Hauptgesicht ist nie ein Highlight und kommt
@@ -546,4 +558,6 @@ def run(shoot: Path, con: sqlite3.Connection, cfg: dict, highlights: int, full: 
     n_high = con.execute("SELECT COUNT(*) FROM decision WHERE tier = 'highlight'").fetchone()[0]
     record_run(con, "select", "mmr", len(rows), n_high, "lokal, ohne Sprachmodell")
     return {"highlights": n_high, "full": len(full_ids),
-            "candidates": len(rows), "excluded": len(rows) - len(pool)}
+            "candidates": len(rows),
+            "excluded": sum(1 for r in rows if exclude_minors and shows_minors(r, cfg)),
+            "focus_missed": sum(1 for r in rows if focus_missed(r))}

@@ -153,7 +153,11 @@ CREATE TABLE IF NOT EXISTS measure (
   passes            TEXT,
   -- Wertung der Arbeitsweise (wertung.py), 0..1, im Shooting gerankt
   score             REAL,
-  score_genre       TEXT
+  score_genre       TEXT,
+  -- Motiv unscharf (Fokus daneben), abgeleitet in wertung.py, nie gemessen:
+  -- focus_signal ist die Kennzahl, focus_miss 1/0 ihr Urteil (NULL: nicht beurteilbar)
+  focus_signal      REAL,
+  focus_miss        INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS embedding (
@@ -465,7 +469,8 @@ def _migrate(con: sqlite3.Connection) -> None:
     have = {r["name"] for r in con.execute("PRAGMA table_info(measure)")}
     for col, typ in (("main_eyes_closed", "INTEGER"), ("min_age", "INTEGER"),
                      ("score", "REAL"), ("score_genre", "TEXT"),
-                     ("vlm_tags", "TEXT"), ("vlm_role", "TEXT"), ("vlm_minors", "INTEGER")):
+                     ("vlm_tags", "TEXT"), ("vlm_role", "TEXT"), ("vlm_minors", "INTEGER"),
+                     ("focus_signal", "REAL"), ("focus_miss", "INTEGER")):
         if have and col not in have:
             # Indizes aus der ersten Fassung der Messung: leer, bis Stufe 1b neu laeuft.
             con.execute(f"ALTER TABLE measure ADD COLUMN {col} {typ}")

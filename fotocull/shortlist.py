@@ -42,7 +42,7 @@ def groups(con: sqlite3.Connection, cfg: dict) -> list[dict]:
             """SELECT i.id, i.filename, i.phase, i.preview_sha1,
                       t.sharpness, t.face_quality, t.face_count, t.clipping,
                       me.score, me.dynamic_range, me.main_eyes_closed, me.eye_sharpness,
-                      me.face_iqa, me.aesthetic
+                      me.face_iqa, me.aesthetic, me.focus_miss
                FROM cluster_member m
                JOIN image i ON i.id = m.image_id
                LEFT JOIN technical t ON t.image_id = i.id
@@ -71,8 +71,11 @@ def burst_key(r: dict, genre: str) -> tuple:
     Gesichter gibt), dann Augenschaerfe, Gesichtsqualitaet, Aesthetik. Ohne diese Werte
     entscheidet die Wertung der Arbeitsweise, zuletzt die Technik."""
     closed = bool(r.get("main_eyes_closed")) and genre != "landschaft"
+    # Motiv unscharf steht noch vor den Augen: so ein Bild kommt nie von selbst in die Auswahl,
+    # ein Lidschlag schon.
+    missed = bool(r.get("focus_miss")) and genre != "landschaft"
     f = lambda k: -(r.get(k) if r.get(k) is not None else -1.0)        # noqa: E731
-    return (closed, f("eye_sharpness"), f("face_iqa"), f("aesthetic"),
+    return (missed, closed, f("eye_sharpness"), f("face_iqa"), f("aesthetic"),
             f("score"), r["id"])
 
 

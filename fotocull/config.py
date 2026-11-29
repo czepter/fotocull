@@ -57,6 +57,18 @@ DEFAULTS: dict[str, Any] = {
         # zu einem schon gewaehlten Bild reicht eines von beiden.
         "distinct_cosine": 0.97,
     },
+    # Motiv unscharf (Fokus daneben): das Gesicht sitzt scharf im Umfeld, das Motiv nicht. Gerechnet
+    # in wertung.apply_focus, nur fuer Arbeitsweisen mit Menschen (Hochzeit, Portrait); die Landschaft
+    # verlaesst sich auf die Ampel der Technik. Verglichen wird mit dem *Shooting*, nicht mit einer
+    # festen Zahl: die Laplacian-Varianz haengt an ISO, Aufloesung und Objektiv, ihr Verhaeltnis zum
+    # Median der Bilder mit Wert kaum. Kalibriert in der Spezifikation (Abschnitt "Motiv unscharf").
+    "focus": {
+        "enabled": True,
+        "min_images": 10,            # so viele Bilder mit Wert braucht der Vergleich; darunter kein Urteil
+        "min_face_ratio": 0.002,     # Flaeche des groessten Gesichts am Bild, darunter kein Urteil
+        "subject_below": 0.15,       # Schaerfe im Motiv unter diesem Anteil des Shooting-Medians: unscharf
+        "eye_below": 0.05,           # oder die Augen unter diesem Anteil (greift, wenn die Maske ins Umfeld faellt)
+    },
     # Stufe 3 - Zero-Shot ueber die Vektoren (zeroshot.py).
     "zeroshot": {
         "tag_threshold": 0.0003,     # Sigmoid-Wahrscheinlichkeit, ab der ein Tag gilt; SigLIP-2-Wahrscheinlichkeiten sind winzig (siehe Spezifikation, Abschnitt Abstimmung)

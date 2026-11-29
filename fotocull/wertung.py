@@ -192,6 +192,66 @@ def apply_verdicts(con: sqlite3.Connection, cfg: dict) -> int:
     return changed
 
 
+# Arbeitsweisen mit Menschen im Bild: nur dort gibt es ein Motiv, dessen Fokus danebengehen kann.
+# Die Landschaft hat die Ampel der Technik (global, 'soft').
+FOCUS_GENRES = ("hochzeit", "portrait")
+
+
+def _median(values: list[float]) -> float | None:
+    values = sorted(values)
+    n = len(values)
+    if not n:
+        return None
+    return values[n // 2] if n % 2 else (values[n // 2 - 1] + values[n // 2]) / 2.0
+
+
+def focus_miss_of(row: dict, med_subject: float | None, med_eye: float | None,
+                  cfg: dict) -> tuple[float | None, int | None]:
+    """Motiv unscharf (Fokus daneben) fuer ein Bild: ``(Kennzahl, Urteil)``.
+
+    Die Kennzahl ist die Schaerfe im Motiv (``subject_sharpness``) als Anteil des Medians des
+    Shootings, ohne Maske die der Augen. Das Urteil ist 1, wenn das Motiv unter
+    ``focus.subject_below`` liegt *oder* die Augen unter ``focus.eye_below`` (die Maske kann
+    bei einem unscharfen Paar auf das scharfe Umfeld fallen, dann haelt die Augenschaerfe dagegen),
+    sonst 0. ``(None, None)``: nicht beurteilbar (kein Gesicht von sinnvoller Groesse, kein
+    Vergleichswert). Ein Vergleich mit dem Shooting statt mit einer festen Zahl, weil die
+    Laplacian-Varianz an ISO, Aufloesung und Objektiv haengt."""
+    f = cfg["focus"]
+    if not row.get("faces") or (row.get("face_ratio") or 0.0) < f["min_face_ratio"]:
+        return None, None
+    s, e = row.get("subject_sharpness"), row.get("eye_sharpness")
+    s_rel = s / med_subject if s is not None and med_subject else None
+    e_rel = e / med_eye if e is not None and med_eye else None
+    if s_rel is None and e_rel is None:
+        return None, None
+    miss = (s_rel is not None and s_rel < f["subject_below"]) \
+        or (e_rel is not None and e_rel < f["eye_below"])
+    return (s_rel if s_rel is not None else e_rel), int(miss)
+
+
+def apply_focus(con: sqlite3.Connection, cfg: dict, rows: list[dict] | None = None) -> int:
+    """``measure.focus_signal`` und ``focus_miss`` aus den Messgroessen neu rechnen. Abgeleitet,
+    nie gemessen: ein Bild von heute und eines von vorgestern bekommen dasselbe Urteil, ohne
+    dass ein Durchgang neu laufen muss. Landschaft und Shootings mit weniger als
+    ``focus.min_images`` Werten bekommen keines (NULL). Gibt die Zahl der Bilder mit Urteil
+    ``unscharf`` zurueck."""
+    rows = load_rows(con) if rows is None else rows
+    f = cfg.get("focus") or {}
+    out: dict[int, tuple[float | None, int | None]] = {r["id"]: (None, None) for r in rows}
+    if f.get("enabled", True) and genre_of(cfg) in FOCUS_GENRES:
+        vs = [r["subject_sharpness"] for r in rows if r.get("subject_sharpness") is not None]
+        ve = [r["eye_sharpness"] for r in rows if r.get("eye_sharpness") is not None]
+        n = int(f.get("min_images", 10))
+        med_s = _median(vs) if len(vs) >= n else None
+        med_e = _median(ve) if len(ve) >= n else None
+        if med_s is not None or med_e is not None:
+            out = {r["id"]: focus_miss_of(r, med_s, med_e, cfg) for r in rows}
+    con.executemany("UPDATE measure SET focus_signal = ?, focus_miss = ? WHERE image_id = ?",
+                    [(sig, miss, i) for i, (sig, miss) in out.items()])
+    con.commit()
+    return sum(1 for _s, miss in out.values() if miss)
+
+
 def refresh(con: sqlite3.Connection, cfg: dict) -> None:
     """Wertung und Ampel auf den Stand der Arbeitsweise bringen. Ohne Messung
     gibt es nichts zu tun, und aeltere Shootings bleiben, wie sie waren."""
@@ -199,3 +259,4 @@ def refresh(con: sqlite3.Connection, cfg: dict) -> None:
         return
     run(con, cfg)
     apply_verdicts(con, cfg)
+    apply_focus(con, cfg)
