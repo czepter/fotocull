@@ -669,7 +669,7 @@ function fortschrittInstall(i) {
   const mb = i.unit === 'MB';
   const summe = mb && i.total;
   const pct = summe ? Math.min(100, Math.round(100 * i.done / i.total)) : null;
-  const zahl = summe ? gbPaar(i.done, i.total) : mb && i.done > 0 ? `${gb(i.done)} geladen` : '';
+  const zahl = summe ? gbPaar(i.done, i.total) : mb && i.done > 0 ? `${gb(i.done)} im Cache` : '';
   const zeile = i.step === 'weights' && i.detail ? `Gewichte ${zahl} · ${i.detail}`
     : `${i.label}${zahl ? ` · ${zahl}` : ''}${i.step === 'check' && i.step_seconds != null ? ` · ${i.step_seconds} s` : ''}`;
   const gesamt = [i.plan_mb ? `Geplanter Download insgesamt rund ${gb(i.plan_mb)}` : '',
