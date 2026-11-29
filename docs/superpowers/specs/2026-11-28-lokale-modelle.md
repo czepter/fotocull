@@ -191,7 +191,7 @@ laufen über ONNX Runtime auf der CPU (CUDA, wo vorhanden), auch auf dem Mac.
 Tabelle `measure`: `faces`, `face_ratio`, `eyes_closed`, `main_eyes_closed`,
 `eye_sharpness`, `min_age`, `face_iqa`, `subject_sharpness`, `subject_ratio`,
 `aesthetic`, `quality`, `composition`, `dynamic_range`, `contrast`, `score`,
-`score_genre`, `passes`. `faces = 0` ist ein Messwert, kein Fehlen.
+`score_genre`, `passes`; abgeleitet (`wertung.refresh`, nie gemessen): `focus_signal`, `focus_miss`. `faces = 0` ist ein Messwert, kein Fehlen.
 Tabelle `embedding`: Modell, Vektor (float16, L2-normiert).
 
 ### Stufe 2 — Serien
@@ -205,8 +205,8 @@ größten Dynamikumfang ohne ausgefressene Lichter.
 ### Stufe 2.5 — Vorauswahl, jede Arbeitsweise
 
 Nach Facets Burst-Regel (`processing/burst_score.py`, Auto-Cull): je Serie zuerst die
-Bilder mit offenen Augen beim Hauptgesicht, dann nach Augenschärfe, Gesichtsqualität
-und Ästhetik. Bis zu `shortlist.max_picks` Bilder, aber nur, solange sie sich
+Bilder mit scharfem Motiv (nicht „Motiv unscharf“, siehe unten) und offenen Augen beim
+Hauptgesicht, dann nach Augenschärfe, Gesichtsqualität und Ästhetik. Bis zu `shortlist.max_picks` Bilder, aber nur, solange sie sich
 unterscheiden: liegt die Kosinus-Ähnlichkeit eines Kandidaten zu einem schon
 gewählten über `shortlist.distinct_cosine` (0,97), reicht eines von beiden. Ohne
 Vektoren zählt allein die Reihenfolge. Kein Modellaufruf.
@@ -305,8 +305,115 @@ sich ihr Gewicht auf die übrigen. Wertung der **Hochzeit**:
 6. **Entscheidungen von Hand** stehen fest und zählen zur Quote.
 
 Die **Vollauswahl** behält die Phasenquote und die Rollenquote, mit der neuen Wertung.
-Portrait und Landschaft nehmen für Highlights MMR über ihre Wertung. Beim Portrait ist
+Ein Bild mit „Motiv unscharf“ (Fokus daneben, siehe unten) kommt nie von selbst in Highlights
+oder Vollauswahl, auch nicht als Einzelbild. Portrait und Landschaft nehmen für Highlights MMR über ihre Wertung. Beim Portrait ist
 ein Bild mit geschlossenen Augen beim Hauptgesicht nie ein Highlight.
+
+### Motiv unscharf (Fokus daneben)
+
+Der Fall aus der Praxis: ein Paar, das nicht scharf ist, vor scharfem Kiesweg und Feld. Die
+Ampel der Technik misst global und lässt das Bild durch; `eye_sharpness` und
+`subject_sharpness` waren nur Perzentil-Eingaben der Wertung; ein Einzelbild kennt keine
+Vorauswahl. Jetzt gibt es ein abgeleitetes Urteil `measure.focus_miss` (1/0, NULL = nicht
+beurteilbar) mit der Kennzahl `focus_signal`, gerechnet in `wertung.apply_focus` bei jeder
+Wertung (`wertung.refresh`), nie gemessen. Es gilt für Hochzeit und Portrait; die Landschaft
+bleibt bei der Ampel der Technik.
+
+**Regel** (Schwellen unter `[focus]` in `config.py`): Das Bild hat ein Gesicht mit
+`face_ratio` ≥ 0,002, das Shooting hat mindestens 10 Bilder mit Wert, und
+
+- `subject_sharpness` liegt unter **15 %** des Medians des Shootings, **oder**
+- `eye_sharpness` liegt unter **5 %** des Medians des Shootings.
+
+Das Oder fängt den Fall, dass BiRefNet bei einem unscharfen Paar das scharfe Umfeld als Motiv
+nimmt: die Maske sieht dann Schärfe, die Augen nicht. `focus_signal` ist der Anteil der
+Motivschärfe am Median (ohne Maske der Anteil der Augenschärfe); die Oberfläche zeigt ihn an.
+
+**Folgen.** Vorauswahl: ein Bild mit unscharfem Motiv steht in der Serie hinter allen scharfen
+(vor den geschlossenen Augen). Vertreter einer Serie wird es nur, wenn kein anderes da ist.
+Auswahl: nie in Highlights oder Vollauswahl, auch als Einzelbild ohne Serie nicht; eine
+Entscheidung von Hand geht vor und zählt gegen N. Bewertet wird es trotzdem (sichtbar, suchbar):
+in der Legende steht es unter „bewertet, nicht gewählt“. Oberfläche: Filter „Motiv unscharf“
+neben „unscharf“, Zeile im Seitenpanel, Abzeichen auf der Kachel. MCP: Filter `focus_miss` in
+`list_images`, `focus_miss` und `focus_signal` in `get_image`.
+
+**Bestehende Shootings** brauchen keine neue Messung: die Regel liest nur Spalten, die es
+schon gibt. „Auswählen“ (oder „Neu bewerten“, Vorauswahl, Serien: alles ruft
+`wertung.refresh`) setzt das Urteil, und ein erneuter Lauf der Auswahl wirft das Bild aus
+der alten Auswahl. Serien, deren Vorauswahl schon gelaufen ist, behalten ihre Rangfolge, bis
+die Vorauswahl neu läuft; die Auswahl nimmt das Bild so oder so nicht.
+
+**Kalibrierung.** 63 scharfe Hochzeitsbilder (Wikimedia Commons, 1280 px lange Kante), davon
+24 mit einem Gesicht von mindestens 0,2 % der Bildfläche. Echte Modelle (InsightFace,
+TOPIQ-Face, BiRefNet 1024 px, CPU). Varianten je Bild, alle als JPEG (Qualität 95); die
+Sigmas sind auf ein 1600-px-Arbeitsbild umgerechnet (bei 1280 px mal 0,8):
+
+- Motiv unscharf: Gauß mit σ 1, 1,5, 2, 3, 5 px nur im BiRefNet-Motiv (Maske dilatiert, Kante
+  mit σ 6 weich), Hintergrund scharf;
+- global unscharf: σ 2 und 4 (Aufgabe der Technik, zum Vergleich);
+- Bokeh: Hintergrund σ 3 und 6 unscharf, Motiv scharf (darf nicht auslösen).
+
+Unterscheidet ein einzelner Wert? AUC „scharfes Original höher als Motiv unscharf (σ 2 bis 5)“
+und die Trefferquote bei einer Schwelle, die 5 % der scharfen Originale überschreitet
+(25 Bilder, Gesichtsbreite ≥ 3 % der Kante):
+
+| Kennzahl | AUC | Treffer σ2 / σ3 / σ5 | Fehlalarm Bokeh |
+|---|---|---|---|
+| `face_iqa` absolut | 0,84 | 16 / 36 / 60 % | 8 – 12 % |
+| `eye_sharpness` absolut | 0,98 | 96 / 95 / 90 % | 15 % |
+| `subject_sharpness` absolut | 0,99 | 100 / 96 / 100 % | 8 % |
+| Motiv ÷ Umfeld außerhalb der Maske (neue Spalte) | 0,96 | 80 / 84 / 92 % | 0 % |
+| Gesicht ÷ Umfeld außerhalb eines Personenkastens (faces-Durchgang) | 0,79 | 32 / 42 / 50 % | 4 % |
+| `subject_sharpness` ÷ Median des Shootings | 0,99 | 100 / 96 / 100 % | 8 % |
+
+`face_iqa` taugt nicht: das Modell bewertet Gesichtsqualität allgemein (Licht, Pose), nicht die
+Schärfe. Die Verhältnisse im Bild (Motiv gegen Umfeld) sind in der Idee am sauberesten und
+lassen Bokeh und globale Unschärfe richtig liegen, brauchen aber eine neue Spalte aus dem
+BiRefNet-Durchgang: für bestehende Shootings hieße das, BiRefNet neu zu rechnen (rund 15 s je Bild
+auf der CPU). Die Schärfe im Motiv im Verhältnis zum Shooting trennt gleich gut, aus Spalten, die
+da sind. Eine absolute Schwelle (hier um 300) trennt die Beispielbilder, trägt aber nicht
+von einem Shooting zum nächsten: Laplacian-Varianz hängt an ISO, Auflösung und Objektiv.
+
+Ergebnis der gewählten Regel, **Urteil „unscharf“ in Prozent der 24 Bilder** (Gesicht muss in der
+Variante noch erkannt werden: genau wie in der App):
+
+| Variante | Urteil unscharf | davon Gesicht erkannt |
+|---|---|---|
+| scharfes Original | **0 %** (0 von 24) | 24 / 24 |
+| Bokeh, Hintergrund σ 3 | 4 % (1 von 24) | 23 / 24 |
+| Bokeh, Hintergrund σ 6 | 4 % (1 von 24) | 23 / 24 |
+| Motiv σ 1 | 62 % | 24 / 24 |
+| Motiv σ 1,5 | 100 % | 24 / 24 |
+| Motiv σ 2 | 100 % | 24 / 24 |
+| Motiv σ 3 | 96 % (23 von 24) | 23 / 24 |
+| Motiv σ 5 | 88 % (21 von 24) | 21 / 24 |
+| global σ 2 / σ 4 | 96 % / 92 % | 23 / 22 von 24 |
+
+Die Fehlalarme: 0 von 24 scharfen Originalen. Mit nur 24 Bildern liegt die obere Grenze des
+95-%-Intervalls bei rund 12 %; die Schwellen sind an denselben Bildern gewählt (kein
+Prüfsatz). Der kleinste scharfe Originalwert liegt bei 0,22 des Medians (Schwelle 0,15), der
+kleinste Augenwert bei 0,05 (Schwelle 0,05), also knapp. Der eine Bokeh-Fehlalarm ist ein
+Herstellungsfehler der Variante: die Maske lässt dort das Gesicht aus, der Hintergrundweichzeichner
+verwischt die Augen (Augenwert 0,41 im Original, 0,005 in der Variante); die Augen sind
+tatsächlich unscharf. Fehlt das Gesicht in der Variante (starke
+Unschärfe, SCRFD erkennt unter 0,7 nichts mehr), gibt es kein Urteil: 1 von 24 bei σ 3,
+3 von 24 bei σ 5.
+
+**Grenzen.**
+
+- *Rauschen.* Bei Rauschen mit σ ≥ 4 Graustufen (hohe ISO, wenig verkleinert) hebt der
+  Rauschboden die Laplacian-Varianz des unscharfen Motivs über die Schwelle: dort findet die
+  Regel nichts (0 % bei σ 4 und 8; bei σ 2 noch 88 bis 100 %). Kein Fehlalarm, nur ein verpasster Treffer.
+  Ein Maß ohne Rauschen (entrauschtes Grau) wäre eine neue Spalte.
+- *Verkleinern.* Bei halber Kantenlänge sinkt die Trefferquote leichter Unschärfe (σ 1,5:
+  54 %), starke bleibt über 79 %.
+- *Mild.* σ 1 (knapp sichtbar) wird zu 62 % gefunden; das ist gewollt, die Schwelle bleibt
+  dort, wo scharfe Bilder nie ausschlagen.
+- *Synthetisch.* Eine Gaußunschärfe auf einer Maske ist kein echter Fokusfehler (Schärfeebene,
+  Verlauf entlang der Tiefe, Bewegungsunschärfe). Die Schwellen müssen an einem echten
+  Shooting nachgeprüft werden.
+- *Das Shooting als Maßstab.* Ein Shooting, dessen Mehrheit unscharf ist (Nachtfeier mit
+  hoher ISO), verschiebt den Median; unter 10 Bildern mit Wert gibt es kein Urteil.
 
 ## 6. Drei Arbeitsweisen
 
