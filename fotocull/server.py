@@ -1448,10 +1448,19 @@ class Install:
         self.cancel = threading.Event()
         self.listeners: list[queue.Queue] = []
         self.last_emit = 0.0
+        self.started = time.monotonic()
+        self.ended: float | None = None
+        self.extra: dict = {}                    # Schritt n von m, Hinweis bei Stille, Durchgaenge ...
+
+    # Was der Rahmen (fortschritt.Frame) zusaetzlich meldet; eine alte Seite ignoriert es.
+    EXTRA = ("n", "of", "title", "step_seconds", "idle", "note", "plan_mb", "detail",
+             "passes_state", "pass", "pass_done", "pass_total")
 
     def payload(self) -> dict:
+        end = self.ended if self.ended is not None else time.monotonic()
         return {"state": self.state, "step": self.step, "label": self.label,
                 "done": round(self.done, 1), "total": self.total, "unit": self.unit,
+                **self.extra, "elapsed": int(end - self.started),
                 "passes": self.passes, "result": self.result, "error": self.error,
                 # Das Protokoll dieses Laufs: die Oberflaeche nennt den Pfad beim Fehler.
                 "log": str(installlog.path())}
@@ -1466,6 +1475,7 @@ class Install:
         self.done = ev.get("done") or 0.0
         self.total = ev.get("total")
         self.unit = ev.get("unit")
+        self.extra = {k: ev[k] for k in self.EXTRA if k in ev}
         now = time.monotonic()
         if now - self.last_emit > 0.4:          # nicht bei jedem Byte
             self.last_emit = now
@@ -1507,6 +1517,7 @@ def _install_thread(inst: Install, cfg: dict) -> None:
         inst.state, inst.error = "fehler", f"{type(exc).__name__}: {exc}"
         installlog.error(exc)
     finally:
+        inst.ended = time.monotonic()
         installlog.finish(inst.state + (f": {inst.error}" if inst.error else ""))
         inst.emit()
 

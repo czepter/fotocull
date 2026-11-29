@@ -280,9 +280,11 @@ def usable() -> bool:
     return state()["state"] in ("ready", "update")
 
 
-def dir_mb(path: Path) -> float:
+def dir_mb(path: Path, unique: bool = False) -> float:
     """Groesse in MB. Harte Links zaehlen einmal: uv verlinkt seinen Cache ins venv,
-    sonst stuende dort das Doppelte."""
+    sonst stuende dort das Doppelte. Mit ``unique`` zaehlt jede Datei (Geraet, Inode) einmal,
+    auch ohne Link: benennt Hugging Face eine ``.incomplete``-Datei gerade um, sieht der Lauf
+    sie nicht an zwei Orten."""
     total = 0
     seen: set[tuple[int, int]] = set()
     stack = [path]
@@ -295,7 +297,7 @@ def dir_mb(path: Path) -> float:
                             stack.append(Path(e.path))
                         elif e.is_file(follow_symlinks=False):
                             st = e.stat(follow_symlinks=False)
-                            if st.st_nlink > 1:
+                            if unique or st.st_nlink > 1:
                                 if (st.st_dev, st.st_ino) in seen:
                                     continue
                                 seen.add((st.st_dev, st.st_ino))
@@ -396,8 +398,9 @@ def _download(url: str, dest: Path, sha256: str, progress: Progress, cancel: thr
                 out.write(chunk)
                 digest.update(chunk)
                 got += len(chunk)
+                # Echte Bytes gegen die echte Content-Length des Servers
                 progress({"step": "runtime", "label": label, "done": got / 1e6,
-                          "total": total / 1e6 or None, "unit": "MB"})
+                          "total": total / 1e6 or None, "unit": "MB", "phase": "uv"})
         if digest.hexdigest() != sha256:
             raise InstallError("Die Prüfsumme des heruntergeladenen uv stimmt nicht. "
                                "Nichts wurde installiert.")
@@ -542,33 +545,73 @@ def kill_group(proc: subprocess.Popen, wait: float = 5.0) -> None:
         proc.wait()
 
 
+class UvLines:
+    """Liest die Zeilen von uv (ohne Terminal: kein Balken, nur Zeilen) und macht daraus die
+    Bezeichnung des Schritts. Echte Zeilen, keine erfundene Zahl: "Resolved 89 packages",
+    "Downloading torch (64.2MiB)", " Downloaded torch", "Prepared 5 packages", "Installed 89 packages"."""
+
+    STARTS = ("Downloading", "Building", "Using CPython", "Installed", "Prepared", "Resolved",
+              "Uninstalled", "Audited", "Checked")
+
+    def __init__(self, label: str) -> None:
+        self.label = label
+        self.text = label
+        self.loading: dict[str, str] = {}            # Name -> "torch (64.2MiB)"
+        self.loaded = 0
+        self.installed = False                       # "Installed N packages" ist gefallen
+
+    def feed(self, line: str) -> None:
+        line = line.strip()
+        if line.startswith("Downloading "):
+            what = line[len("Downloading "):]
+            self.loading[what.split(" ", 1)[0]] = what
+        elif line.startswith("Downloaded "):
+            self.loading.pop(line[len("Downloaded "):].strip(), None)
+            self.loaded += 1
+            if self.loading:                         # die Zeile von einem, der noch laeuft
+                line = "Downloading " + list(self.loading.values())[-1]
+            else:
+                line = f"{self.loaded} Pakete geladen" if self.loaded > 1 else "1 Paket geladen"
+        elif not line.startswith(self.STARTS):
+            return
+        if line.startswith(("Installed", "Uninstalled")):
+            self.installed = True
+        self.text = f"{self.label}: {line[:70]}"
+
+
 def _run(cmd: list[str], env: dict, progress: Progress, cancel: threading.Event,
-         label: str, watch: Path | None = None, expect_mb: float = 0.0,
-         step: str = "runtime", timeout: float | None = None) -> str:
+         label: str, watch: Path | list[Path] | None = None, expect_mb: float = 0.0,
+         step: str = "runtime", timeout: float | None = None, phase: str | None = None) -> str:
     """Ein Kommando laufen lassen, seine Ausgabe in Fortschritt uebersetzen.
     Gibt die Ausgabe zurueck. Abbruch beendet den ganzen Prozessbaum. Ein Fehler
     (``InstallError``) traegt das Ende der Ausgabe in ``.tail``; ``timeout`` (Sekunden) beendet
-    ein Kommando, das nicht fertig wird."""
+    ein Kommando, das nicht fertig wird.
+
+    Ohne erfundene Summe: ``done`` ist das Wachstum von ``watch`` (bei uv der Cache, in dem nur
+    ankommt, was geladen wurde), ``total`` bleibt leer. ``expect_mb`` gibt es nur noch, damit
+    alte Aufrufe laufen; es wird nicht mehr gemeldet."""
     installlog.write(f"Kommando ({label}): {' '.join(cmd)}")
     proc = track(subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   text=True, encoding="utf-8", errors="replace", bufsize=1,
                                   **group_kwargs()))
     lines: list[str] = []
-    current = {"label": label}
+    uv = UvLines(label)
 
     def read() -> None:
         for line in proc.stdout:                      # type: ignore[union-attr]
             line = line.rstrip()
             lines.append(line)
-            # uv: "Downloading torch (700.1MiB)", "Using CPython 3.12.x", "Installed 60 packages"
-            low = line.strip()
-            if low.startswith(("Downloading", "Building", "Using CPython", "Installed",
-                               "Prepared", "Resolved")):
-                current["label"] = f"{label}: {low[:70]}"
+            uv.feed(line)
 
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
-    base = dir_mb(watch) if watch else 0.0
+    dirs = [watch] if isinstance(watch, Path) else list(watch or [])
+
+    def size() -> float:
+        return sum(dir_mb(d) for d in dirs)
+
+    base = size()
+    best = 0.0
     started = time.monotonic()
     try:
         while proc.poll() is None:
@@ -582,9 +625,11 @@ def _run(cmd: list[str], env: dict, progress: Progress, cancel: threading.Event,
                 err.tail = "\n".join(lines[-12:])
                 installlog.write(f"{label}: Zeitgrenze erreicht. Ausgabe:\n" + "\n".join(lines[-80:]))
                 raise err
-            done = (dir_mb(watch) - base) if watch else 0.0
-            progress({"step": step, "label": current["label"], "done": max(0.0, done),
-                      "total": expect_mb or None, "unit": "MB" if watch else None})
+            ev = {"step": step, "label": uv.text, "done": 0.0, "total": None, "unit": None}
+            if dirs:
+                best = max(best, size() - base)       # nie zurueck, auch wenn uv aufraeumt
+                ev.update(done=best, unit="MB", phase=phase)
+            progress(ev)
             time.sleep(0.7)
     except BaseException:
         kill_group(proc)
@@ -633,6 +678,7 @@ def forced_backend() -> str | None:
     return raw
 
 
+CHECK_LABEL = "Pakete prüfen – der erste Start von torch kann eine Minute dauern"
 CUDA_CHECK_LABEL = "CUDA prüfen"
 CUDA_CHECK_FAILED = "CUDA-Erkennung fehlgeschlagen, läuft auf dem Prozessor"
 
@@ -657,7 +703,7 @@ def torch_backend(uv: Path, py: Path, env: dict, progress: Progress | None = Non
         return forced, ""
     progress = progress or (lambda event: None)
     cancel = cancel or threading.Event()
-    progress({"step": "runtime", "label": CUDA_CHECK_LABEL, "done": 0, "total": None})
+    progress({"step": "runtime", "label": CUDA_CHECK_LABEL, "done": 0, "total": None, "phase": "cuda"})
     pins = runtime_dir() / "torch-pins.txt"
     pins.parent.mkdir(parents=True, exist_ok=True)
     pins.write_text("\n".join(_pins(("torch", "torchvision"))) + "\n", "utf-8")
@@ -718,7 +764,8 @@ def build(progress: Progress, cancel: threading.Event, offline: bool = False,
     py = venv_python()
     if not py.exists():
         _run([str(uv), "venv", str(root / "venv"), "--python", PYTHON, "--color", "never"],
-             env, progress, cancel, "Laufzeit laden: Python", watch=root, expect_mb=60)
+             env, progress, cancel, "Laufzeit laden: Python", phase="python",
+             watch=[root / "python", root / "cache"])
     backend, backend_note = torch_backend(uv, py, env, progress, cancel)
     # Jeder Aufruf, der torch oder torchvision beruehren kann, bekommt dasselbe --torch-backend.
     # --no-build: nur fertige Raeder. Fehlt fuer die neueste Fassung eines Pakets ein Rad
@@ -730,19 +777,25 @@ def build(progress: Progress, cancel: threading.Event, offline: bool = False,
     if backend_note.startswith(CUDA_CHECK_FAILED):
         label = f" ({CUDA_CHECK_FAILED})"
 
-    def install(label: str, extra: tuple[str, ...] = ()) -> None:
+    def install(label: str, extra: tuple[str, ...] = (), step: str = "packages") -> None:
+        # Nur der Cache von uv wird beobachtet: dort landet, was wirklich geladen wurde. Das venv
+        # (entpackt, verlinkt) und eine erratene Gesamtgroesse waeren keine ehrliche Zahl.
         _run([*base, *extra, "-r", str(requirements_path()), "--override", str(overrides_path())],
-             env, progress, cancel, label, watch=root, expect_mb=PACKAGES_MB, step="packages")
+             env, progress, cancel, label, watch=[root / "cache"], step=step,
+             phase="reinstall" if extra else None)
 
     install(f"Pakete installieren{label}")
+    progress({"step": "check", "label": CHECK_LABEL})
     python_version, torch_version = _import_check(py)
     installed = installed_backend(torch_version)
     if backend and installed != backend:
         # uv haelt eine schon installierte torch-Fassung fuer erfuellt: ``torch==2.15.0`` passt
         # auf ``2.15.0+cpu`` ("Checked 1 package"), auch wenn --torch-backend cu132 verlangt war.
         # Dann torch und torchvision ausdruecklich neu installieren.
+        # Als Teil des Pruefens gemeldet: die Schrittnummer geht nie zurueck.
         install(f"Pakete installieren (torch auf {backend} umstellen)",
-                ("--reinstall-package", "torch", "--reinstall-package", "torchvision"))
+                ("--reinstall-package", "torch", "--reinstall-package", "torchvision"), step="check")
+        progress({"step": "check", "label": CHECK_LABEL})
         python_version, torch_version = _import_check(py)
         installed = installed_backend(torch_version)
         if installed != backend:

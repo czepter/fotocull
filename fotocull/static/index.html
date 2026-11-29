@@ -557,6 +557,18 @@ async function ladeModelle() {
   return modelle;
 }
 
+// Die Zeilen der Durchgänge. Während der Installation sagt jede, wo sie steht (wartet, lädt, fertig),
+// statt "fehlt · Pakete fehlen".
+function modellZeilenHtml(m) {
+  const laeuft = m.install?.state === 'läuft';
+  const stufe = p => laeuft && !p.cached ? (m.install?.passes_state?.[p.name] || 'wartet') : null;
+  const zeile = p => `<div class="kv">
+      <span>${esc(p.name)} <span class="path">${esc(p.source)}</span></span>
+      <span class="text-ink">${gb(p.size_mb)} · ${stufe(p) || (p.cached ? 'da' : 'fehlt')}${
+        !stufe(p) && !p.packages_ok ? ' · Pakete fehlen' : ''}${p.commercial_ok ? '' : ' · nur privat'}</span></div>`;
+  return m.passes.filter(p => !p.optional).map(zeile).join('');
+}
+
 function modelleKarteHtml(m) {
   const laeuft = m.install?.state === 'läuft';
   const rt = m.runtime.state;
@@ -567,10 +579,6 @@ function modelleKarteHtml(m) {
     : rt === 'update' ? 'Installiert. Eine neuere Fassung der Pakete liegt bei: Aktualisieren lädt sie.'
     : m.plan.passes.length ? `Pakete sind da, es fehlen Gewichte (${gb(m.plan.weights_mb)}).`
     : 'Installiert.';
-  const zeile = p => `<div class="kv">
-      <span>${esc(p.name)} <span class="path">${esc(p.source)}</span></span>
-      <span class="text-ink">${gb(p.size_mb)} · ${p.cached ? 'da' : 'fehlt'}${
-        !p.packages_ok ? ' · Pakete fehlen' : ''}${p.commercial_ok ? '' : ' · nur privat'}</span></div>`;
   const label = rt === 'update' ? 'Aktualisieren' : 'Installieren';
   const noetig = m.plan.passes.length || m.plan.needs_runtime;
   return `<div class="card p-4 flex flex-col gap-3">
@@ -590,7 +598,7 @@ function modelleKarteHtml(m) {
       <div class="text-hl font-medium">Installation fehlgeschlagen</div>
       <div class="whitespace-pre-wrap break-words select-text font-mono text-[12px]">${esc(m.install.error || 'Ohne Fehlertext.')}</div>
       <div class="path select-text break-all">Protokoll: ${esc(m.install.log || m.install_log || '')}</div></div>` : ''}
-    <div class="flex flex-col gap-1.5">${m.passes.filter(p => !p.optional).map(zeile).join('')}</div>
+    <div class="flex flex-col gap-1.5" id="modellZeilen">${modellZeilenHtml(m)}</div>
     ${m.passes.filter(p => p.optional).map(p => `<div class="row justify-between gap-4 pt-2 border-t border-line">
       <div class="min-w-0">
         <div class="text-[13px]">Zusatz: Bildbeschreibung (Qwen3.5-2B) · ${gb(p.size_mb)} · ${esc(p.licence)}</div>
@@ -649,16 +657,30 @@ function erneuereKarte() {
   if (k && modelle) { k.innerHTML = modelleKarteHtml(modelle); bindeModelle(); }
 }
 
+// Laufzeit, Pakete, Prüfen, Gewichte: "Schritt 2 von 4". Eine Summe zeigt die Anzeige nur, wo es eine
+// echte gibt (uv-Download, Gewichte); sonst läuft der Balken unbestimmt und der Zähler nennt, was
+// angekommen ist. Ein alter Server schickt nur step/label/done/total: auch das geht.
+const dauer = s => s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} min` : `${s} s`;
+const gbPaar = (a, b) => b >= 1000 ? `${(a / 1000).toFixed(1).replace('.', ',')} / ${gb(b)}` : `${Math.round(a)} / ${Math.round(b)} MB`;
+
 function fortschrittInstall(i) {
-  const zahl = i.unit === 'MB' && i.total
-    ? ` ${Math.round(i.done)}/${Math.round(i.total)} MB`
-    : i.unit === 'MB' ? ` ${gb(i.done)}` : '';
-  const pct = i.total ? Math.min(100, Math.round(100 * i.done / i.total)) : null;
+  const titel = i.title || {runtime:'Laufzeit', packages:'Pakete', check:'Prüfen', weights:'Gewichte'}[i.step] || '';
+  const schritt = i.n && i.of ? `Schritt ${i.n} von ${i.of}: ${titel}` : titel;
+  const mb = i.unit === 'MB';
+  const summe = mb && i.total;
+  const pct = summe ? Math.min(100, Math.round(100 * i.done / i.total)) : null;
+  const zahl = summe ? gbPaar(i.done, i.total) : mb && i.done > 0 ? `${gb(i.done)} geladen` : '';
+  const zeile = i.step === 'weights' && i.detail ? `Gewichte ${zahl} · ${i.detail}`
+    : `${i.label}${zahl ? ` · ${zahl}` : ''}${i.step === 'check' && i.step_seconds != null ? ` · ${i.step_seconds} s` : ''}`;
+  const gesamt = [i.plan_mb ? `Geplanter Download insgesamt rund ${gb(i.plan_mb)}` : '',
+    i.elapsed != null ? `seit ${dauer(i.elapsed)}` : ''].filter(Boolean).join(' · ');
   return `<div class="flex flex-col gap-2">
-    <div class="flex items-center justify-between gap-4"><div class="text-[13px]">${esc(i.label)}${zahl}</div>
-      <div class="path">${esc({runtime:'Laufzeit laden', packages:'Pakete installieren', weights:'Gewichte'}[i.step] || '')}</div></div>
+    <div class="flex items-center justify-between gap-4"><div class="text-[13px]">${esc(zeile)}</div>
+      <div class="path shrink-0">${esc(schritt)}</div></div>
     <div class="meter"><div class="h-1 bg-full ${pct === null ? 'w-full opacity-50' : ''}"
-         ${pct === null ? '' : `style="width:${pct}%"`}></div></div></div>`;
+         ${pct === null ? '' : `style="width:${pct}%"`}></div></div>
+    ${i.note ? `<div class="path">${esc(i.note)}</div>` : ''}
+    ${gesamt ? `<div class="path">${esc(gesamt)}</div>` : ''}</div>`;
 }
 
 function folgeInstallation() {
@@ -669,6 +691,10 @@ function folgeInstallation() {
     if (i.state === 'läuft') {
       const box = $('#modellFortschritt');
       if (box) box.innerHTML = fortschrittInstall(i);
+      if (modelle && $('#modellZeilen')) {                 // die Zeilen der Durchgänge: wartet, lädt, fertig
+        modelle.install = i;
+        $('#modellZeilen').innerHTML = modellZeilenHtml(modelle);
+      }
       return;
     }
     src.close(); installQuelle = null;
