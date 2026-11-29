@@ -1,0 +1,4 @@
+# pyiqa und insightface verlangen `opencv-python` (mit GUI-Bibliotheken), das auf
+# einem Rechner ohne Bildschirm an libGL scheitert. Diese Zeile schaltet die
+# Abhaengigkeit ab (die Markierung trifft nie zu); geladen wird die headless-Fassung.
+opencv-python ; sys_platform == "never"

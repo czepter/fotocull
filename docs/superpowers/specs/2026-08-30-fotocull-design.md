@@ -1,5 +1,12 @@
 # fotocull — Design
 
+> **Teilweise überholt (2026-11-28).** Bewertung und Auswahl über Claude (API, Abo,
+> Batch) und über FastVLM entfallen: fotocull arbeitet seitdem ganz lokal, nach Facet,
+> auf vorgerenderten JPEG/DNG-Sidecars. Maßgeblich für Stufen 1b bis 4, die
+> Arbeitsweisen und die Installation ist
+> [2026-11-28-lokale-modelle.md](2026-11-28-lokale-modelle.md). Dieser Entwurf bleibt
+> als Geschichte stehen; Index, Preview, Export und Oberfläche gelten weiter.
+
 Stand: 2026-08-30
 
 ## 1. Zweck

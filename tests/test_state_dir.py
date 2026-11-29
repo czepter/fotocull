@@ -138,7 +138,7 @@ def test_unter_shooting_wird_uebernommen(tmp_path, monkeypatch):
     con.execute("INSERT INTO decision (image_id, tier, source) VALUES (1, 'highlight', 'human')")
     con.execute("INSERT INTO cluster (id, representative) VALUES (7, 2)")
     con.executemany("INSERT INTO cluster_member (cluster_id, image_id) VALUES (7, ?)", [(1,), (2,)])
-    con.execute("INSERT INTO run (stage, backend, items) VALUES ('score', 'claude-cli', 2)")
+    con.execute("INSERT INTO run (stage, backend, items) VALUES ('score', 'lokal', 2)")
     con.commit()
     con.close()
     cache = db.cache_dir(unter)

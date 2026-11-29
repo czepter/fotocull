@@ -19,6 +19,8 @@ import sqlite3
 from pathlib import Path
 from typing import Callable
 
+from .pathutil import path_key
+
 STATE = Path.home() / ".fotocull"
 
 SCHEMA = """
@@ -33,6 +35,12 @@ CREATE TABLE IF NOT EXISTS image (
   width         INTEGER,
   height        INTEGER,
   orientation   INTEGER,
+  -- 'adobe-dng' (Preview aus dem DNG-Sidecar des Adobe DNG Converters) oder 'embedded'
+  -- (der eingebettete Preview des Raws, Rueckfall ohne Converter). NULL: aelterer Index.
+  preview_source TEXT,
+  -- Stand des Raws, als sein DNG-Sidecar entstand: aendert er sich, wird neu gewandelt.
+  raw_mtime     REAL,
+  raw_size      INTEGER,
   seen_at       TEXT
 );
 
@@ -45,6 +53,18 @@ CREATE TABLE IF NOT EXISTS technical (
   face_quality  REAL,
   phash         TEXT,
   verdict       TEXT
+);
+
+-- Stand der DNG-Sidecars je Raw (dng.py): was gewandelt ist, und was scheiterte, damit ein
+-- Scan nicht jedes Mal von neuem versucht. Aendert sich Groesse, Zeit oder der Stand des
+-- Converters (fingerprint), gilt der Eintrag nicht mehr.
+CREATE TABLE IF NOT EXISTS dng_state (
+  rel_path    TEXT PRIMARY KEY,
+  raw_size    INTEGER,
+  raw_mtime   REAL,
+  fingerprint TEXT,
+  state       TEXT,              -- 'ok' | 'failed'
+  note        TEXT
 );
 
 CREATE TABLE IF NOT EXISTS cluster (
@@ -70,7 +90,10 @@ CREATE TABLE IF NOT EXISTS score (
   tags          TEXT,
   -- Kinder oder Jugendliche im Bild. NULL = das Modell hat nichts gesagt.
   minors        INTEGER,
-  scored_at     TEXT
+  scored_at     TEXT,
+  -- Woraus die Bewertung entstand (Gesichts- und Vektormessung): aendert sie sich, ist
+  -- die Bewertung veraltet (score.pending).
+  basis         TEXT
 );
 
 CREATE TABLE IF NOT EXISTS decision (
@@ -100,6 +123,49 @@ CREATE TABLE IF NOT EXISTS run (
   ended_at      TEXT
 );
 
+-- Stufe 1b: Messung mit lokalen Modellen (Design 2026-11-28, Abschnitt 4).
+CREATE TABLE IF NOT EXISTS measure (
+  image_id          INTEGER PRIMARY KEY REFERENCES image(id),
+  -- faces
+  faces             INTEGER,   -- Anzahl, InsightFace. 0 ist ein Messwert, kein Fehlen
+  face_ratio        REAL,      -- Flaeche des groessten Gesichts / Bildflaeche
+  eyes_closed       INTEGER,   -- Gesichter mit geschlossenen Augen (EAR)
+  main_eyes_closed  INTEGER,   -- 1: beim groessten Gesicht sind die Augen zu
+  min_age           INTEGER,   -- Alter des juengsten erkannten Gesichts (genderage)
+  eye_sharpness     REAL,      -- Laplacian auf den Augen des groessten Gesichts
+  -- face_iqa
+  face_iqa          REAL,      -- 0..1
+  -- saliency
+  subject_sharpness REAL,      -- Laplacian-Varianz innerhalb der Motivmaske
+  subject_ratio     REAL,      -- Anteil der Maske am Bild
+  -- aesthetic / quality / composition
+  aesthetic         REAL,      -- 1..10 (AVA)
+  quality           REAL,      -- 1..5
+  composition       REAL,      -- SAMP-Net, roh 1..5
+  -- vlm_tags (optional): JSON-Liste der Tags, Rolle, Minderjaehrige
+  vlm_tags          TEXT,
+  vlm_role          TEXT,
+  vlm_minors        INTEGER,
+  -- ohne Modell
+  dynamic_range     REAL,      -- 0..1
+  contrast          REAL,      -- 0..1
+  -- welcher Durchgang gelaufen ist: JSON-Objekt Name -> Modellkennung
+  passes            TEXT,
+  -- Wertung der Arbeitsweise (wertung.py), 0..1, im Shooting gerankt
+  score             REAL,
+  score_genre       TEXT,
+  -- Motiv unscharf (Fokus daneben), abgeleitet in wertung.py, nie gemessen:
+  -- focus_signal ist die Kennzahl, focus_miss 1/0 ihr Urteil (NULL: nicht beurteilbar)
+  focus_signal      REAL,
+  focus_miss        INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS embedding (
+  image_id  INTEGER PRIMARY KEY REFERENCES image(id),
+  model     TEXT,
+  vector    BLOB               -- float16, L2-normiert
+);
+
 CREATE INDEX IF NOT EXISTS image_phase ON image(phase);
 CREATE INDEX IF NOT EXISTS image_captured ON image(captured_at);
 CREATE INDEX IF NOT EXISTS cluster_member_image ON cluster_member(image_id);
@@ -107,8 +173,9 @@ CREATE INDEX IF NOT EXISTS cluster_member_image ON cluster_member(image_id);
 
 
 def shoot_id(shoot: Path) -> str:
-    """Hash des absoluten Shooting-Pfads, benennt das Zustandsverzeichnis."""
-    return hashlib.sha1(str(shoot.resolve()).encode("utf-8")).hexdigest()[:16]
+    """Hash des absoluten Shooting-Pfads, benennt das Zustandsverzeichnis (unter Windows ohne
+    Beachtung der Schreibweise: ``C:\\Fotos`` und ``c:\\fotos`` sind derselbe Ordner)."""
+    return hashlib.sha1(path_key(shoot).encode("utf-8")).hexdigest()[:16]
 
 
 def state_dir(shoot: Path) -> Path:
@@ -242,7 +309,7 @@ def adopt(shoot: Path, quelle: str) -> str:
 
 
 BILD_SPALTEN = ("filename", "phase", "captured_at", "camera_serial",
-                "preview_sha1", "width", "height", "orientation", "seen_at")
+                "preview_sha1", "width", "height", "orientation", "preview_source", "raw_mtime", "raw_size", "seen_at")
 
 
 def merge(ziel: Path, quelle: Path,
@@ -272,7 +339,7 @@ def merge(ziel: Path, quelle: Path,
         setzen = ", ".join(f"{c}=excluded.{c}" for c in BILD_SPALTEN)
         for r in src.execute("SELECT * FROM image ORDER BY id"):
             rel = f"{prefix}/{r['rel_path']}"
-            werte = [rel] + [r[c] for c in BILD_SPALTEN]
+            werte = [rel] + [r[c] if c in r.keys() else None for c in BILD_SPALTEN]
             werte[1 + BILD_SPALTEN.index("phase")] = (
                 phase_of(rel) if phase_of else prefix.split("/")[0])
             con.execute(
@@ -281,8 +348,10 @@ def merge(ziel: Path, quelle: Path,
             karte[r["id"]] = con.execute(
                 "SELECT id FROM image WHERE rel_path = ?", (rel,)).fetchone()[0]
 
-        for tabelle in ("technical", "score", "decision"):
+        for tabelle in ("technical", "score", "decision", "measure", "embedding"):
             namen = [c["name"] for c in src.execute(f"PRAGMA table_info({tabelle})")]
+            if not namen:                    # Quelle aelter als diese Tabelle
+                continue
             felder = ", ".join(namen)
             platz = ", ".join("?" * len(namen))
             for r in src.execute(f"SELECT * FROM {tabelle}"):
@@ -374,10 +443,13 @@ def connect(shoot: Path, create: bool = True) -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA foreign_keys=ON")
-    if create:
-        con.executescript(SCHEMA)
-        _migrate(con)
-        con.commit()
+    # Auch ein vorhandener Index (create=False) bekommt neue Tabellen und
+    # Spalten: sonst scheitert `measure` oder `score` an einem Shooting, das vor
+    # der Messung eingelesen wurde, mit "no such table". Ein fehlender Index
+    # wurde oben schon abgewiesen, hier entsteht also kein neuer Zustand.
+    con.executescript(SCHEMA)
+    _migrate(con)
+    con.commit()
     return con
 
 
@@ -386,12 +458,25 @@ def _migrate(con: sqlite3.Connection) -> None:
     have = {r["name"] for r in con.execute("PRAGMA table_info(image)")}
     if "orientation" not in have:
         con.execute("ALTER TABLE image ADD COLUMN orientation INTEGER")
+    for col, typ in (("preview_source", "TEXT"), ("raw_mtime", "REAL"), ("raw_size", "INTEGER")):
+        if col not in have:
+            con.execute(f"ALTER TABLE image ADD COLUMN {col} {typ}")
     have = {r["name"] for r in con.execute("PRAGMA table_info(cluster_member)")}
     if "pick_rank" not in have:
         # Leer heisst: fuer diese Serie hat die Vorauswahl nie gelaufen. Die
         # naechsten Stufen nehmen dann den Repraesentanten, wie vorher.
         con.execute("ALTER TABLE cluster_member ADD COLUMN pick_rank INTEGER")
+    have = {r["name"] for r in con.execute("PRAGMA table_info(measure)")}
+    for col, typ in (("main_eyes_closed", "INTEGER"), ("min_age", "INTEGER"),
+                     ("score", "REAL"), ("score_genre", "TEXT"),
+                     ("vlm_tags", "TEXT"), ("vlm_role", "TEXT"), ("vlm_minors", "INTEGER"),
+                     ("focus_signal", "REAL"), ("focus_miss", "INTEGER")):
+        if have and col not in have:
+            # Indizes aus der ersten Fassung der Messung: leer, bis Stufe 1b neu laeuft.
+            con.execute(f"ALTER TABLE measure ADD COLUMN {col} {typ}")
     have = {r["name"] for r in con.execute("PRAGMA table_info(score)")}
+    if have and "basis" not in have:
+        con.execute("ALTER TABLE score ADD COLUMN basis TEXT")
     if have and "role" not in have:
         # Bleibt leer, bis das Shooting neu bewertet wird - Stufe 4 liest ein
         # fehlendes Feld als 'anchor' und waehlt dann wie vor der Rollenachse.

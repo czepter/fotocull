@@ -1,0 +1,180 @@
+# Baut die Pakete von fotocull (Windows x64 und macOS Apple Silicon) und prueft sie.
+# Von Hand (workflow_dispatch), mit einem Tag v* oder bei einem Push, der Paket oder Quellen
+# beruehrt. Nichts wird veroeffentlicht oder ausgerollt, die Ergebnisse haengen als Artefakte
+# am Lauf. Nicht signiert und nicht notarisiert (siehe packaging/build-dmg.sh).
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: ["**"]
+    paths:
+      - "packaging/**"
+      - ".github/workflows/build.yml"
+      - "fotocull/**"
+      - "pyproject.toml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Apple Silicon
+            runner: macos-15          # arm64
+            os: macos
+            arch: arm64
+            extras: "faces,desktop"
+          - name: Windows x64
+            runner: windows-2025
+            os: windows
+            arch: x64
+            extras: "desktop"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          # arm64 nur fuer den Apple-Silicon-Lauf; Windows ist x64.
+          architecture: ${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      # app.css ist gebaut und eingecheckt; die Pruefung der Bauskripte vergleicht
+      # Aenderungszeiten, die nach einem Checkout nichts aussagen. Neu bauen.
+      - name: CSS bauen
+        run: |
+          npm ci
+          npm run css
+
+      - name: Python-Pakete
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[${{ matrix.extras }}]" certifi pyinstaller pytest httpx
+
+      - name: Python-Test der Plattformwahl
+        run: python -m pytest tests/test_plattformen.py -q
+
+      - name: macOS bauen
+        if: matrix.os == 'macos'
+        run: PYTHON="$(which python)" packaging/build-dmg.sh
+
+      - name: Windows bauen
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $env:PYTHON = (Get-Command python).Source
+          packaging\build-windows.ps1
+
+      # --- Rauchtests des gebauten Pakets -------------------------------------------------
+
+      - name: Windows, Inhalt des zip
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem packaging\dist\*.zip | Select-Object -First 1
+          Write-Host "zip: $($zip.FullName) ($([math]::Round($zip.Length / 1MB)) MB)"
+          $dest = Join-Path $env:RUNNER_TEMP "entpackt"
+          Expand-Archive -Path $zip.FullName -DestinationPath $dest
+          foreach ($f in "fotocull.exe", "fotocull-cli.exe", "LIESMICH-Windows.txt") {
+            if (-not (Test-Path (Join-Path $dest "fotocull\$f"))) { throw "$f fehlt im zip" }
+          }
+          Get-ChildItem (Join-Path $dest "fotocull") | Select-Object Name, Length | Format-Table
+          "FOTOCULL_ENTPACKT=$dest\fotocull" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Windows, fotocull-cli.exe (Hilfe, MCP, scan, status)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: python packaging/smoke_mcp.py "$env:FOTOCULL_ENTPACKT\fotocull-cli.exe"
+
+      - name: Windows, Fenster (fotocull.exe startet und liefert die Oberflaeche)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $env:USERPROFILE = Join-Path $env:RUNNER_TEMP "gui-home"
+          New-Item -ItemType Directory -Force $env:USERPROFILE | Out-Null
+          $p = Start-Process "$env:FOTOCULL_ENTPACKT\fotocull.exe" -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 40 -and -not $ok; $i++) {
+            Start-Sleep -Seconds 1
+            if ($p.HasExited) { throw "fotocull.exe endete nach $i s mit Code $($p.ExitCode)" }
+            try { $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8420/ -TimeoutSec 3; $ok = ($r.StatusCode -eq 200) } catch { }
+          }
+          if (-not $ok) { throw "Die Oberflaeche antwortet nicht auf Port 8420" }
+          Write-Host "Oberflaeche antwortet; Prozess $($p.Id), Hauptfenster: '$($p.MainWindowTitle)'"
+          Start-Sleep -Seconds 5
+          $p.Refresh()
+          Write-Host "Fenstertitel nach 5 s: '$($p.MainWindowTitle)', beendet: $($p.HasExited)"
+          if ($p.HasExited) { throw "fotocull.exe ist nach dem Start abgestuerzt (Code $($p.ExitCode))" }
+          Stop-Process -Id $p.Id -Force
+
+      - name: Windows, Laufzeit (uv laden, venv, CUDA-Erkennung, Aufloesung)
+        if: matrix.os == 'windows'
+        run: python packaging/smoke_runtime.py
+
+      - name: macOS, fotocull mcp (Hilfe, MCP, scan, status)
+        if: matrix.os == 'macos'
+        run: python packaging/smoke_mcp.py packaging/dist/fotocull.app/Contents/MacOS/fotocull
+
+      # Der Fehler, der hier nachgestellt wird: das Python des Baurechners zeigt mit seinem OpenSSL auf einen
+      # Ordner, den es auf dem Mac des Benutzers nicht gibt, und jeder HTTPS-Download der Installation
+      # scheitert an den Zertifikaten. Das gebaute Programm laedt hier wirklich (uv von GitHub mit Pruefsumme,
+      # Python und certifi durch uv, eine Adresse aus dem venv), einmal mit den Standardorten des Runners und
+      # einmal mit SSL_CERT_FILE/SSL_CERT_DIR auf nichts. Eigenes Heimatverzeichnis, nie ein echtes.
+      - name: macOS, Zertifikate (fotocull diag, Standardorte)
+        if: matrix.os == 'macos'
+        shell: bash
+        run: |
+          BIN="$PWD/packaging/dist/fotocull.app/Contents/MacOS/fotocull"
+          export HOME="$RUNNER_TEMP/diag-home-std"; mkdir -p "$HOME"
+          "$BIN" diag | tee "$RUNNER_TEMP/diag.txt"
+          grep -q '^certifi_cafile: /' "$RUNNER_TEMP/diag.txt" || { echo "::error::certifi fehlt im Bundle"; exit 1; }
+          echo "--- Gegenprobe: Standardkontext von Python ohne certifi, Standardorte des Runners"
+          "$BIN" diag --ohne-certifi --https https://github.com/ | grep '^https' || true
+
+      - name: macOS, Download aus dem gebauten Programm ohne Systemzertifikate
+        if: matrix.os == 'macos'
+        shell: bash
+        run: |
+          BIN="$PWD/packaging/dist/fotocull.app/Contents/MacOS/fotocull"
+          export HOME="$RUNNER_TEMP/diag-home-hidden"; mkdir -p "$HOME"
+          : > "$RUNNER_TEMP/leer.pem"; mkdir -p "$RUNNER_TEMP/leer-dir"
+          export SSL_CERT_FILE="$RUNNER_TEMP/leer.pem" SSL_CERT_DIR="$RUNNER_TEMP/leer-dir"
+          echo "--- Gegenprobe: ohne certifi muss es scheitern, sonst versteckt die Simulation nichts"
+          if "$BIN" diag --ohne-certifi --https https://github.com/; then
+            echo "::warning::Die Gegenprobe gelang trotz versteckter Zertifikate; die Simulation ist wirkungslos"
+          fi
+          echo "--- mit certifi: uv laden, venv, certifi installieren, HTTPS aus dem venv, zwei Adressen"
+          "$BIN" diag --uv --venv --https https://huggingface.co/ --https https://github.com/ | tee "$RUNNER_TEMP/diag-hidden.txt"
+          grep -q '^uv_download: ok' "$RUNNER_TEMP/diag-hidden.txt"
+          grep -q '^venv_https: ok' "$RUNNER_TEMP/diag-hidden.txt"
+
+      - name: Windows, Zertifikate und Download aus dem gebauten Programm
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $env:USERPROFILE = Join-Path $env:RUNNER_TEMP "diag-home"
+          New-Item -ItemType Directory -Force $env:USERPROFILE | Out-Null
+          & "$env:FOTOCULL_ENTPACKT\fotocull-cli.exe" diag --uv --venv --https https://huggingface.co/ --https https://github.com/
+          if ($LASTEXITCODE -ne 0) { throw "fotocull diag meldet Fehler (Code $LASTEXITCODE)" }
+
+      - name: Artefakt
+        uses: actions/upload-artifact@v7
+        with:
+          name: fotocull-${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            packaging/dist/*.dmg
+            packaging/dist/*.zip
+          if-no-files-found: error
+          retention-days: 14

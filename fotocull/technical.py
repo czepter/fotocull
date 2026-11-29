@@ -141,9 +141,10 @@ def verdict_of(sharp: float, exposure: float, clipping: float,
         return "dark"
     if clipping > t["clipping_max"]:
         return "dark"
-    if faces.count == 0:
+    # In der Landschaft ist ein fehlendes Gesicht kein Hinweis.
+    if faces.count == 0 and (cfg.get("shoot") or {}).get("genre") != "landschaft":
         return "noface"
-    if faces.quality is not None and faces.quality < t["face_quality_eyes"]:
+    if faces.count and faces.quality is not None and faces.quality < t["face_quality_eyes"]:
         return "eyes"
     return "ok"
 

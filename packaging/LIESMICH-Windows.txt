@@ -1,0 +1,46 @@
+﻿fotocull für Windows (Windows 10 und 11, 64 Bit)
+==============================================
+
+1. Starten
+----------
+- Das zip erst ganz entpacken (Rechtsklick > "Alle extrahieren"), zum Beispiel nach
+  C:\fotocull. Nicht aus dem zip heraus starten.
+- fotocull.exe doppelklicken: die Oberfläche öffnet sich als Fenster. Ein Shooting-Ordner,
+  auf fotocull.exe gezogen, öffnet das Fenster mit diesem Shooting.
+- Fehlt dem Rechner die WebView2-Laufzeit von Microsoft (in Windows 11 und im aktuellen Edge
+  enthalten), öffnet fotocull die Oberfläche stattdessen im Browser, unter
+  http://127.0.0.1:8420/ . Beenden: Knopf "Beenden" oben rechts.
+- fotocull-cli.exe ist dasselbe Programm für die Eingabeaufforderung und für MCP-Clients:
+      fotocull-cli.exe --help
+      fotocull-cli.exe status C:\Fotos\Hochzeit
+      fotocull-cli.exe mcp
+  MCP-Konfiguration: {"mcpServers": {"fotocull": {"command": "C:\\fotocull\\fotocull-cli.exe",
+  "args": ["mcp"]}}}
+
+2. Die Warnung von SmartScreen
+------------------------------
+Die Programme sind nicht signiert. Beim ersten Start zeigt Windows "Der Computer wurde durch
+Windows geschützt". Klicke auf "Weitere Informationen" und dann auf "Trotzdem ausführen".
+Wenn du das zip heruntergeladen hast, hilft es, vor dem Entpacken im Rechtsklick-Menü
+"Eigenschaften" den Haken bei "Zulassen" zu setzen: dann fragt Windows nicht für jede Datei.
+
+3. Adobe DNG Converter und die Modelle
+--------------------------------------
+Adobe DNG Converter (kostenlos, macht aus jedem Raw ein kleines Arbeitsbild mit Adobes
+Farben): Er gehört in den Standardordner
+      C:\Program Files\Adobe\Adobe DNG Converter\
+Download: Einstellungen > Lokale Modelle > "Download-Seite öffnen" (oder
+https://helpx.adobe.com/photoshop/using/adobe-dng-converter.html). Den Installer mit den
+Standardvorgaben ausführen. Liegt der Converter woanders, trage den Pfad der .exe im
+Abschnitt [dng] der Einstellungen ein (converter = "..."). Ohne ihn nimmt fotocull die
+eingebetteten Vorschauen der Raws.
+
+Die lokalen Modelle (Schärfe, Ästhetik, Motiv, Gesichter, Suche) installierst du in der App:
+Einstellungen > Lokale Modelle > "Installieren". Das lädt rund 3 GB Pakete und die Gewichte
+nach C:\Users\<Name>\.fotocull (Internet und freier Platz nötig; die Prüfsumme jedes
+Downloads wird kontrolliert). Mit einer NVIDIA-Grafikkarte und Treiber ab Version 580 rechnen
+die Modelle auf der Karte, sonst auf dem Prozessor.
+
+Lange Pfade (mehr als 260 Zeichen, zum Beispiel auf einem NAS) funktionieren nur, wenn Windows
+sie erlaubt: Registrierung HKLM\SYSTEM\CurrentControlSet\Control\FileSystem,
+LongPathsEnabled = 1.
