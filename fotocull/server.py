@@ -15,6 +15,7 @@ import queue
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -28,8 +29,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (cluster, config, dng, db, export, index, installer, lock, measure, runtime,
-               score, select, shortlist, technical, wertung)
+from . import (__version__, cluster, config, dng, db, export, index, installer, installlog, lock,
+               measure, netz, runtime, score, select, shortlist, technical, wertung)
 from .measure import weights
 from . import plattform
 from .pathutil import canonical, path_key, replace_file, same_path
@@ -1451,7 +1452,9 @@ class Install:
     def payload(self) -> dict:
         return {"state": self.state, "step": self.step, "label": self.label,
                 "done": round(self.done, 1), "total": self.total, "unit": self.unit,
-                "passes": self.passes, "result": self.result, "error": self.error}
+                "passes": self.passes, "result": self.result, "error": self.error,
+                # Das Protokoll dieses Laufs: die Oberflaeche nennt den Pfad beim Fehler.
+                "log": str(installlog.path())}
 
     def emit(self) -> None:
         for listener in list(self.listeners):
@@ -1469,17 +1472,42 @@ class Install:
             self.emit()
 
 
+def _install_info() -> dict:
+    """Was ins Protokoll gehoert, bevor etwas schiefgeht: System, Python, Zertifikate, uv."""
+    info = netz.diagnose()
+    return {"fotocull": __version__, "system": f"{platform.system()} {platform.release()} {platform.machine()}",
+            "python": f"{sys.version.split()[0]}, frozen={bool(getattr(sys, 'frozen', False))}",
+            "uv": f"{runtime.UV_VERSION}, Ziel {runtime.uv_target()}",
+            "zertifikate": info["certifi_cafile"] or "(certifi fehlt, Systemzertifikate)",
+            "ssl_standard": f"{info['openssl_cafile']} (da: {info['openssl_cafile_exists']})",
+            "runtime": runtime.state()["state"]}
+
+
 def _install_thread(inst: Install, cfg: dict) -> None:
+    """Jeder Ausgang landet im Zustand (``fertig``, ``abgebrochen``, ``fehler``) und im Protokoll:
+    auch ein Fehler, den niemand erwartet hat, darf die Oberflaeche nicht auf "laeuft" stehen lassen."""
     try:
-        inst.result = installer.run(inst.passes, cfg, inst.progress, inst.cancel)
+        installlog.start(inst.passes, _install_info())
+    except Exception:                           # noqa: BLE001 - das Protokoll darf nichts kippen
+        pass
+
+    def progress(ev: dict) -> None:
+        installlog.step(ev)
+        inst.progress(ev)
+
+    try:
+        inst.result = installer.run(inst.passes, cfg, progress, inst.cancel)
         inst.state = "fertig"
     except runtime.Cancelled:
         inst.state = "abgebrochen"
     except (runtime.InstallError, measure.Busy, ValueError) as exc:
-        inst.state, inst.error = "fehler", str(exc)
-    except Exception as exc:                    # noqa: BLE001 - landet in der UI
+        inst.state, inst.error = "fehler", str(exc) or type(exc).__name__
+        installlog.error(exc)
+    except BaseException as exc:                # noqa: BLE001 - landet in der UI
         inst.state, inst.error = "fehler", f"{type(exc).__name__}: {exc}"
+        installlog.error(exc)
     finally:
+        installlog.finish(inst.state + (f": {inst.error}" if inst.error else ""))
         inst.emit()
 
 
@@ -1531,6 +1559,7 @@ def api_models() -> dict:
                     (cfg.get("dng") or {}).get("converter")),
                 "url": dng.DOWNLOAD_PAGE},
         "install": inst.payload() if inst else None,
+        "install_log": str(installlog.path()) if installlog.path().is_file() else None,
         "installed": measure.mode() != "missing" and all(r["cached"] for r in rows),
     }
 
@@ -1553,23 +1582,35 @@ def api_models_vlm(body: VlmBody) -> dict:
 
 @app.post("/api/models/install")
 def api_models_install(body: InstallBody) -> dict:
+    def refuse(code: int, text: str) -> HTTPException:
+        installlog.write(f"Installation abgelehnt ({code}): {text}")
+        return HTTPException(code, text)
+
     if not body.accept_licence:
-        raise HTTPException(400, "Der Lizenzhinweis muss bestätigt werden.")
-    cfg = config.load()
+        raise refuse(400, "Der Lizenzhinweis muss bestätigt werden.")
     try:
+        cfg = config.load()
         installer.pass_names(body.passes)
     except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+        raise refuse(400, str(exc)) from exc
+    except Exception as exc:                    # noqa: BLE001 - als Text zur Oberflaeche, nicht als nackte 500
+        installlog.error(exc)
+        raise HTTPException(500, f"Die Installation konnte nicht vorbereitet werden: {type(exc).__name__}: {exc}") from exc
     if cfg.get("offline"):
-        raise HTTPException(400, "--offline ist gesetzt: Die Installation braucht das Netz.")
-    if runtime.install_block() and (runtime.intel_mac() or installer.plan(cfg, body.passes)["needs_runtime"]):
-        raise HTTPException(400, runtime.install_block())       # vorab, nicht als Fehler von uv
+        raise refuse(400, "--offline ist gesetzt: Die Installation braucht das Netz.")
+    try:
+        blocked = runtime.install_block() and (runtime.intel_mac() or installer.plan(cfg, body.passes)["needs_runtime"])
+    except Exception as exc:                    # noqa: BLE001
+        installlog.error(exc)
+        raise HTTPException(500, f"Die Installation konnte nicht vorbereitet werden: {type(exc).__name__}: {exc}") from exc
+    if blocked:
+        raise refuse(400, runtime.install_block())       # vorab, nicht als Fehler von uv
     with state.lock:
         old = _install_state()
         if old and old.state == "läuft":
-            raise HTTPException(409, "Es läuft schon eine Installation.")
+            raise refuse(409, "Es läuft schon eine Installation.")
         if measure.busy():
-            raise HTTPException(409, "Es läuft gerade eine Messung. Erst warten, bis sie fertig ist.")
+            raise refuse(409, "Es läuft gerade eine Messung. Erst warten, bis sie fertig ist.")
         inst = state.install = Install(body.passes)
     threading.Thread(target=_install_thread, args=(inst, cfg), daemon=True).start()
     return inst.payload()

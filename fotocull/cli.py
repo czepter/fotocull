@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import platform
 import sys
 from pathlib import Path
 
-from . import plattform
+from . import installlog, netz, plattform
 from . import cluster, config, db, export, index, lock, measure, runtime, score, select, server, technical
 
 
@@ -199,6 +200,92 @@ def cmd_mcp(args) -> int:
     return mcpserver.main(offline=getattr(args, "offline", False))
 
 
+def cmd_diag(args) -> int:
+    """Zustand dieser Installation als Text, fuer Fehlersuche (versteckter Unterbefehl). Mit ``--uv``
+    laedt es das geprueft eingetragene uv (echter HTTPS-Download), mit ``--https URL`` ruft es eine
+    Adresse ab: beides mit den Zertifikaten der App, wie die Installation."""
+    import urllib.request
+
+    def line(key: str, value) -> None:
+        print(f"{key}: {value}")
+
+    line("fotocull", __import__("fotocull").__version__)
+    line("system", f"{platform.system()} {platform.release()} {platform.machine()}")
+    line("macOS", platform.mac_ver()[0] or "-")
+    line("python", f"{sys.version.split()[0]} ({sys.executable})")
+    line("frozen", bool(getattr(sys, "frozen", False)))
+    for key, value in netz.diagnose().items():
+        line(key if key != "openssl" else "openssl_version", value)
+    line("uv_target", runtime.uv_target())
+    line("uv_version", runtime.UV_VERSION)
+    line("uv_vorhanden", runtime.find_uv())
+    line("laufzeit", runtime.state())
+    line("laufzeit_ordner", runtime.runtime_dir())
+    line("install_block", runtime.install_block() or "-")
+    line("install_log", installlog.path())
+    log = installlog.path()
+    if log.is_file():
+        tail = log.read_text("utf-8", errors="replace").splitlines()[-15:]
+        line("install_log_ende", "\n  " + "\n  ".join(tail))
+    code = 0
+    if args.uv:
+        import threading
+
+        try:
+            uv = runtime.ensure_uv(lambda e: None, threading.Event())
+            import subprocess
+
+            out = subprocess.run([str(uv), "--version"], capture_output=True, text=True, timeout=60)
+            line("uv_download", f"ok, {out.stdout.strip()} ({uv})")
+        except Exception as exc:                        # noqa: BLE001
+            line("uv_download", f"FEHLER {type(exc).__name__}: {exc}")
+            code = 1
+    if args.venv:
+        code = max(code, _diag_venv(line))
+    for url in args.https or []:
+        try:
+            import ssl
+
+            # --ohne-certifi: der Standardkontext von Python, wie die App vor netz.py (Gegenprobe)
+            context = ssl.create_default_context() if args.ohne_certifi else netz.ssl_context()
+            req = urllib.request.Request(url, headers={"User-Agent": "fotocull-diag"})
+            with urllib.request.urlopen(req, timeout=30, context=context) as resp:
+                line(f"https {url}", f"ok, Status {resp.status}")
+        except Exception as exc:                        # noqa: BLE001
+            line(f"https {url}", f"FEHLER {type(exc).__name__}: {exc}")
+            code = 1
+    return code
+
+
+def _diag_venv(line) -> int:
+    """Baut ein venv mit dem von uv geholten Python, installiert certifi und ruft aus diesem venv eine
+    HTTPS-Adresse ab: die Umgebungen von uv und Worker wie in der Installation, ohne die 3 GB Pakete."""
+    import subprocess
+    import threading
+
+    try:
+        uv = runtime.ensure_uv(lambda e: None, threading.Event())
+        env = runtime._uv_env()
+        line("uv_SSL_CERT_FILE", env.get("SSL_CERT_FILE"))
+        cancel = threading.Event()
+        runtime._run([str(uv), "venv", str(runtime.runtime_dir() / "venv"), "--python", runtime.PYTHON,
+                      "--color", "never"], env, lambda e: None, cancel, "uv venv", timeout=600)
+        py = runtime.venv_python()
+        runtime._run([str(uv), "pip", "install", "--no-build", "--python", str(py), "--color", "never",
+                      "certifi"], env, lambda e: None, cancel, "uv pip install", timeout=600)
+        wenv = runtime.worker_env()
+        line("worker_SSL_CERT_FILE", wenv.get("SSL_CERT_FILE"))
+        probe = subprocess.run(
+            [str(py), "-c", "import urllib.request; print(urllib.request.urlopen('https://huggingface.co/', "
+                            "timeout=30).status)"], env=wenv, capture_output=True, text=True, timeout=120)
+        ok = probe.returncode == 0 and probe.stdout.strip() == "200"
+        line("venv_https", f"ok, Status {probe.stdout.strip()}" if ok else f"FEHLER {probe.stderr.strip()[-400:]}")
+        return 0 if ok else 1
+    except Exception as exc:                        # noqa: BLE001
+        line("venv", f"FEHLER {type(exc).__name__}: {exc}")
+        return 1
+
+
 def cmd_relink(args) -> int:
     """Verschobenes Shooting wieder mit seinem Zustand verbinden."""
     if args.von:
@@ -312,6 +399,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dry-run", action="store_true", default=True)
     p.add_argument("--write", dest="dry_run", action="store_false",
                    help="wirklich schreiben, sonst Probelauf")
+
+    p = sub.add_parser("diag", help=argparse.SUPPRESS)       # versteckt: Fehlersuche
+    p.add_argument("--uv", action="store_true", help="das eingetragene uv wirklich laden (HTTPS)")
+    p.add_argument("--venv", action="store_true", help="venv mit uv bauen, certifi hinein, HTTPS aus dem venv")
+    p.add_argument("--https", action="append", metavar="URL", help="eine Adresse mit den App-Zertifikaten abrufen")
+    p.add_argument("--ohne-certifi", action="store_true", help="--https mit dem Standardkontext von Python (Gegenprobe)")
+    p.set_defaults(func=cmd_diag)
 
     add("status", cmd_status, "Was ist gelaufen, was kostete es")
 

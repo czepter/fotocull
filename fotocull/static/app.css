@@ -77,6 +77,7 @@
 .ml-1\.5{margin-left:0.375rem;}
 .ml-2{margin-left:0.5rem;}
 .ml-auto{margin-left:auto;}
+.ms{margin-inline-start:1rem;}
 .mt-0\.5{margin-top:0.125rem;}
 .mt-1\.5{margin-top:0.375rem;}
 .mt-2{margin-top:0.5rem;}
@@ -145,6 +146,7 @@
 .table{display:table;}
 .-translate-x-1\/2{--un-translate-x:-50%;transform:translateX(var(--un-translate-x)) translateY(var(--un-translate-y)) translateZ(var(--un-translate-z)) rotate(var(--un-rotate)) rotateX(var(--un-rotate-x)) rotateY(var(--un-rotate-y)) rotateZ(var(--un-rotate-z)) skewX(var(--un-skew-x)) skewY(var(--un-skew-y)) scaleX(var(--un-scale-x)) scaleY(var(--un-scale-y)) scaleZ(var(--un-scale-z));}
 .cursor-pointer{cursor:pointer;}
+.select-text{-webkit-user-select:text;user-select:text;}
 .list-none{list-style-type:none;}
 .items-end{align-items:flex-end;}
 .items-center{align-items:center;}
@@ -173,6 +175,9 @@
 .overflow-x-auto{overflow-x:auto;}
 .truncate{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .whitespace-nowrap{white-space:nowrap;}
+.whitespace-pre-wrap{white-space:pre-wrap;}
+.break-words{overflow-wrap:break-word;}
+.break-all{word-break:break-all;}
 .border{border-width:1px;}
 .border-b{border-bottom-width:1px;}
 .border-l{border-left-width:1px;}
@@ -232,6 +237,7 @@
 .text-right{text-align:right;}
 .align-middle{vertical-align:middle;}
 .text-\[11px\]{font-size:11px;}
+.text-\[12px\]{font-size:12px;}
 .text-\[13px\]{font-size:13px;}
 .text-\[15px\]{font-size:15px;}
 .text-\[17px\]{font-size:17px;}

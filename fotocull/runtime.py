@@ -24,12 +24,13 @@ import re
 import tarfile
 import threading
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Callable
 
-from . import __version__, db
+from . import __version__, db, installlog, netz
 from .pathutil import replace_file
 
 # uv: fest eingetragene Fassung. Die Pruefsummen stammen von der Release-Seite
@@ -269,7 +270,9 @@ def state() -> dict:
                 # Warum es nicht CUDA ist, wenn die Erkennung scheiterte; sonst ""
                 "torch_backend_note": marker.get("torch_backend_note") or ""}
     d = runtime_dir()
-    return {"state": "incomplete" if d.exists() and any(d.iterdir()) else "none"}
+    # Das Protokoll allein ist kein Rest einer Installation.
+    return {"state": "incomplete" if d.exists() and any(p.name != installlog.NAME for p in d.iterdir())
+            else "none"}
 
 
 def usable() -> bool:
@@ -336,6 +339,11 @@ def worker_env(extra: dict | None = None) -> dict:
     env["PYTHONNOUSERSITE"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONUTF8"] = "1"                  # JSON-Zeilen mit Umlauten, auch unter Windows (cp1252)
+    # Downloads der Modelle (torch.hub, facexlib, urllib): die Zertifikate von certifi im venv,
+    # sofern dort welche liegen und der Benutzer nichts gesetzt hat.
+    bundle = netz.venv_cafile(runtime_dir() / "venv")
+    if bundle:
+        netz.with_ca_env(env, bundle)
     env.update(extra or {})
     return env
 
@@ -351,7 +359,9 @@ def _uv_env() -> dict:
         "UV_PYTHON_PREFERENCE": "only-managed",  # ein eigenes Python, nicht das des Systems
         "UV_NO_PROGRESS": "1", "NO_COLOR": "1",
     })
-    return env
+    # uv bringt eigene Wurzelzertifikate mit; SSL_CERT_FILE kommt dazu, damit auch ein Rechner
+    # hinter einem Proxy mit eigenem Zertifikat oder ohne Systemzertifikate durchkommt.
+    return netz.with_ca_env(env)
 
 
 # --------------------------------------------------------------- Download
@@ -364,7 +374,17 @@ def _download(url: str, dest: Path, sha256: str, progress: Progress, cancel: thr
     digest = hashlib.sha256()
     try:
         req = urllib.request.Request(url, headers={"User-Agent": f"fotocull/{__version__}"})
-        with urllib.request.urlopen(req, timeout=60) as resp, tmp.open("wb") as out:
+        installlog.write(f"Download: {url}")
+        try:
+            resp_cm = urllib.request.urlopen(req, timeout=60, context=netz.ssl_context())
+        except urllib.error.HTTPError as exc:
+            raise InstallError(f"{label}: Der Server antwortet mit {exc.code} {exc.reason} ({url}).") from exc
+        except (urllib.error.URLError, OSError) as exc:
+            why = getattr(exc, "reason", exc)
+            hint = (" Die Zertifikate des Servers lassen sich nicht prüfen."
+                    if "CERTIFICATE_VERIFY_FAILED" in str(why) else "")
+            raise InstallError(f"{label}: Kein Download von {url} möglich ({type(why).__name__}: {why}).{hint}") from exc
+        with resp_cm as resp, tmp.open("wb") as out:
             total = int(resp.headers.get("Content-Length") or 0)
             got = 0
             while True:
@@ -529,6 +549,7 @@ def _run(cmd: list[str], env: dict, progress: Progress, cancel: threading.Event,
     Gibt die Ausgabe zurueck. Abbruch beendet den ganzen Prozessbaum. Ein Fehler
     (``InstallError``) traegt das Ende der Ausgabe in ``.tail``; ``timeout`` (Sekunden) beendet
     ein Kommando, das nicht fertig wird."""
+    installlog.write(f"Kommando ({label}): {' '.join(cmd)}")
     proc = track(subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   text=True, encoding="utf-8", errors="replace", bufsize=1,
                                   **group_kwargs()))
@@ -559,6 +580,7 @@ def _run(cmd: list[str], env: dict, progress: Progress, cancel: threading.Event,
                 reader.join(5)
                 err = InstallError(f"{label} hat nach {timeout:.0f} Sekunden nicht geantwortet.")
                 err.tail = "\n".join(lines[-12:])
+                installlog.write(f"{label}: Zeitgrenze erreicht. Ausgabe:\n" + "\n".join(lines[-80:]))
                 raise err
             done = (dir_mb(watch) - base) if watch else 0.0
             progress({"step": step, "label": current["label"], "done": max(0.0, done),
@@ -573,6 +595,7 @@ def _run(cmd: list[str], env: dict, progress: Progress, cancel: threading.Event,
         tail = "\n".join(lines[-12:])
         err = InstallError(f"{label} ist fehlgeschlagen (Code {proc.returncode}):\n{tail}")
         err.tail = tail
+        installlog.write(f"{label}: Code {proc.returncode}. Ausgabe:\n" + "\n".join(lines[-80:]))
         raise err
     return out
 
@@ -765,4 +788,16 @@ def _import_check(py: Path) -> tuple[str, str]:
 def remove() -> None:
     """Die Laufzeit samt Cache und Python loeschen. Die Gewichte liegen woanders
     (``models/``) und bleiben."""
-    shutil.rmtree(runtime_dir(), ignore_errors=True)
+    root = runtime_dir()
+    # Das Protokoll der Installation bleibt: wer neu installiert, will sehen, was vorher schiefging.
+    for child in list(root.iterdir()) if root.is_dir() else []:
+        if child.name == installlog.NAME:
+            continue
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child, ignore_errors=True)
+        else:
+            child.unlink(missing_ok=True)
+    try:
+        root.rmdir()                                   # nur, wenn es leer ist
+    except OSError:
+        pass

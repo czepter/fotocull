@@ -44,12 +44,12 @@ const api = async (path, opts={}, shoot = S.active) => {
   return res.status === 204 ? null : res.json();
 };
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const toast = (msg) => {
+const toast = (msg, ms = 3200) => {
   const el = document.createElement('div');
   el.className = 'fixed left-1/2 bottom-16 -translate-x-1/2 px-4 py-2.5 rounded '
                + 'border border-line2 bg-surf2 text-[13px] z-50';
   el.textContent = msg;
-  document.body.appendChild(el); setTimeout(()=>el.remove(), 3200);
+  document.body.appendChild(el); setTimeout(()=>el.remove(), ms);
 };
 const leer = (text) => $('#main').innerHTML = `<div class="p-6 muted">${text}</div>`;
 
@@ -560,7 +560,9 @@ async function ladeModelle() {
 function modelleKarteHtml(m) {
   const laeuft = m.install?.state === 'läuft';
   const rt = m.runtime.state;
+  const fehlgeschlagen = m.install?.state === 'fehler';
   const stand = laeuft ? 'Installation läuft.'
+    : fehlgeschlagen ? 'Nicht installiert: die letzte Installation ist fehlgeschlagen.'
     : m.mode === 'missing' ? `Nicht installiert. Der Download ist rund ${gb(m.plan.download_mb)}.`
     : rt === 'update' ? 'Installiert. Eine neuere Fassung der Pakete liegt bei: Aktualisieren lädt sie.'
     : m.plan.passes.length ? `Pakete sind da, es fehlen Gewichte (${gb(m.plan.weights_mb)}).`
@@ -584,6 +586,10 @@ function modelleKarteHtml(m) {
       </div>
     </div>
     <div id="modellFortschritt">${laeuft ? fortschrittInstall(m.install) : ''}</div>
+    ${fehlgeschlagen ? `<div id="installFehler" role="alert" class="p-3 rounded border border-hl text-[13px] flex flex-col gap-1.5">
+      <div class="text-hl font-medium">Installation fehlgeschlagen</div>
+      <div class="whitespace-pre-wrap break-words select-text font-mono text-[12px]">${esc(m.install.error || 'Ohne Fehlertext.')}</div>
+      <div class="path select-text break-all">Protokoll: ${esc(m.install.log || m.install_log || '')}</div></div>` : ''}
     <div class="flex flex-col gap-1.5">${m.passes.filter(p => !p.optional).map(zeile).join('')}</div>
     ${m.passes.filter(p => p.optional).map(p => `<div class="row justify-between gap-4 pt-2 border-t border-line">
       <div class="min-w-0">
@@ -627,7 +633,9 @@ function bindeModelle() {
   });
   $('#mDngSeite')?.addEventListener('click', () =>
     api('/api/dng/download-page', {method:'POST'}, null).catch(e => toast(e.message)));
-  $('#mAbbruch')?.addEventListener('click', () => fetch('/api/models/install', {method:'DELETE'}));
+  $('#mAbbruch')?.addEventListener('click', () => fetch('/api/models/install', {method:'DELETE'})
+    .then(r => { if (!r.ok) toast('Abbrechen nicht möglich: es läuft keine Installation.'); })
+    .catch(e => toast(`Abbrechen fehlgeschlagen: ${e.message}`)));
   $('#mEntfernen')?.addEventListener('click', async () => {
     if (!confirm('Die Laufzeit unter ~/.fotocull/runtime löschen? Die geladenen Gewichte bleiben.')) return;
     try { await api('/api/models/runtime', {method:'DELETE'}, null); toast('Laufzeit entfernt'); }
@@ -664,12 +672,23 @@ function folgeInstallation() {
       return;
     }
     src.close(); installQuelle = null;
-    toast(i.state === 'fertig'
-      ? (i.result?.notes?.length ? `Installiert, mit Hinweisen: ${i.result.notes.join(' · ')}` : 'Lokale Modelle installiert')
-      : i.state === 'abgebrochen' ? 'Installation abgebrochen' : `Installation fehlgeschlagen: ${i.error}`);
+    if (i.state === 'fehler') {
+      // Der Text bleibt in der Karte stehen (Einstellungen); der Hinweis hier verschwindet, die Karte nicht.
+      toast(`Installation fehlgeschlagen: ${String(i.error || '').split('\n')[0]} Einzelheiten in den Einstellungen unter „Lokale Modelle“.`, 15000);
+    } else {
+      toast(i.state === 'fertig'
+        ? (i.result?.notes?.length ? `Installiert, mit Hinweisen: ${i.result.notes.join(' · ')}` : 'Lokale Modelle installiert')
+        : 'Installation abgebrochen');
+    }
     ladeModelle().then(() => { erneuereKarte(); if (S.view === 'overview') renderOverview(); });
   };
-  src.onerror = () => { src.close(); installQuelle = null; };
+  // Reisst der Strom ab, nicht still aufgeben: beim Server nachsehen. Laeuft die Installation noch,
+  // haengt ladeModelle sich wieder an; ist sie fertig oder gescheitert, zeigt die Karte es.
+  src.onerror = () => {
+    src.close(); installQuelle = null;
+    setTimeout(() => ladeModelle().then(erneuereKarte)
+      .catch(e => toast(`Installation: keine Verbindung zum Server (${e.message})`, 8000)), 1500);
+  };
 }
 
 // Der Dialog: Lizenzhinweis zum Bestaetigen, Groesse des Downloads, Start.
@@ -692,6 +711,7 @@ async function installDialog(passes) {
       muss sie ersetzen.`}</div>
     <label class="flex items-center gap-2 text-[13px] cursor-pointer">
       <input type="checkbox" id="iLizenz">Ich habe den Hinweis gelesen.</label>
+    <div id="iFehler" role="alert" class="hidden p-3 rounded border border-hl text-[13px] whitespace-pre-wrap break-words select-text"></div>
     <div class="flex justify-end gap-2.5">
       <button class="btn" id="iZu">Abbrechen</button>
       <button class="btn-primary" id="iStart" disabled>Installieren</button></div></div>`;
@@ -703,9 +723,19 @@ async function installDialog(passes) {
     try {
       await api('/api/models/install', {method:'POST',
         body: JSON.stringify({passes: wahl, accept_licence: true})}, null);
-    } catch (e) { toast(e.message); return; }
+    } catch (e) {
+      // Abgelehnt (400/409) oder nicht erreichbar: der Grund bleibt im Dialog stehen.
+      const box = veil.querySelector('#iFehler');
+      box.textContent = e.message || 'Die Installation liess sich nicht starten.';
+      box.classList.remove('hidden');
+      return;
+    }
     zu();
     setView('settings');
+    // Gleich dranhaengen, nicht erst nach dem Neuladen der Karte: scheitert die Installation sofort
+    // (Zertifikate, kein Netz), ist sie nach 200 ms schon nicht mehr "laeuft", und niemand folgte ihr.
+    // Der Strom liefert beim Verbinden den aktuellen Stand, auch einen fertigen oder gescheiterten.
+    folgeInstallation();
     setTimeout(() => ladeModelle().then(erneuereKarte), 200);
   };
 }
