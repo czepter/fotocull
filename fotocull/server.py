@@ -758,6 +758,7 @@ TILE_SELECT = """SELECT i.id, i.filename, i.phase, i.captured_at, i.preview_sha1
                    s.emotion, s.moment, s.composition, s.role, s.tags,
                    t.verdict, t.sharpness, t.face_count, t.face_quality,
                    me.score AS measure_score, me.aesthetic, me.main_eyes_closed,
+                   me.focus_miss,
                    (SELECT cluster_id FROM cluster_member WHERE image_id = i.id)
                        AS cluster_id,
                    (SELECT COUNT(*) FROM cluster_member m
@@ -790,7 +791,7 @@ def _tiles(con: sqlite3.Connection, ids: list[int], similarity: dict[int, float]
 def image_filter(phase: str | None = None, tier: str | None = None, tag: str | None = None,
                  verdict: str | None = None, seen: bool | None = None, role: str | None = None,
                  eyes_closed: bool | None = None, scored: bool | None = None,
-                 sort: str = "time") -> tuple[str, list, str]:
+                 focus_miss: bool | None = None, sort: str = "time") -> tuple[str, list, str]:
     """WHERE, Argumente und ORDER BY der Bilderliste. Gemeinsam fuer die Oberflaeche
     und den MCP-Server."""
     where, args = ["1=1"], []
@@ -817,6 +818,10 @@ def image_filter(phase: str | None = None, tier: str | None = None, tag: str | N
     if eyes_closed:
         # Augen zu: die Ampel der Stufe 1/1b, oder die Messung selbst.
         where.append("(t.verdict = 'eyes' OR me.main_eyes_closed = 1)")
+    if focus_miss is not None:
+        # Motiv unscharf (Fokus daneben): das Urteil aus wertung.apply_focus. 'false' heisst
+        # beurteilt und in Ordnung; ein Bild ohne Urteil (kein Gesicht, Landschaft) steht in keinem.
+        where.append("me.focus_miss = 1" if focus_miss else "me.focus_miss = 0")
     if scored is not None:
         # Bewertet heisst: Stufe 3 hat eine Zeile fuer das Bild geschrieben.
         where.append("s.image_id IS NOT NULL" if scored else "s.image_id IS NULL")
@@ -866,6 +871,7 @@ def api_images(
     phase: str | None = None, tier: str | None = None, tag: str | None = None,
     verdict: str | None = None, seen: bool | None = None, role: str | None = None,
     eyes_closed: bool | None = None, scored: bool | None = None,
+    focus_miss: bool | None = None,
     sort: str = "time", limit: int = 2000, offset: int = 0,
     shoot: Shoot = Depends(current),
 ) -> list[dict]:
@@ -874,7 +880,8 @@ def api_images(
     con = shoot.con()
     try:
         return list_images(con, limit, offset, phase=phase, tier=tier, tag=tag, verdict=verdict,
-                           seen=seen, role=role, eyes_closed=eyes_closed, scored=scored, sort=sort)
+                           seen=seen, role=role, eyes_closed=eyes_closed, scored=scored,
+                           focus_miss=focus_miss, sort=sort)
     finally:
         con.close()
 
@@ -895,7 +902,8 @@ def image_detail(shoot: Shoot, image_id: int, mark_seen: bool = True,
                   i.preview_source, me.min_age, me.faces, me.face_ratio, me.eyes_closed, me.main_eyes_closed,
                   me.eye_sharpness, me.face_iqa, me.subject_sharpness, me.subject_ratio,
                   me.aesthetic, me.quality, me.composition AS composition_measure,
-                  me.dynamic_range, me.contrast, me.score AS measure_score
+                  me.dynamic_range, me.contrast, me.score AS measure_score,
+                  me.focus_miss, me.focus_signal
            FROM image i
            LEFT JOIN decision d ON d.image_id = i.id
            LEFT JOIN score s ON s.image_id = i.id
@@ -1326,6 +1334,7 @@ def execute_stage(job: Job, shoot: Shoot, params: dict, create: bool = True) -> 
             job.result = {"indexed": total, "images": bilder, "modelled": modelled,
                           "scored": scored.get("scored", 0),
                           "excluded": gewaehlt["excluded"],
+                          "focus_missed": gewaehlt["focus_missed"],
                           "full": gewaehlt["full"]}
         elif job.stage == "measure":
             modelled, mnotes = measure.run(shoot.path, con, cfg, job.progress,

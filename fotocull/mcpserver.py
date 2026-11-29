@@ -356,7 +356,8 @@ def t_select(call: Call, args: dict) -> dict:
 
 
 def _filters(args: dict) -> dict:
-    return {k: args.get(k) for k in ("phase", "tier", "tag", "verdict", "seen", "role", "eyes_closed", "scored")} | {
+    return {k: args.get(k) for k in ("phase", "tier", "tag", "verdict", "seen", "role", "eyes_closed", "scored",
+                                       "focus_miss")} | {
         "sort": args.get("sort") or "time"}
 
 
@@ -515,6 +516,8 @@ def _tools() -> list[Tool]:
               "role": _s("Rolle im Ablauf der Reportage.", enum=["anchor", "establisher", "detail", "bracket"]),
               "eyes_closed": _b("Nur Bilder mit geschlossenen Augen."),
               "scored": _b("Nur bewertete (true) oder noch nicht bewertete (false) Bilder."),
+              "focus_miss": _b("Nur Bilder mit unscharfem Motiv bei scharfem Umfeld (Fokus daneben, true) "
+                               "oder beurteilte Bilder ohne diesen Befund (false)."),
               "sort": _s("Sortierung: time, score, measure oder sequence.",
                          enum=["time", "score", "measure", "sequence"]), **LIMIT},
              ("shoot",), t_list_images, read_only=True),

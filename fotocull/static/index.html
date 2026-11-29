@@ -412,7 +412,7 @@ function erstAnsicht(shoot) {
 // Die Abschnitte der Konfiguration in der Reihenfolge der Stufen. Der Server
 // liefert Werte, Vorgaben und Grenzen; hier stehen nur die Wörter dazu.
 const EINSTELLUNGEN = [
-  ['shortlist', 'Vorauswahl', 'Aus jeder Serie kommen die Bilder weiter, die sich unterscheiden: offene Augen zuerst, dann Schärfe der Augen, Gesichtsqualität und Ästhetik. Ohne Modellaufruf.'],
+  ['shortlist', 'Vorauswahl', 'Aus jeder Serie kommen die Bilder weiter, die sich unterscheiden: scharfes Motiv und offene Augen zuerst, dann Schärfe der Augen, Gesichtsqualität und Ästhetik. Ohne Modellaufruf.'],
   ['select', 'Auswählen', 'Vollauswahl und Highlights rechnet der Code, ohne Netz: Szenen, eine Quote je Phase, Vielfalt über die Bildvektoren.'],
   ['scenes', 'Szenen', 'Wann ein neuer Teil des Tages beginnt: eine Lücke in den Aufnahmezeiten, bei „adaptiv“ gemessen am Tempo des Shootings. Höchstens ein Highlight je Szene.'],
   ['dng', 'Arbeitsbilder (Adobe DNG Converter)', 'Aus jedem Raw wird einmal ein kleines DNG; sein Preview ist das Bild, das alle Modelle und die Oberfläche sehen. Kleiner ist schneller. Die Dateien liegen im Cache, nie im Shooting-Ordner.'],
@@ -1240,10 +1240,12 @@ function ergebnisSatz(stufe, r) {
   if (stufe === 'shortlist')
     return `${r.picked} Bilder aus ${r.groups} Serien`;
   if (stufe === 'select')
-    return `${r.highlights} Highlights · ${r.full} in der Vollauswahl`;
+    return `${r.highlights} Highlights · ${r.full} in der Vollauswahl` +
+      (r.focus_missed ? ` · ${r.focus_missed} mit unscharfem Motiv nicht gewählt` : '');
   if (stufe === 'quick')
     return `${r.full} von ${r.images} ausgewählt` +
-      (r.excluded ? ` · ${r.excluded} mit Kindern ausgeschlossen` : '');
+      (r.excluded ? ` · ${r.excluded} mit Kindern ausgeschlossen` : '') +
+      (r.focus_missed ? ` · ${r.focus_missed} mit unscharfem Motiv nicht gewählt` : '');
   return Object.entries(r).map(([k,v]) => `${k}: ${v}`).join(' · ').slice(0, 180);
 }
 
@@ -1336,6 +1338,7 @@ function tileHtml(img, i) {
     ${S.filters.sort === 'sequence' && img.rank
         ? `<div class="absolute bottom-7 left-1.5 badge">${img.rank}</div>` : ''}
     <div class="absolute top-1.5 right-1.5 flex items-center gap-1.5">
+      ${img.focus_miss ? '<div class="badge" title="Das Motiv ist unscharf, das Umfeld scharf: der Fokus sitzt daneben. Kommt nie von selbst in die Auswahl.">Motiv unscharf</div>' : ''}
       ${note == null ? '<div class="badge text-faint">wartet</div>' : ''}
       ${img.cluster_size > 1 ? `<div class="badge">+${img.cluster_size-1}</div>` : ''}
       ${img.source === 'human' ? '<div class="w-2 h-2 rounded-full bg-ink ring-2 ring-[rgba(12,10,9,0.75)]"></div>' : ''}
@@ -1406,7 +1409,9 @@ async function renderGrid() {
     <div class="flex flex-wrap items-center gap-2 mb-4">
       ${filter('tier','highlight','Highlights')}${filter('tier','full','Vollauswahl')}${filter('scored','true','bewertet')}
       ${filter('tier','out','aussortiert')}${filter('seen','false','noch nicht gesichtet')}
-      ${['ok','soft','dark','noface'].map(v => filter('verdict', v, VERDIKT[v])).join('')}
+      ${['ok','soft'].map(v => filter('verdict', v, VERDIKT[v])).join('')}
+      ${filter('focus_miss', 'true', 'Motiv unscharf')}
+      ${['dark','noface'].map(v => filter('verdict', v, VERDIKT[v])).join('')}
       ${filter('eyes_closed', 'true', 'Augen zu')}
       ${S.filters.similar ? filter('similar', S.filters.similar, 'Ähnliche · zum Beenden klicken') : ''}
       ${S.filters.q ? filter('q', S.filters.q, `Suche: ${esc(S.filters.q)} · zum Beenden klicken`) : ''}
@@ -1546,6 +1551,7 @@ function messungHtml(full, kv) {
         : `<span title="Rang im Shooting, 0 bis 100">${Math.round(100*full.measure_score)}</span>`)}
     ${kv('Ästhetik', full.aesthetic == null ? '–' : `${zahl(full.aesthetic)} von 10`)}
     ${kv('Augen', augen)}
+    ${full.focus_miss ? kv('Fokus', `<span class="text-hl" title="Schärfe des Motivs im Verhältnis zum Umfeld">Motiv unscharf (Fokus daneben) · ${zahl(full.focus_signal, 2)}</span>`) : ''}
     ${kv('Motivschärfe', full.subject_sharpness == null ? '–'
         : `<span title="Laplacian-Varianz im Motiv">${Math.round(full.subject_sharpness)}</span>`)}
     ${kv('Qualität', full.quality == null ? '–' : `${zahl(full.quality)} von 5`)}
