@@ -14,9 +14,10 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+
 from pathlib import Path
 
-from .. import db
+from .. import db, netz
 from ..pathutil import replace_file
 
 ENV = "FOTOCULL_MODELS_DIR"
@@ -54,7 +55,7 @@ def download(url: str, dest: Path, sha256: str | None = None) -> Path:
     try:
         for attempt in range(1, ATTEMPTS + 1):
             try:
-                with urllib.request.urlopen(url, timeout=TIMEOUT) as resp, \
+                with urllib.request.urlopen(url, timeout=TIMEOUT, context=netz.ssl_context()) as resp, \
                         open(tmp, "wb") as out:
                     shutil.copyfileobj(resp, out, 1 << 20)
                     got = out.tell()

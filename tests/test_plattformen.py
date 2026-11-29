@@ -88,7 +88,7 @@ def test_windows_uv_kommt_als_zip_und_wird_als_uv_exe_entpackt(rt, monkeypatch):
     monkeypatch.setitem(runtime.UV_SHA256, target, hashlib.sha256(data).hexdigest())
     seen = []
     monkeypatch.setattr(runtime.urllib.request, "urlopen",
-                        lambda req, timeout=0: (seen.append(req.full_url), _Resp(data))[1])
+                        lambda req, timeout=0, **k: (seen.append(req.full_url), _Resp(data))[1])
     uv = runtime.ensure_uv(lambda e: None, threading.Event())
     assert uv == rt / "bin" / "uv.exe" and uv.read_bytes() == b"MZ-uv"
     assert seen == [f"https://github.com/astral-sh/uv/releases/download/{runtime.UV_VERSION}/uv-{target}.zip"]
@@ -103,7 +103,7 @@ def test_windows_zip_ohne_uv_exe_wird_abgelehnt(rt, monkeypatch):
         z.writestr("etwas.txt", b"x")
     data = buf.getvalue()
     monkeypatch.setitem(runtime.UV_SHA256, "x86_64-pc-windows-msvc", hashlib.sha256(data).hexdigest())
-    monkeypatch.setattr(runtime.urllib.request, "urlopen", lambda req, timeout=0: _Resp(data))
+    monkeypatch.setattr(runtime.urllib.request, "urlopen", lambda req, timeout=0, **k: _Resp(data))
     with pytest.raises(runtime.InstallError, match="Aufbau"):
         runtime.ensure_uv(lambda e: None, threading.Event())
 

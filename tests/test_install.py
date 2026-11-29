@@ -72,7 +72,7 @@ def als_linux(monkeypatch):
 def test_uv_mit_falscher_pruefsumme_wird_verworfen(rt, als_linux, monkeypatch):
     monkeypatch.setattr(runtime, "uv_target", lambda: "x86_64-unknown-linux-gnu")
     monkeypatch.setattr(runtime.urllib.request, "urlopen",
-                        lambda req, timeout=0: _Resp(_uv_archive("x86_64-unknown-linux-gnu", b"boese")))
+                        lambda req, timeout=0, **k: _Resp(_uv_archive("x86_64-unknown-linux-gnu", b"boese")))
     with pytest.raises(runtime.InstallError, match="Prüfsumme"):
         runtime.ensure_uv(lambda e: None, threading.Event())
     assert not (rt / "bin" / "uv").exists()
@@ -86,7 +86,7 @@ def test_uv_mit_richtiger_pruefsumme_wird_entpackt(rt, als_linux, monkeypatch):
     monkeypatch.setattr(runtime, "uv_target", lambda: target)
     monkeypatch.setitem(runtime.UV_SHA256, target, hashlib.sha256(data).hexdigest())
     seen = []
-    monkeypatch.setattr(runtime.urllib.request, "urlopen", lambda req, timeout=0: (
+    monkeypatch.setattr(runtime.urllib.request, "urlopen", lambda req, timeout=0, **k: (
         seen.append(req.full_url), _Resp(data))[1])
     uv = runtime.ensure_uv(lambda e: None, threading.Event())
     assert uv == rt / "bin" / "uv" and (sys.platform == "win32" or uv.stat().st_mode & stat.S_IXUSR)
@@ -102,7 +102,7 @@ def test_ein_uv_aus_dem_path_zaehlt_nicht(rt, als_linux, monkeypatch):
     monkeypatch.setattr(runtime, "uv_target", lambda: target)
     monkeypatch.setitem(runtime.UV_SHA256, target, hashlib.sha256(data).hexdigest())
     seen = []
-    monkeypatch.setattr(runtime.urllib.request, "urlopen", lambda req, timeout=0: (
+    monkeypatch.setattr(runtime.urllib.request, "urlopen", lambda req, timeout=0, **k: (
         seen.append(req.full_url), _Resp(data))[1])
     uv = runtime.ensure_uv(lambda e: None, threading.Event())
     assert uv == rt / "bin" / "uv" and len(seen) == 1                # geladen, nicht /usr/bin/uv

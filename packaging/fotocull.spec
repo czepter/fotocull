@@ -12,7 +12,7 @@ import os
 import platform
 import sys
 
-from PyInstaller.utils.hooks import collect_all, collect_submodules
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
 # SPECPATH statt relativer Pfade: sonst haengt der Bau davon ab, aus welchem
 # Verzeichnis pyinstaller gerufen wurde, und ".." zeigt einmal auf das Projekt
@@ -28,7 +28,10 @@ datas = [(os.path.join(ROOT, "fotocull", "static"), "fotocull/static"),
          # Die Requirements der Laufzeit, die die App fuer die lokalen Modelle baut
          # (fotocull/runtime.py liest sie aus dem Bundle).
          *[(os.path.join(ROOT, "fotocull", "measure", f), "fotocull/measure") for f in (
-             "requirements-lokal.txt", "overrides-lokal.txt")]]
+             "requirements-lokal.txt", "overrides-lokal.txt")],
+         # Zertifikate fuer HTTPS (fotocull/netz.py): cacert.pem von certifi, sonst zeigt das
+         # OpenSSL des Bau-Pythons auf einen Ordner, den es auf dem Mac des Benutzers nicht gibt.
+         *collect_data_files("certifi")]
 
 # Die .py-Quellen von fotocull als Daten (Resources/fotocull-src/fotocull/...): der
 # Worker der Laufzeit ist ein eigener Python-Prozess ausserhalb des Bundles und
@@ -42,7 +45,8 @@ for _dir, _subdirs, _files in os.walk(os.path.join(ROOT, "fotocull")):
 binaries = []
 hiddenimports = [
     "fotocull", "fotocull.app", "fotocull.server", "fotocull.runtime", "fotocull.installer",
-    "fotocull.cli", "fotocull.mcpserver", "fotocull.lock",
+    "fotocull.cli", "fotocull.mcpserver", "fotocull.lock", "fotocull.netz", "fotocull.installlog",
+    "certifi",
     # uvicorn laedt seine Bestandteile ueber Strings, der Analysator sieht sie nicht
     *collect_submodules("uvicorn"),
     "anyio._backends._asyncio",
